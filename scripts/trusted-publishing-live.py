@@ -7,6 +7,7 @@ uploaded as artifacts, or printed. The ten-minute expiry is tested in real time.
 import datetime
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -28,8 +29,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 HTTP = urllib.request.build_opener(NoRedirect())
 
 
-def request(url, method="GET", body=None, token=None):
+def request(url, method="GET", body=None, token=None, app_id=None):
     headers = {"User-Agent": "ShinyHub-Live-Verification"}
+    if app_id is not None:
+        headers["X-Shinyhub-If-App-Id"] = str(app_id)
     if token:
         headers["Authorization"] = "Token " + token
     if body is not None:
@@ -126,5 +129,83 @@ def main():
     print("PASS: fixture deleted and absence verified", flush=True)
 
 
+def pilot_token():
+    status, credential = exchange(identity())
+    if status != 201 or credential.get("apps") != [SLUG]:
+        raise RuntimeError(f"Pilot identity exchange failed or returned an unexpected scope (HTTP {status})")
+    return credential["token"]
+
+
+def release_pilot():
+    url = HOST + "/api/apps/" + SLUG
+    token = pilot_token()
+    status, created = request(HOST + "/api/apps", "POST", {
+        "slug": SLUG, "name": "Trusted publishing release pilot", "access": "private",
+    }, token)
+    if status != 201 or type(created.get("id")) is not int or created["id"] <= 0:
+        raise RuntimeError(f"Could not claim a new pilot fixture (HTTP {status})")
+    app_id = created["id"]
+
+    def owned_app():
+        status, detail = request(url, token=token)
+        app = detail.get("app", {})
+        if status != 200 or app.get("id") != app_id or app.get("access") != "private":
+            raise RuntimeError("Pilot app identity or visibility changed")
+        return app
+
+    def snapshot(number, kind):
+        app = owned_app()
+        status, history = request(url + "/deployments", token=token)
+        rows = history.get("items", [])
+        if status != 200 or len(rows) != number or app.get("status") != "running" or not app.get("content_digest"):
+            raise RuntimeError("Unexpected pilot release history or serving state")
+        row = rows[0]
+        origin = row["provenance"]["origin"]
+        fingerprint = origin.get("publisher_fingerprint", "")
+        if (row["status"] != "succeeded" or row.get("release_number") != number
+                or origin["kind"] != kind or origin.get("publisher_name") != POLICY
+                or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)):
+            raise RuntimeError(f"Unexpected publisher history for release {number}")
+        return row, app["content_digest"], fingerprint
+
+    try:
+        releases = []
+        with tempfile.TemporaryDirectory(prefix="shinyhub-release-pilot-") as directory:
+            app = Path(directory) / SLUG
+            app.mkdir()
+            (app / "requirements.txt").write_text("shiny>=1.6,<2\n")
+            for number in (1, 2):
+                owned_app()
+                (app / "app.py").write_text(
+                    "from shiny import App, ui\n"
+                    "def server(input, output, session):\n    pass\n"
+                    f"app = App(ui.page_fluid(ui.h2('Pilot release {number}')), server)\n"
+                )
+                cli("deploy", str(app), "--slug", SLUG, "--visibility", "private",
+                    "--wait", "--wait-timeout", "180")
+                token = pilot_token()
+                releases.append(snapshot(number, "direct"))
+        (first, digest, publisher), (second, second_digest, second_publisher) = releases
+        if first["id"] == second["id"] or digest == second_digest or publisher != second_publisher:
+            raise RuntimeError("Expected distinct uploads admitted by the same publisher")
+        owned_app()
+        cli("apps", "rollback", SLUG, "--to", str(first["id"]), "--wait", "--wait-timeout", "180s")
+        token = pilot_token()
+        restored, restored_digest, restored_publisher = snapshot(3, "rollback")
+        if (restored.get("restored_from_deployment_id") != first["id"]
+                or restored["id"] in (first["id"], second["id"])
+                or restored_digest != digest or restored_publisher != publisher):
+            raise RuntimeError("Rollback did not restore the first admitted release")
+        print(f"Verified releases {first['id']} and {second['id']}, restored by {restored['id']}", flush=True)
+    finally:
+        token = pilot_token()
+        status, _ = request(url, "DELETE", token=token, app_id=app_id)
+        if status != 200 or request(url, token=token)[0] != 404:
+            raise RuntimeError(f"Could not confirm cleanup of pilot app {app_id} (DELETE HTTP {status})")
+
+
 if __name__ == "__main__":
-    main()
+    if os.environ.get("SHINYHUB_RELEASE_PILOT") == "true":
+        release_pilot()
+    else:
+        main()

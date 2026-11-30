@@ -38,6 +38,10 @@ build-native-broker:
 build:
 	go build -o bin/shinyhub ./cmd/shinyhub
 
+.PHONY: trusted-publishing-live
+trusted-publishing-live: build
+	SHINYHUB_TEST_CLI="$(CURDIR)/bin/shinyhub" python3 scripts/trusted-publishing-live.py
+
 # check-artifact builds the server with the release flags and holds the result
 # to its budgets: stripped size, package init time before main, and the AWS
 # operations linked in. The script documents the budgets and how to raise one.
