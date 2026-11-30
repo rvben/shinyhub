@@ -1,8 +1,10 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -119,4 +121,51 @@ func (s *Server) handleListAuditEvents(w http.ResponseWriter, r *http.Request) {
 		"total":    total,
 		"has_more": int64(offset+len(events)) < total,
 	})
+}
+
+func (s *Server) handleAuditFeed(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.canReadAudit(auth.UserFromContext(r.Context())) {
+		writeError(w, http.StatusForbidden, "audit access required")
+		return
+	}
+	var after *int64
+	limit := 100
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, 400, "invalid audit feed query")
+		return
+	}
+	for k, values := range params {
+		if (k != "after" && k != "limit") || len(values) != 1 || values[0] == "" || strings.Trim(values[0], "0123456789") != "" {
+			writeError(w, 400, "expected one decimal after or limit value")
+			return
+		}
+		n, err := strconv.ParseInt(values[0], 10, 64)
+		if err != nil {
+			writeError(w, 400, "audit feed parameter out of range")
+			return
+		}
+		if k == "after" {
+			after = &n
+		} else {
+			if n < 1 || n > 500 {
+				writeError(w, 400, "limit must be between 1 and 500")
+				return
+			}
+			limit = int(n)
+		}
+	}
+	events, next, more, err := s.store.AuditFeed(r.Context(), after, limit)
+	switch {
+	case errors.Is(err, db.ErrAuditFeedBusy):
+		w.Header().Set("Retry-After", "1")
+		writeError(w, 503, err.Error())
+	case errors.Is(err, db.ErrAuditCursorExpired):
+		writeError(w, 410, err.Error())
+	case err != nil:
+		writeInternal(w, r, "could not read audit feed", err)
+	default:
+		writeJSON(w, 200, map[string]any{"schema_version": 1, "events": events, "next_cursor": strconv.FormatInt(next, 10), "has_more": more})
+	}
 }

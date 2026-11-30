@@ -1310,3 +1310,18 @@ test('a background history refresh preserves keyboard inspection and the selecte
     assert.equal(h.doc.activeElement,h.doc.querySelector('[data-history-chart="memory"]'));
   } finally {Date.now=realNow;h.mounted.unmount();h.restore();}
 });
+
+test('release history displays the admitting publisher on a rollback and leaves older releases unlabeled', async () => {
+  const h = await mountDetail({ app: HISTORY_APP, tab: 'deployments', deployments: [
+    { id: 2, version: 'b', status: 'succeeded', release_number: 2, provenance: { origin: { kind: 'rollback', actor: 'operator', publisher_name: 'gitlab-production' } } },
+    { id: 1, version: 'a', status: 'succeeded', release_number: 1 },
+  ] });
+  try {
+    const details = [...h.doc.querySelectorAll('.deployment-row .deployment-source')].map(el => el.textContent);
+    assert.equal(details.length, 2);
+    assert.match(details[0], /Trusted publisher: gitlab-production/);
+    assert.doesNotMatch(details[1], /Trusted publisher/);
+  } finally {
+    h.restore();
+  }
+});

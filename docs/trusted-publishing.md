@@ -126,3 +126,82 @@ The exchange requires signing-key access and a writable database. Replay-store
 errors fail closed. Signing keys are cached by the OIDC verifier. Database
 migration 078 adds a small assertion-consumption table; expired replay markers
 are pruned during later exchanges after a one-hour retention interval.
+
+## Require trusted uploads for a production app
+
+A human administrator can set a policy before an app exists. Send
+`PUT /api/apps/sales-dashboard/publisher-policy` with
+`{"required":true}`. Read it with `GET` on the same URL. The policy lives in
+the shared database, survives app deletion, and defaults to false. Sending
+`{"required":false}` removes the requirement. Changes appear in the audit
+feed as `publisher_policy.set`.
+
+For a protected slug, every new bundle must arrive directly with a trusted
+publishing credential scoped to that app. This also applies to fleet deploys
+and preflight. Draft promotion uses stored bytes and is unavailable on
+protected apps. CI must upload the bundle directly. Existing deployments
+continue serving when protection is enabled.
+
+An authorized app manager can roll back to a successful release admitted
+by a trusted publisher. The Deployments tab shows the admitting publisher. The release history API records the publisher name
+and the policy fingerprint under `provenance.origin`. A rollback carries
+forward the target bundle's original admission, including across credential
+expiry and publisher-policy rotation. Releases created before the server
+recorded this evidence need a new trusted upload to become eligible. This
+policy governs bundle admission. It does not verify a cryptographic signature
+over an artifact or change authorization for settings and scheduled jobs.
+
+## GitLab production example
+
+Configure the server with the identity of your project, protected branch,
+and protected deployment environment. Use the exact subject your GitLab
+instance issues for that job. GitLab can customize the subject.
+
+```yaml
+auth:
+  trusted_publishers:
+    - name: gitlab-production
+      issuer: https://gitlab.example.com
+      jwks_url: https://gitlab.example.com/oauth/discovery/keys
+      audience: https://hub.example.com
+      subject: project_path:analytics/sales:ref_type:branch:ref:main
+      claims:
+        project_id: "12345"
+        ref: main
+        ref_protected: "true"
+        pipeline_source: push
+        environment: production
+        environment_protected: "true"
+      apps: [sales-dashboard]
+```
+
+On a POSIX shell runner with the ShinyHub CLI installed, this job exchanges
+the GitLab job identity and deploys the contents of the checkout. Install any
+private CA for the GitLab signing-key endpoint in the server's trust store,
+and the CA for the ShinyHub endpoint in the runner's trust store.
+
+```yaml
+deploy-production:
+  stage: deploy
+  timeout: 8 minutes
+  environment: production
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main" && $CI_COMMIT_REF_PROTECTED == "true"'
+  id_tokens:
+    SHINYHUB_ID_TOKEN:
+      aud: https://hub.example.com
+  script:
+    - |
+      set +x
+      printf '%s' "$SHINYHUB_ID_TOKEN" | (
+        unset SHINYHUB_ID_TOKEN
+        exec shinyhub ci --host https://hub.example.com --policy gitlab-production \
+          --identity-token-file - -- deploy . --slug sales-dashboard --wait
+      )
+```
+
+Quote string-valued conditions such as `"true"` in the server policy.
+Enable branch and environment protection in GitLab. Keep CI debug tracing
+disabled and exchange the identity promptly. GitLab documents the claims,
+including the subject format and expiry tied to job timeout.
+[GitLab ID token claims](https://docs.gitlab.com/ci/secrets/id_token_authentication/)

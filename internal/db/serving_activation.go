@@ -115,8 +115,8 @@ func (s *Store) ActivationDeployment(activationID int64, source *Deployment) (*D
 		return nil, err
 	}
 	var id int64
-	err = tx.QueryRow(`INSERT INTO deployments (app_id,version,bundle_dir,status,content_digest,activation_token,prepared,origin_kind,origin_channel,restored_from_id,prior_schedule_snapshot_recorded,serving_activation_id)
- SELECT app_id,version,bundle_dir,'pending',content_digest,?,prepared,'direct','api',NULL,1,? FROM deployments WHERE id=? AND status='succeeded' RETURNING id`, token, activationID, source.ID).Scan(&id)
+	err = tx.QueryRow(`INSERT INTO deployments (app_id,version,bundle_dir,status,content_digest,activation_token,prepared,origin_kind,origin_channel,restored_from_id,prior_schedule_snapshot_recorded,serving_activation_id,publisher_name,publisher_fingerprint)
+ SELECT app_id,version,bundle_dir,'pending',content_digest,?,prepared,'direct','api',NULL,1,?,publisher_name,publisher_fingerprint FROM deployments WHERE id=? AND status='succeeded' RETURNING id`, token, activationID, source.ID).Scan(&id)
 	if err != nil {
 		return nil, err
 	}

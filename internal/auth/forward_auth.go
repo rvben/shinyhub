@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rvben/shinyhub/internal/favicon"
+	"github.com/rvben/shinyhub/internal/proxytrust"
 	"github.com/rvben/shinyhub/internal/rawquery"
 )
 
@@ -33,6 +34,8 @@ var ErrReservedIdentity = errors.New("forward auth: identity is reserved")
 // normalization is applied. Invalid usernames/groups refuse authentication,
 // while invalid names/emails are omitted from the incoming assertion.
 type ForwardAuthConfig struct {
+	Audit func(*http.Request, *ContextUser, string, string)
+
 	// Tracking uses the platform secret; the cookie alone never grants identity.
 	AppOriginHost string
 	DashboardURL  string
@@ -62,13 +65,19 @@ type ForwardAuthConfig struct {
 	RequireGroupsHeader bool
 }
 
+func (cfg ForwardAuthConfig) record(r *http.Request, u *ContextUser, action, reason string) {
+	if cfg.Audit != nil {
+		cfg.Audit(r, u, action, reason)
+	}
+}
+
 // ForwardAuthUserStore is the narrow store interface the middleware needs.
 // Implemented by *db.Store via thin adapter methods.
 type ForwardAuthUserStore interface {
 	GetForwardAuthUser(username string) (*ContextUser, error)
 	CreateForwardAuthUser(username, role string) (*ContextUser, error)
 	GetUserGroups(userID int64) ([]string, error)
-	ReconcileUserFromGroups(userID int64, groups []string, mappings []GroupRoleMapping, defaultRole string) error
+	ReconcileForwardAuthGroups(userID int64, groups []string, mappings []GroupRoleMapping, defaultRole, ip string) error
 	// SetDisplayNameFromIdP refreshes the user's display name from the proxy's
 	// name header. The store skips local-password accounts, so forward-auth
 	// (IdP-governed) users are updated and a missing name is a no-op.
@@ -211,11 +220,13 @@ func ForwardAuthMiddleware(store ForwardAuthUserStore, cfg ForwardAuthConfig, tr
 						"reason", reason,
 					)
 				}
+				cfg.record(r, nil, "forward_auth.refused", "proxy_secret_"+reason)
 				writeForwardAuthProxyError(w, r, cfg.SecretHeader, missing)
 				return
 			}
 
 			if resume && !IsDashboardPost(r, trustedProxies) {
+				cfg.record(r, nil, "forward_auth.refused", "resume_origin")
 				writeRequestError(w, r, http.StatusForbidden, "reconnect must originate from the dashboard")
 				return
 			}
@@ -224,11 +235,13 @@ func ForwardAuthMiddleware(store ForwardAuthUserStore, cfg ForwardAuthConfig, tr
 			// as a partial membership list or retain stale roles for this request.
 			if !validUTF8HeaderValues(userVals) {
 				warnInvalidEncoding(r, cfg.UserHeader)
+				cfg.record(r, nil, "forward_auth.refused", "invalid_user_encoding")
 				writeRequestError(w, r, http.StatusBadRequest, "forward auth: user header must contain valid UTF-8")
 				return
 			}
 			if !validUTF8HeaderValues(groupsVals) {
 				warnInvalidEncoding(r, cfg.GroupsHeader)
+				cfg.record(r, nil, "forward_auth.refused", "invalid_groups_encoding")
 				writeRequestError(w, r, http.StatusBadRequest, "forward auth: groups header must contain valid UTF-8")
 				return
 			}
@@ -247,6 +260,7 @@ func ForwardAuthMiddleware(store ForwardAuthUserStore, cfg ForwardAuthConfig, tr
 				user, err = store.CreateForwardAuthUser(username, cfg.DefaultRole)
 			}
 			if errors.Is(err, ErrReservedIdentity) {
+				cfg.record(r, nil, "forward_auth.refused", "reserved_identity")
 				writeRequestError(w, r, http.StatusForbidden, "forward auth: identity is reserved")
 				return
 			}
@@ -261,6 +275,7 @@ func ForwardAuthMiddleware(store ForwardAuthUserStore, cfg ForwardAuthConfig, tr
 					// Strict mode: the operator requires the proxy to assert group
 					// membership on every request. A missing header is a proxy
 					// misconfiguration, so refuse rather than silently revoke.
+					cfg.record(r, user, "forward_auth.refused", "missing_required_groups")
 					writeRequestError(w, r, http.StatusForbidden, "forward auth: groups header required but missing")
 					return
 				}
@@ -274,7 +289,7 @@ func ForwardAuthMiddleware(store ForwardAuthUserStore, cfg ForwardAuthConfig, tr
 					return
 				}
 				if changed {
-					if err := store.ReconcileUserFromGroups(user.ID, groups, cfg.GroupRoleMappings, cfg.DefaultRole); err != nil {
+					if err := store.ReconcileForwardAuthGroups(user.ID, groups, cfg.GroupRoleMappings, cfg.DefaultRole, proxytrust.ClientIP(r, trustedProxies)); err != nil {
 						writeRequestError(w, r, http.StatusInternalServerError, "forward auth: reconcile error")
 						return
 					}

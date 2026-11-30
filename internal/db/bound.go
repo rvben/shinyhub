@@ -3,7 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync/atomic"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // boundDB wraps *sql.DB and rebinds `?` placeholders to the active dialect on
@@ -83,6 +86,28 @@ func (s *Store) beginReadSnapshot(ctx context.Context) (*boundTx, error) {
 	}
 	tx, err := s.db.real.BeginTx(ctx, opts)
 	if err != nil {
+		return nil, err
+	}
+	return &boundTx{tx: tx, d: s.d}, nil
+}
+
+// beginAuditFeedRead fences PostgreSQL inserts before reading committed IDs.
+// SHARE requires a read-write transaction. READ COMMITTED takes a fresh
+// snapshot after the lock, so a collector never advances past an older insert.
+func (s *Store) beginAuditFeedRead(ctx context.Context) (*boundTx, error) {
+	if !s.IsPostgres() {
+		return s.beginReadSnapshot(ctx)
+	}
+	tx, err := s.db.real.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE audit_events IN SHARE MODE NOWAIT"); err != nil {
+		_ = tx.Rollback()
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return nil, ErrAuditFeedBusy
+		}
 		return nil, err
 	}
 	return &boundTx{tx: tx, d: s.d}, nil

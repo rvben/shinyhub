@@ -907,8 +907,13 @@ func (s *Server) keyLookup(keyHash string) (*auth.ContextUser, *auth.CredentialI
 	if err != nil {
 		return nil, nil, err
 	}
-	if strings.HasPrefix(key.ExternalID, "trusted:") && !s.trustedCredentialAllowed(key) {
-		return nil, nil, fmt.Errorf("trusted publisher policy no longer authorizes this credential")
+	var publisher, fingerprint string
+	if strings.HasPrefix(key.ExternalID, "trusted:") {
+		publisher = s.trustedCredentialPublisher(key)
+		if publisher == "" {
+			return nil, nil, fmt.Errorf("trusted publisher policy no longer authorizes this credential")
+		}
+		fingerprint = strings.Split(key.ExternalID, ":")[1]
 	}
 	if u.PrincipalType == "service_account" {
 		if key.CredentialType != "service" && key.CredentialType != "deploy_token" {
@@ -933,11 +938,12 @@ func (s *Server) keyLookup(keyHash string) (*auth.ContextUser, *auth.CredentialI
 		contextUser.AppScopeRestricted = !key.Unrestricted
 		credentialType = key.CredentialType
 	}
-	if strings.HasPrefix(key.ExternalID, "trusted:") {
+	if publisher != "" {
 		credentialType = "trusted_publishing"
 	}
 	return contextUser, &auth.CredentialInfo{
-		Type:       credentialType,
+		Type:          credentialType,
+		PublisherName: publisher, PublisherFingerprint: fingerprint,
 		ID:         key.ID,
 		Name:       key.Name,
 		ManagedBy:  key.ManagedBy,
@@ -1040,6 +1046,8 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/api/apps/{slug}", s.handleGetApp)
 		r.Get("/api/runtime-capabilities", s.handleRuntimeCapabilities)
 		r.Get("/api/apps/{slug}/capabilities", s.handleRuntimeCapabilities)
+		r.Get("/api/apps/{slug}/publisher-policy", s.handlePublisherPolicy)
+		r.Put("/api/apps/{slug}/publisher-policy", s.handlePublisherPolicy)
 		r.Post("/api/apps/{slug}/deploy-preflight", s.handleDeployPreflight)
 		r.Patch("/api/apps/{slug}", s.handlePatchApp)
 		r.Delete("/api/apps/{slug}", s.handleDeleteApp)
@@ -1158,6 +1166,7 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/api/announcements/{id}", s.handleGetAnnouncement)
 		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/announcements", s.handleSaveAnnouncement)
 		r.With(rateLimitByUser(s.actionLimiter)).Patch("/api/announcements/{id}", s.handleSaveAnnouncement)
+		r.Get("/api/audit/feed/v1", s.handleAuditFeed)
 		r.Get("/api/audit", s.handleListAuditEvents) // admin: audit log
 
 		r.Get("/api/workers", s.handleListWorkers)                        // admin: list joined workers

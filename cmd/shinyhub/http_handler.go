@@ -180,6 +180,7 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 	}
 	if cfg.Auth.ForwardAuth.Enabled {
 		faCfg := auth.ForwardAuthConfig{
+			Audit:        srv.RecordForwardAuth,
 			DashboardURL: cfg.Server.BaseURL, SessionSecret: cfg.Auth.Secret, SessionMaxAge: cfg.Auth.BrowserSessionMaxAge(), Revoked: store.IsTokenRevoked,
 			Enabled:             true,
 			UserHeader:          cfg.Auth.ForwardAuth.UserHeader,

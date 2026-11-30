@@ -12,17 +12,17 @@ import (
 	"github.com/rvben/shinyhub/internal/trustedpublish"
 )
 
-func (s *Server) trustedCredentialAllowed(key db.APIKeyInfo) bool {
+func (s *Server) trustedCredentialPublisher(key db.APIKeyInfo) string {
 	parts := strings.Split(key.ExternalID, ":")
 	if len(parts) != 3 || key.CredentialType != "service" || key.CredentialRole != "developer" || key.Unrestricted {
-		return false
+		return ""
 	}
 	for _, p := range s.cfg.Auth.TrustedPublishers {
 		if p.Fingerprint() == parts[1] && slices.Equal(p.Apps, key.AppScope) {
-			return true
+			return p.Name
 		}
 	}
-	return false
+	return ""
 }
 
 // handleTrustedPublishing exchanges a signed CI assertion for an app-scoped

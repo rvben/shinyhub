@@ -388,10 +388,11 @@ Important behavior:
   This is a warning rather than a rejection because host capacity can change
   before the next run; the text names whether the configured outcome is a
   capacity defer or an in-place restart availability gap.
-- The first release supports self-rolls for multiplex apps on the native
-  runtime. Grouped/per-session isolation, container, remote, or managed
-  runtimes, cross-app consumers, and in-process `signal` hooks are rejected or
-  left for a separately specified expansion.
+- A successful schedule can roll its own app onto refreshed data when the app
+  uses `multiplex` or `grouped` workers on the local native runtime.
+  Per-session workers, container or remote runtimes, cross-app consumers, and
+  in-process `signal` hooks are outside the supported scope. For hub upgrades,
+  see [session-preserving reloads](zero-downtime-upgrades.md).
 
 Use the UI's independent **Job** and **Serving-data activation** statuses,
 `shinyhub apps show <app>` for an attributable per-app summary, or

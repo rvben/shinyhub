@@ -145,7 +145,9 @@ var roleGatedAPIRoutes = map[string]string{
 	"DELETE /api/users/{id}":                              "admin",
 	"GET /api/announcements":                              "admin",
 	"GET /api/announcements/{id}":                         "admin",
+	"GET /api/apps/{slug}/publisher-policy":               "admin",
 	"GET /api/audit":                                      "admin",
+	"GET /api/audit/feed/v1":                              "admin",
 	"GET /api/fleet/health":                               "admin",
 	"GET /api/service-accounts":                           "admin",
 	"GET /api/service-accounts/{key}":                     "admin",
@@ -167,6 +169,7 @@ var roleGatedAPIRoutes = map[string]string{
 	"POST /api/users":                                     "admin",
 	"POST /api/users/{id}/revoke-sessions":                "admin",
 	"POST /api/workers/{node_id}/revoke":                  "admin",
+	"PUT /api/apps/{slug}/publisher-policy":               "admin",
 
 	"DELETE /api/projects/{slug}":     "operator",
 	"GET /api/fleet/schedules/status": "operator",

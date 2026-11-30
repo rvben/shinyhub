@@ -2447,8 +2447,10 @@ const (
 // created. Actor is an immutable username snapshot: UserID keeps relational
 // identity while the snapshot survives a later rename or user deletion.
 type DeploymentOrigin struct {
-	Kind    string `json:"kind"`
-	Channel string `json:"channel,omitempty"`
+	PublisherName        string `json:"publisher_name,omitempty"`
+	PublisherFingerprint string `json:"publisher_fingerprint,omitempty"`
+	Kind                 string `json:"kind"`
+	Channel              string `json:"channel,omitempty"`
 	// DevelopmentSessionID groups the individually durable deployment attempts
 	// produced by one remote development watch process.
 	DevelopmentSessionID string `json:"development_session_id,omitempty"`
@@ -2548,11 +2550,11 @@ func (s *Store) CreateDeployment(p CreateDeploymentParams) (*Deployment, error) 
 	var id int64
 	err = tx.QueryRow(
 		`INSERT INTO deployments (app_id, version, bundle_dir, status, run_id, restored_from_id, origin_kind, origin_channel, development_session_id, origin_user_id, origin_actor,
-			 origin_credential_id, origin_credential_type, origin_credential_name, prior_schedule_snapshot_recorded, activation_token)
-		 VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, 1, ?) RETURNING id`,
+			 origin_credential_id, origin_credential_type, origin_credential_name, publisher_name,publisher_fingerprint, prior_schedule_snapshot_recorded, activation_token)
+		 VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, 1, ?) RETURNING id`,
 		p.AppID, p.Version, p.BundleDir, status, p.RunID, p.RestoredFromID,
 		origin.Kind, origin.Channel, origin.DevelopmentSessionID, origin.UserID, origin.Actor,
-		origin.CredentialID, origin.CredentialType, origin.CredentialName, activationToken,
+		origin.CredentialID, origin.CredentialType, origin.CredentialName, origin.PublisherName, origin.PublisherFingerprint, activationToken,
 	).Scan(&id)
 	if err != nil {
 		return nil, err
@@ -2615,11 +2617,11 @@ func (s *Store) BeginDeploymentWithOrigin(appID int64, version, bundleDir, runID
 	var id int64
 	err = tx.QueryRow(
 		`INSERT INTO deployments (app_id, version, bundle_dir, status, run_id, restored_from_id, origin_kind, origin_channel, development_session_id, origin_user_id, origin_actor,
-			 origin_credential_id, origin_credential_type, origin_credential_name, prior_schedule_snapshot_recorded, activation_token)
-		 VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, 1, ?) RETURNING id`,
+			 origin_credential_id, origin_credential_type, origin_credential_name, publisher_name,publisher_fingerprint, prior_schedule_snapshot_recorded, activation_token)
+		 VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, 1, ?) RETURNING id`,
 		appID, version, bundleDir, DeploymentPending, runID, restoredFromID,
 		origin.Kind, origin.Channel, origin.DevelopmentSessionID, origin.UserID, origin.Actor,
-		origin.CredentialID, origin.CredentialType, origin.CredentialName, activationToken,
+		origin.CredentialID, origin.CredentialType, origin.CredentialName, origin.PublisherName, origin.PublisherFingerprint, activationToken,
 	).Scan(&id)
 	if err != nil {
 		return nil, fmt.Errorf("begin deployment: %w", err)
@@ -3237,7 +3239,7 @@ func (s *Store) ListDeploymentsBySlugPage(slug string, limit, offset int) ([]Dep
 		           WHERE d3.app_id = d.app_id AND d3.status = 'succeeded' AND d3.serving_activation_id IS NULL AND d3.id <= d.restored_from_id
 		       ) END AS restored_from_release_number,
 		       d.origin_kind, d.origin_channel, d.development_session_id, d.origin_user_id, d.origin_actor,
-		       d.origin_credential_id, d.origin_credential_type, d.origin_credential_name,
+		       d.origin_credential_id, d.origin_credential_type, d.origin_credential_name, d.publisher_name, d.publisher_fingerprint,
 		       ds.target_kind, ds.status, ds.created_at, ds.updated_at, ds.ended_at, ds.expires_at,
 		       fr.id, fr.fleet_id, fr.kind, fr.provenance, fr.created_at
 		FROM history h
@@ -3277,12 +3279,12 @@ func (s *Store) ListDeploymentsBySlugPage(slug string, limit, offset int) ([]Dep
 		var developmentCreated, developmentUpdated, developmentEnded, developmentExpires sql.NullTime
 		var originUserID sql.NullInt64
 		var originCredentialID sql.NullInt64
-		var originCredentialType, originCredentialName string
+		var originCredentialType, originCredentialName, publisherName, publisherFingerprint string
 		var runID, fleetID, kind, raw sql.NullString
 		var runCreated sql.NullTime
 		if err := rows.Scan(&d.ID, &d.Version, &d.Status, &d.FailureReason, &d.CreatedAt, &release,
 			&restoredID, &restoredRelease, &originKind, &originChannel, &developmentSessionID, &originUserID, &originActor,
-			&originCredentialID, &originCredentialType, &originCredentialName,
+			&originCredentialID, &originCredentialType, &originCredentialName, &publisherName, &publisherFingerprint,
 			&developmentTarget, &developmentStatus, &developmentCreated, &developmentUpdated, &developmentEnded, &developmentExpires,
 			&runID, &fleetID, &kind, &raw, &runCreated); err != nil {
 			return nil, 0, err
@@ -3299,7 +3301,7 @@ func (s *Store) ListDeploymentsBySlugPage(slug string, limit, offset int) ([]Dep
 			n := restoredRelease.Int64
 			d.RestoredFromReleaseNumber = &n
 		}
-		origin := DeploymentOrigin{Kind: originKind, Channel: originChannel, Actor: originActor, DevelopmentSessionID: developmentSessionID.String}
+		origin := DeploymentOrigin{Kind: originKind, Channel: originChannel, Actor: originActor, PublisherName: publisherName, PublisherFingerprint: publisherFingerprint, DevelopmentSessionID: developmentSessionID.String}
 		if originUserID.Valid {
 			id := originUserID.Int64
 			origin.UserID = &id
@@ -3385,11 +3387,11 @@ func (s *Store) CurrentDeploymentProvenance(appID int64) (*DeploymentProvenance,
 	var developmentCreated, developmentUpdated, developmentEnded, developmentExpires sql.NullTime
 	var originUserID sql.NullInt64
 	var originCredentialID sql.NullInt64
-	var originCredentialType, originCredentialName string
+	var originCredentialType, originCredentialName, publisherName, publisherFingerprint string
 	var runID, fleetID, kind, raw sql.NullString
 	var started sql.NullTime
 	err := s.db.QueryRow(`SELECT d.origin_kind, d.origin_channel, d.development_session_id, d.origin_user_id, d.origin_actor,
-		       d.origin_credential_id, d.origin_credential_type, d.origin_credential_name,
+		       d.origin_credential_id, d.origin_credential_type, d.origin_credential_name, d.publisher_name, d.publisher_fingerprint,
 		       ds.target_kind, ds.status, ds.created_at, ds.updated_at, ds.ended_at, ds.expires_at,
 		       fr.id, fr.fleet_id, fr.kind, fr.provenance, fr.created_at
 		FROM deployments d
@@ -3397,7 +3399,7 @@ func (s *Store) CurrentDeploymentProvenance(appID int64) (*DeploymentProvenance,
 		LEFT JOIN development_sessions ds ON ds.id = d.development_session_id
 		WHERE d.app_id = ? AND d.status = 'succeeded' ORDER BY d.id DESC LIMIT 1`, appID).
 		Scan(&originKind, &originChannel, &developmentSessionID, &originUserID, &originActor,
-			&originCredentialID, &originCredentialType, &originCredentialName,
+			&originCredentialID, &originCredentialType, &originCredentialName, &publisherName, &publisherFingerprint,
 			&developmentTarget, &developmentStatus, &developmentCreated, &developmentUpdated, &developmentEnded, &developmentExpires,
 			&runID, &fleetID, &kind, &raw, &started)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -3409,7 +3411,7 @@ func (s *Store) CurrentDeploymentProvenance(appID int64) (*DeploymentProvenance,
 	if originKind == DeploymentOriginLegacy {
 		return nil, nil
 	}
-	p.Origin = DeploymentOrigin{Kind: originKind, Channel: originChannel, Actor: originActor, DevelopmentSessionID: developmentSessionID.String}
+	p.Origin = DeploymentOrigin{Kind: originKind, Channel: originChannel, Actor: originActor, PublisherName: publisherName, PublisherFingerprint: publisherFingerprint, DevelopmentSessionID: developmentSessionID.String}
 	if developmentSessionID.Valid {
 		p.DevelopmentSession = &DevelopmentSession{
 			ID: developmentSessionID.String, TargetKind: developmentTarget.String, Status: developmentStatus.String,
@@ -3515,7 +3517,7 @@ func (s *Store) ListDeployments(appID int64) ([]*Deployment, error) {
 // serving-only activations. Use GetServingDeployment for the live execution.
 func (s *Store) ListRecentDeployments(appID int64, n int) ([]*Deployment, error) {
 	rows, err := s.db.Query(`
-		SELECT id, app_id, version, bundle_dir, status, content_digest, created_at, prepared
+		SELECT id, app_id, version, bundle_dir, status, content_digest, created_at, prepared,publisher_name,publisher_fingerprint
 		FROM deployments
 		WHERE app_id = ? AND status = 'succeeded' AND serving_activation_id IS NULL
 		ORDER BY id DESC LIMIT ?`, appID, n)
@@ -3528,7 +3530,7 @@ func (s *Store) ListRecentDeployments(appID int64, n int) ([]*Deployment, error)
 		var d Deployment
 		var digest sql.NullString
 		var preparedInt int
-		if err := rows.Scan(&d.ID, &d.AppID, &d.Version, &d.BundleDir, &d.Status, &digest, &d.CreatedAt, &preparedInt); err != nil {
+		if err := rows.Scan(&d.ID, &d.AppID, &d.Version, &d.BundleDir, &d.Status, &digest, &d.CreatedAt, &preparedInt, &d.Origin.PublisherName, &d.Origin.PublisherFingerprint); err != nil {
 			return nil, err
 		}
 		d.Prepared = preparedInt != 0
@@ -3567,14 +3569,14 @@ func (s *Store) HasPendingDeployment(appID int64) (bool, error) {
 // deployment does not exist or belongs to a different app.
 func (s *Store) GetDeploymentBySlugAndID(slug string, id int64) (*Deployment, error) {
 	row := s.db.QueryRow(`
-		SELECT d.id, d.app_id, d.version, d.bundle_dir, d.status, d.content_digest, d.created_at, d.prepared
+		SELECT d.id, d.app_id, d.version, d.bundle_dir, d.status, d.content_digest, d.created_at, d.prepared,d.publisher_name,d.publisher_fingerprint
 		FROM deployments d
 		JOIN apps a ON a.id = d.app_id
 		WHERE d.id = ? AND a.slug = ?`, id, slug)
 	var dep Deployment
 	var digest sql.NullString
 	var preparedInt int
-	if err := row.Scan(&dep.ID, &dep.AppID, &dep.Version, &dep.BundleDir, &dep.Status, &digest, &dep.CreatedAt, &preparedInt); err != nil {
+	if err := row.Scan(&dep.ID, &dep.AppID, &dep.Version, &dep.BundleDir, &dep.Status, &digest, &dep.CreatedAt, &preparedInt, &dep.Origin.PublisherName, &dep.Origin.PublisherFingerprint); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -4535,13 +4537,7 @@ func (s *Store) ListAuditEvents(action string, limit, offset int) ([]AuditEvent,
 	return s.ListAuditEventsFiltered(AuditEventFilter{Action: action}, limit, offset)
 }
 
-// ListAuditEventsFiltered returns audit events matching an exact contextual
-// filter, ordered newest-first with pagination.
-func (s *Store) ListAuditEventsFiltered(filter AuditEventFilter, limit, offset int) ([]AuditEvent, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	query := `
+const auditEventSelect = `
 		SELECT ae.id, ae.user_id, u.username,
 		       ae.action, ae.resource_type, ae.resource_id,
 		       ae.detail, ae.ip_address, ae.created_at, ae.run_id,
@@ -4549,6 +4545,14 @@ func (s *Store) ListAuditEventsFiltered(filter AuditEventFilter, limit, offset i
 		       ae.credential_id, ae.credential_type, ae.credential_name
 		FROM audit_events ae
 		LEFT JOIN users u ON u.id = ae.user_id`
+
+// ListAuditEventsFiltered returns audit events matching an exact contextual
+// filter, ordered newest-first with pagination.
+func (s *Store) ListAuditEventsFiltered(filter AuditEventFilter, limit, offset int) ([]AuditEvent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	query := auditEventSelect
 	where, args := s.auditEventWhere(filter)
 	query += where
 	query += ` ORDER BY ae.created_at DESC, ae.id DESC LIMIT ? OFFSET ?`
@@ -4557,6 +4561,10 @@ func (s *Store) ListAuditEventsFiltered(filter AuditEventFilter, limit, offset i
 	if err != nil {
 		return nil, err
 	}
+	return scanAuditEvents(rows)
+}
+
+func scanAuditEvents(rows *sql.Rows) ([]AuditEvent, error) {
 	defer rows.Close()
 	result := make([]AuditEvent, 0)
 	for rows.Next() {
@@ -4584,12 +4592,38 @@ func (s *Store) PruneAuditEvents(retention time.Duration) (int64, error) {
 	if retention <= 0 {
 		return 0, nil
 	}
-	secs := int(retention.Seconds())
-	res, err := s.db.Exec(`DELETE FROM audit_events WHERE created_at < ` + s.d.nowMinusSeconds(secs))
+	tx, err := s.d.beginWrite(context.Background(), s.rawDB(), 0)
 	if err != nil {
-		return 0, fmt.Errorf("prune audit events: %w", err)
+		return 0, err
 	}
-	return res.RowsAffected()
+	defer tx.Rollback() //nolint:errcheck
+	if s.IsPostgres() {
+		if _, err := tx.Exec("LOCK TABLE audit_events IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+			return 0, err
+		}
+	}
+	// Remove an expired prefix. PostgreSQL transactions may timestamp their rows
+	// in a different order from ID allocation, so stop at the first retained ID.
+	var through sql.NullInt64
+	err = tx.QueryRow(`SELECT MAX(id) FROM audit_events WHERE id < COALESCE(
+		(SELECT MIN(id) FROM audit_events WHERE created_at >= ` + s.d.nowMinusSeconds(int(retention.Seconds())) + `), 9223372036854775807)`).Scan(&through)
+	if err != nil || !through.Valid {
+		return 0, err
+	}
+	res, err := tx.Exec("DELETE FROM audit_events WHERE id <= ?", through.Int64)
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.Exec(`INSERT INTO audit_retention (singleton, through_id) VALUES (1, ?)
+		ON CONFLICT(singleton) DO UPDATE SET through_id = excluded.through_id WHERE audit_retention.through_id < excluded.through_id`, through.Int64)
+	if err != nil {
+		return 0, err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return count, tx.Commit()
 }
 
 // LatestAutoscaleEvent returns the most-recent autoscale_scale_up or

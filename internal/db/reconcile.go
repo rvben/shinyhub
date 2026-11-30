@@ -139,6 +139,14 @@ func groupsTx(ctx context.Context, tx writeTx, userID int64) ([]string, error) {
 // effective role authoritatively: manual_role if set, else the highest-rank
 // group-derived role, else defaultRole. Never demotes the last admin (keeps it).
 func (s *Store) ReconcileUserFromGroups(userID int64, groups []string, mappings []auth.GroupRoleMapping, defaultRole string) error {
+	return s.reconcileUserFromGroups(userID, groups, mappings, defaultRole, false, "")
+}
+
+func (s *Store) ReconcileForwardAuthGroups(userID int64, groups []string, mappings []auth.GroupRoleMapping, defaultRole, ip string) error {
+	return s.reconcileUserFromGroups(userID, groups, mappings, defaultRole, true, ip)
+}
+
+func (s *Store) reconcileUserFromGroups(userID int64, groups []string, mappings []auth.GroupRoleMapping, defaultRole string, forwardAuth bool, ip string) error {
 	ctx := context.Background()
 	tx, err := s.d.beginWrite(ctx, s.rawDB(), roleMutationLockKey)
 	if err != nil {
@@ -168,10 +176,27 @@ func (s *Store) ReconcileUserFromGroups(userID int64, groups []string, mappings 
 	if err := applyEffectiveRoleTx(ctx, tx, userID, current, newRole, source, false); err != nil {
 		return err
 	}
+	var change *AuditEventParams
+	if forwardAuth && current != newRole {
+		var username, effective string
+		err := tx.QueryRowContext(ctx, "SELECT username, role FROM users WHERE id = ?", userID).Scan(&username, &effective)
+		if err != nil {
+			return err
+		}
+		if effective != current {
+			change = &AuditEventParams{UserID: &userID, Action: "forward_auth.role_changed", ResourceType: "user", ResourceID: username, IPAddress: ip, CredentialType: "forward_auth", Detail: AuditDetail(map[string]any{"previous": current, "role": effective})}
+			if err := insertAuditEvent(tx.Exec, *change); err != nil {
+				return err
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("reconcile: commit: %w", err)
 	}
 	committed = true
+	if change != nil {
+		s.emitAuditLog(*change, nil)
+	}
 	return nil
 }
 

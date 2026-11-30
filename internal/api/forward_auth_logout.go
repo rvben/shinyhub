@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"github.com/rvben/shinyhub/internal/proxytrust"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -155,6 +156,21 @@ func (s *Server) endBrowserSession(w http.ResponseWriter, r *http.Request, actio
 	return true, code != nil
 }
 
+// RecordForwardAuth records only local decisions. Before proxy authentication,
+// the direct peer is the only trustworthy request metadata.
+func (s *Server) RecordForwardAuth(r *http.Request, u *auth.ContextUser, action, reason string) {
+	ip := s.ClientIP(r)
+	if strings.HasPrefix(reason, "proxy_secret_") {
+		ip = proxytrust.ClientIP(r, nil)
+	}
+	event := db.AuditEventParams{Action: action, ResourceType: "user", IPAddress: ip, CredentialType: "forward_auth", Detail: db.AuditDetail(map[string]any{"reason": reason})}
+	if u != nil {
+		event.UserID = &u.ID
+		event.ResourceID = u.Username
+	}
+	s.store.LogAuditEvent(event)
+}
+
 func (s *Server) handleForwardAuthResume(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.Auth.ForwardAuth.Enabled {
 		writeError(w, http.StatusNotFound, "forward authentication is not configured")
@@ -176,6 +192,7 @@ func (s *Server) handleForwardAuthResume(w http.ResponseWriter, r *http.Request)
 	}
 	auth.SetForwardAuthSessionCookie(w, r, token, s.cfg.TrustedProxyNets)
 	auth.ClearForwardAuthSignedOut(w, r, s.cfg.TrustedProxyNets)
+	s.RecordForwardAuth(r, u, "forward_auth.session_start", "resume")
 	w.WriteHeader(http.StatusNoContent)
 }
 

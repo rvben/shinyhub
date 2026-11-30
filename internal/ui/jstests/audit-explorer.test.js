@@ -21,6 +21,15 @@ function setup(api=async()=>response(payload()),options={}){
 }
 beforeEach(()=>{dom=new JSDOM('<!DOCTYPE html><html lang="en"><head><title>Audit</title></head><body><main>'+html+'</main></body></html>',{url:'http://localhost/audit-log',pretendToBeVisual:true,runScripts:'outside-only'});get('audit-view').hidden=false;});
 afterEach(()=>{explorer?.stop();explorer=null;dom.window.close();});
+test('forward-auth and publisher policy actions appear in the audit filter', async () => {
+  setup();
+  await explorer.load(0, empty());
+  const actions = [...get('audit-action-filter').options].map(option => option.value);
+  for (const action of ['forward_auth.session_start', 'forward_auth.refused', 'forward_auth.role_changed', 'publisher_policy.set']) {
+    assert.ok(actions.includes(action), action);
+  }
+});
+
 test('recorded changes are readable and inspection expands one full-width detail panel',async()=>{
  setup();await explorer.load(0,empty());
  assert.equal(get('audit-body').querySelector('.audit-change').textContent,'1 field changed · Memory');

@@ -96,7 +96,7 @@ func (f *fakeUserStore) GetUserGroups(userID int64) ([]string, error) {
 	return f.storedGroups, nil
 }
 
-func (f *fakeUserStore) ReconcileUserFromGroups(userID int64, groups []string, mappings []GroupRoleMapping, defaultRole string) error {
+func (f *fakeUserStore) ReconcileForwardAuthGroups(userID int64, groups []string, mappings []GroupRoleMapping, defaultRole, _ string) error {
 	f.reconcileCalls = append(f.reconcileCalls, reconcileCallArgs{
 		userID:   userID,
 		groups:   groups,

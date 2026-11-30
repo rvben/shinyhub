@@ -284,6 +284,12 @@ func resetIDSequence(tx writeTx, table string) error {
 	if !seq.Valid {
 		return nil
 	}
+	if table == "audit_events" {
+		_, err := tx.Exec(`SELECT setval(pg_get_serial_sequence('audit_events','id'),
+			GREATEST((SELECT COALESCE(MAX(id),0) FROM audit_events),
+			(SELECT COALESCE(MAX(through_id),0) FROM audit_retention),1))`)
+		return err
+	}
 	_, err := tx.Exec(fmt.Sprintf(
 		`SELECT setval('%s', GREATEST((SELECT COALESCE(MAX(id), 0) FROM %s), 1))`,
 		seq.String, quoteIdent(table)))

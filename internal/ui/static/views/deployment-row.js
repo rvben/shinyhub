@@ -62,6 +62,7 @@ export function deploymentRowModel(d, { isCurrent = false, now = Date.now() } = 
     relWhen: createdValid ? relativeTime(created, now) : '',
     absWhen: createdValid ? created.toLocaleString() : '',
     source,
+    publisher: d.provenance?.origin?.publisher_name,
     restoredFromReleaseNumber: typeof d.restored_from_release_number === 'number' ? d.restored_from_release_number : null,
   };
 }

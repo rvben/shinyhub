@@ -244,3 +244,47 @@ reporting instructions and supported-version policy in
 - [Secret rotation](secret-rotation.md)
 - [Reverse proxy configuration](reverse-proxy/deploying-behind-a-proxy.md)
 - [Scaleway Serverless Containers](deployment/scaleway-serverless.md)
+
+## Audit feed for collectors
+
+An admin, or an operator with `auth.operator_audit_access`, can read
+`GET /api/audit/feed/v1`. Use an unrestricted credential over HTTPS. This feed
+reads the committed database rows, including support-session transitions
+recorded inside transactions. The mixed server log also reports some failed
+audit writes; monitor those separately.
+
+Start without a cursor. The JSON response contains `schema_version: 1`,
+`events` in ascending ID order, a decimal string `next_cursor`, and
+`has_more`. Store the cursor after the collector has durably accepted every
+event in the page. Supply it as `?after=<cursor>` on the next request.
+An optional `limit` accepts 1 to 500 (default 100). An empty page preserves
+the checkpoint. On retry, deduplicate by database identity and event ID;
+IDs can have gaps.
+
+Each event has an ID, creation time, action, resource type and ID, detail and
+source IP. Actions define their own detail format. Actor, principal, fleet
+run and credential fields appear when available. The username is resolved at
+read time. Older or system-generated events may lack an actor, IP or outcome.
+Treat missing metadata as unknown.
+
+A 503 with `Retry-After` means a PostgreSQL writer or table maintenance
+holds a conflicting lock. Retry the same cursor. Use the primary database and keep
+the audit ID sequence at its default `CACHE 1`. A 410 means retention has
+overtaken the checkpoint. Record the gap and restart without a cursor to
+read retained history. Size retention for the longest collector outage.
+After restoring an older database or replacing it with a different instance,
+start a new collection checkpoint for that database.
+
+### Forward-auth events
+
+| Action | When ShinyHub records it |
+| --- | --- |
+| `forward_auth.session_start` | ShinyHub issues a fresh local browser session or processes an explicit reconnect. Requests using the same session do not create additional starts. |
+| `forward_auth.refused` | The local middleware refuses the proxy assertion, for example because the required groups header is absent, an identity is reserved, or the gateway credential is missing or incorrect. For a bad gateway credential only the direct peer is attributed. Each refusal is recorded, including repeat requests from the same gateway. |
+| `forward_auth.role_changed` | A group mapping changes the effective platform role. The previous and new roles are recorded in the same transaction as the role update. If the audit insert fails, the update rolls back and the request fails. |
+
+A local session start establishes that the gateway asserted an identity.
+Copying a session to the app origin or converting an existing native session
+retains its family identity and produces no new session-start event.
+Use the gateway's own records for an interactive sign-in, authentication
+factors, and attempts it rejected before contacting ShinyHub.

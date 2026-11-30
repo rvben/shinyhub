@@ -2531,6 +2531,10 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	}
 	runID := s.knownFleetRunID(r)
 	origin := deploymentOriginForRequest(r, runID, false)
+	origin.PublisherName, origin.PublisherFingerprint = admittedPublisher(r)
+	if !s.allowPublisherAdmission(w, r, slug, origin.PublisherName != "") {
+		return
+	}
 	dev, err := s.registerDevelopmentSession(r, app.ID, nil)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -2717,6 +2721,9 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	// manifest settings, deployment rows, or the running pool can change.
 	app, ok = s.rereadAuthorizedApp(w, r, slug, app.ID)
 	if !ok {
+		return
+	}
+	if !s.allowPublisherAdmission(w, r, slug, origin.PublisherName != "") {
 		return
 	}
 	// Runs on every exit, success or failure, while the lock is still held:
@@ -4204,6 +4211,12 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 	// this rollback boots, so its outcome can serve that seq below.
 	app, ok = s.rereadAuthorizedApp(w, r, slug, app.ID)
 	if !ok {
+		return
+	}
+	if prev.Status == db.DeploymentSucceeded {
+		origin.PublisherName, origin.PublisherFingerprint = prev.Origin.PublisherName, prev.Origin.PublisherFingerprint
+	}
+	if !s.allowPublisherAdmission(w, r, slug, origin.PublisherName != "" && origin.PublisherFingerprint != "") {
 		return
 	}
 	// Runs on every exit, success or failure, while the lock is still held:

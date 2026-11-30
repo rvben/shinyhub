@@ -107,7 +107,7 @@ func (s *Server) handleDeployPreflight(w http.ResponseWriter, r *http.Request) {
 		}
 		app = existing
 	case errors.Is(err, db.ErrNotFound):
-		if !canCreateApps(u) {
+		if !canCreateApps(u) || !u.AppInScope(slug) {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
@@ -120,6 +120,10 @@ func (s *Server) handleDeployPreflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	name, _ := admittedPublisher(r)
+	if !s.allowPublisherAdmission(w, r, slug, name != "") {
+		return
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
 	var req deployPreflightRequest

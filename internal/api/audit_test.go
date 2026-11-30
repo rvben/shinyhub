@@ -407,3 +407,47 @@ func TestAuditRecordsAppMetadataBeforeAndAfter(t *testing.T) {
 		t.Fatalf("incorrect metadata attribution: %#v", detail)
 	}
 }
+
+func TestAuditFeedVersionAndCursor(t *testing.T) {
+	srv, store := newTestServer(t)
+	if err := store.CreateUser(db.CreateUserParams{Username: "collector", PasswordHash: "h", Role: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := store.GetUserByUsername("collector")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.IssueJWT(u.ID, u.Username, u.Role, "test-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO audit_events(action) VALUES ('support_session.start')`); err != nil {
+		t.Fatal(err)
+	}
+	call := func(query string, want int) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, authedRequest(t, "GET", "/api/audit/feed/v1"+query, nil, token))
+		if rec.Code != want || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("feed %q: %d %s", query, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	var page struct {
+		Version int `json:"schema_version"`
+		Events  []db.AuditEvent
+		Next    string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal([]byte(call("?limit=1", 200)), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Version != 1 || len(page.Events) != 1 || page.Next != fmt.Sprint(page.Events[0].ID) || page.Events[0].Action != "support_session.start" {
+		t.Fatalf("bad envelope: %+v", page)
+	}
+	if output := call("?after="+page.Next, 200); !strings.Contains(output, `"events":[]`) {
+		t.Fatal(output)
+	}
+	for _, q := range []string{"?after=-1", "?after=", "?after=0&after=1", "?limit=501", "?offset=4"} {
+		call(q, 400)
+	}
+}

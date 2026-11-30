@@ -190,6 +190,9 @@ func forwardBrowserFamily(w http.ResponseWriter, r *http.Request, u *ContextUser
 		return nil, false, err
 	}
 	SetForwardAuthSessionCookie(w, r, token, trusted)
+	if claims == nil {
+		cfg.record(r, u, "forward_auth.session_start", "issued")
+	}
 	return ti, true, nil
 }
 

@@ -128,13 +128,15 @@ type TokenInfo struct {
 // authenticated one request. It deliberately contains neither the raw token
 // nor its hash.
 type CredentialInfo struct {
-	Type       string
-	ID         int64
-	Name       string
-	ManagedBy  string
-	CreatedAt  *time.Time
-	LastUsedAt *time.Time
-	ExpiresAt  *time.Time
+	PublisherName        string `json:"-"`
+	PublisherFingerprint string `json:"-"`
+	Type                 string
+	ID                   int64
+	Name                 string
+	ManagedBy            string
+	CreatedAt            *time.Time
+	LastUsedAt           *time.Time
+	ExpiresAt            *time.Time
 }
 
 // APIKeyLookup looks up a user and safe credential metadata by API key hash.

@@ -277,6 +277,14 @@
       "path": "/api/apps/{slug}/owner"
     },
     {
+      "method": "GET",
+      "path": "/api/apps/{slug}/publisher-policy"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/apps/{slug}/publisher-policy"
+    },
+    {
       "method": "POST",
       "path": "/api/apps/{slug}/restart"
     },
@@ -375,6 +383,10 @@
     {
       "method": "GET",
       "path": "/api/audit"
+    },
+    {
+      "method": "GET",
+      "path": "/api/audit/feed/v1"
     },
     {
       "method": "POST",

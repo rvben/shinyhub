@@ -109,3 +109,67 @@ func TestForwardAuthIntegration_TrustedPeerAuthenticates(t *testing.T) {
 		t.Fatalf("user not provisioned: %v", err)
 	}
 }
+
+func TestForwardAuthAuditSessionRefusalAndRole(t *testing.T) {
+	_, network, err := net.ParseCIDR("192.0.2.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := []*net.IPNet{network}
+	store := newTestStore(t)
+	srv := New(&config.Config{TrustedProxyNets: trusted}, store, nil, nil)
+	cfg := auth.ForwardAuthConfig{
+		Enabled: true, UserHeader: "Remote-User", GroupsHeader: "Remote-Groups", RequireGroupsHeader: true,
+		SecretHeader: "X-Proxy-Credential", SharedSecret: "test-gateway", SessionSecret: "test-session",
+		DefaultRole: "viewer", GroupRoleMappings: []auth.GroupRoleMapping{{Group: "ops", Role: "operator"}}, Audit: srv.RecordForwardAuth,
+	}
+	handler := auth.ForwardAuthMiddleware(store, cfg, trusted)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }))
+	run := func(secret, groups string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("GET", "https://example.com/", nil)
+		r.RemoteAddr = "192.0.2.4:4444"
+		r.Header.Set("Sec-Fetch-Dest", "document")
+		r.Header.Set(cfg.UserHeader, "viewer")
+		r.Header.Set(cfg.SecretHeader, secret)
+		r.Header.Set("X-Forwarded-For", "198.51.100.5")
+		if groups != "" {
+			r.Header.Set(cfg.GroupsHeader, groups)
+		}
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("HTTP status %d, want %d: %s", w.Code, want, w.Body.String())
+		}
+		return w
+	}
+	run("incorrect", "ops", nil, http.StatusServiceUnavailable)
+	run("incorrect", "ops", nil, http.StatusServiceUnavailable)
+	run("test-gateway", "", nil, 403)
+	first := run("test-gateway", "ops", nil, 200)
+	run("test-gateway", "ops", first.Result().Cookies()[0], 200)
+	events, _, _, err := store.AuditFeed(t.Context(), nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 5 {
+		t.Fatalf("expected five local decisions: %+v", events)
+	}
+	if e := events[0]; e.Action != "forward_auth.refused" || e.UserID != nil || e.IPAddress != "192.0.2.4" || !strings.Contains(e.Detail, "proxy_secret_mismatch") {
+		t.Fatalf("gateway refusal: %+v", e)
+	}
+	if events[1].Action != events[0].Action || events[1].Detail != events[0].Detail || events[1].UserID != nil {
+		t.Fatalf("repeat refusal: %+v", events[1])
+	}
+	if e := events[2]; e.Action != "forward_auth.refused" || e.UserID == nil || e.IPAddress != "198.51.100.5" || !strings.Contains(e.Detail, "missing_required_groups") {
+		t.Fatalf("required groups: %+v", e)
+	}
+	if e := events[3]; e.Action != "forward_auth.role_changed" || !strings.Contains(e.Detail, `"role":"operator"`) || !strings.Contains(e.Detail, `"previous":"viewer"`) {
+		t.Fatalf("effective role: %+v", e)
+	}
+	if e := events[4]; e.Action != "forward_auth.session_start" || e.UserID == nil {
+		t.Fatalf("local session: %+v", e)
+	}
+}

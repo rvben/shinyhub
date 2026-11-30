@@ -704,6 +704,7 @@ function makeDeploymentRow(m, nested = false, app) {
     sourceDetail.append(m.source.change.url ? externalLink(m.source.change.label, m.source.change.url) : m.source.change.label);
   }
   if (m.restoredFromReleaseNumber != null) sourceDetail.append(` · restored bundle from v${m.restoredFromReleaseNumber}`);
+  if (m.publisher) sourceDetail.append(` · Trusted publisher: ${m.publisher}`);
   sourceCell.appendChild(sourcePrimary);
   if (sourceDetail.textContent) sourceCell.appendChild(sourceDetail);
   if (m.status === 'failed' || m.status === 'blocked') {
