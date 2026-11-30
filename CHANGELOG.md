@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.25.16](https://github.com/rvben/shinyhub/compare/v0.25.15...v0.25.16) - 2026-11-30
+
+### Added
+
+- **security**: export audit events and enforce trusted app publishing ([1a89848](https://github.com/rvben/shinyhub/commit/1a89848afc0aa254e5659b201fb189d483227cfa))
+
 ## [0.25.15](https://github.com/rvben/shinyhub/compare/v0.25.14...v0.25.15) - 2026-11-27
 
 ### Fixed
