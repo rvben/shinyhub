@@ -49,7 +49,7 @@ trusted-publishing-live: build
 check-artifact:
 	./scripts/check-artifact.sh
 
-# The planned rollback release must already serve the script this build advertises.
+# This rollback release must serve internal/appnav/assets/nav.rollback.min.js.
 APP_NAV_ROLLBACK_VERSION ?= 0.25.6
 .PHONY: check-app-nav-rollback
 check-app-nav-rollback:

@@ -633,18 +633,21 @@ than idle: no page is rewritten, and the switcher's endpoints are disabled.
 
 When the switcher is enabled, `/app/.shinyhub/nav/<sha256>.js` serves the
 embedded switcher JavaScript, where `<sha256>` is the hex digest of the script.
-On a dedicated HTTPS `server.app_origin`, eligible app documents load that
-script asynchronously from the app origin so the browser can reuse it. The
-switcher uses inline delivery on a shared origin, on ShinyHub fallback pages
-and when app-provided Content Security Policy permits inline injection.
-A later script policy added by an edge must allow the same-origin asset.
+On a dedicated HTTPS `server.app_origin`, eligible app documents load a
+rollback-compatible script asynchronously from the app origin so the browser
+can reuse it. The switcher uses inline delivery on a shared origin, on ShinyHub
+fallback pages and when app-provided Content Security Policy permits inline
+injection.
+A script policy added by an edge must allow the same-origin asset for
+cached delivery or the script's CSP hash for inline delivery.
 If the edge caches app HTML, include the public scheme and host in its cache key.
 
-During upgrades and rollbacks, the new and previous servers must both serve
-the switcher digest referenced by eligible HTML. The release check verifies
-the rollback server's asset over HTTP. For the first release that uses
-cached delivery, install the preceding compatibility release before deploying
-the version that starts referencing the asset.
+When the switcher script changes, ShinyHub inlines the updated script and
+continues serving the rollback release's asset for pages that already
+reference it. To restore cached delivery for the updated script, advance
+`APP_NAV_ROLLBACK_VERSION` and `internal/appnav/assets/nav.rollback.min.js`
+together to a release that already serves the updated asset. The release
+check verifies the pinned asset on the rollback binary over HTTP.
 
 ## Response compression
 

@@ -103,7 +103,16 @@ func SnippetWithGeneration(slug, name, homeURL, generation string) string {
 // SnippetWithVersionSwitch carries the policy of the bundle that served this
 // page. Unknown policies fall back to manual switching.
 func SnippetWithVersionSwitch(slug, name, homeURL, generation, policy string) string {
-	return scriptTag(slug, name, homeURL, generation, policy) + `>` + Script + `</script>`
+	return InlineSnippet(slug, name, homeURL, generation, policy, "")
+}
+
+// InlineSnippet can pin endpoint requests to a verified app origin.
+func InlineSnippet(slug, name, homeURL, generation, policy, appOrigin string) string {
+	tag := scriptTag(slug, name, homeURL, generation, policy)
+	if appOrigin != "" {
+		tag += ` data-app-origin="` + html.EscapeString(appOrigin) + `"`
+	}
+	return tag + `>` + Script + `</script>`
 }
 
 // ExternalSnippet renders the switcher on a configured HTTPS app origin.

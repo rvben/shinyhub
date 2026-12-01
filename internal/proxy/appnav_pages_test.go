@@ -262,8 +262,17 @@ func TestAppNavCacheRespectsPagePolicy(t *testing.T) {
 				strings.Contains(body, `" async></script></body>`)
 			inline := strings.Contains(body, appnav.Script)
 			tag := strings.Contains(body, appnav.ScriptID)
-			if external != (tt.mode == "external") || inline != (tt.mode == "inline") || tag != (tt.mode != "absent") {
-				t.Fatalf("switcher delivery got external=%t, inline=%t, tag=%t, want %s", external, inline, tag, tt.mode)
+			mode := tt.mode
+			if mode == "external" {
+				if !strings.Contains(body, `data-app-origin="`+tt.origin+`"`) {
+					t.Fatal("switcher endpoint requests must retain the verified app origin")
+				}
+				if !appnav.CanCacheScript() {
+					mode = "inline"
+				}
+			}
+			if external != (mode == "external") || inline != (mode == "inline") || tag != (mode != "absent") {
+				t.Fatalf("switcher delivery got external=%t, inline=%t, tag=%t, want %s", external, inline, tag, mode)
 			}
 		})
 	}

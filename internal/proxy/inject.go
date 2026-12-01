@@ -95,10 +95,10 @@ func overlayPageScript(slug string) pageScript {
 // navPageScript is the app switcher as an injectable script.
 func navPageScript(slug, name, homeURL, generation, policy, cacheOrigin string) pageScript {
 	script := pageScript{
-		render:  func() string { return appnav.SnippetWithVersionSwitch(slug, name, homeURL, generation, policy) },
+		render:  func() string { return appnav.InlineSnippet(slug, name, homeURL, generation, policy, cacheOrigin) },
 		cspHash: appnav.CSPHash,
 	}
-	if cacheOrigin != "" {
+	if cacheOrigin != "" && appnav.CanCacheScript() {
 		script.renderAsset = func() string {
 			return appnav.ExternalSnippet(slug, name, homeURL, generation, policy, cacheOrigin)
 		}

@@ -1,5 +1,6 @@
-"""Verify the previous ShinyHub release can serve the cached switcher."""
+"""Verify a ShinyHub binary serves the expected content-addressed switcher."""
 
+import argparse
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import os
@@ -13,7 +14,9 @@ import time
 
 APP_HOST = "apps.example.test"
 ASSET_PREFIX = "/app/.shinyhub/nav/"
-SCRIPT = Path(__file__).resolve().parents[1] / "internal/appnav/assets/nav.min.js"
+ROLLBACK_SCRIPT = (
+    Path(__file__).resolve().parents[1] / "internal/appnav/assets/nav.rollback.min.js"
+)
 
 
 def fetch(port, path):
@@ -38,8 +41,8 @@ def wait_ready(port, server):
     raise RuntimeError("rollback server did not become ready")
 
 
-def check(binary):
-    digest = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+def check(binary, script):
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory(prefix="shinyhub-app-nav-rollback-") as name:
         work = Path(name)
         with socket.socket() as listener:
@@ -107,5 +110,8 @@ def check(binary):
 
 
 if __name__ == "__main__":
-    binary = str(Path(sys.argv[1]).resolve()) if len(sys.argv) > 1 else "shinyhub"
-    check(binary)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", nargs="?", type=Path)
+    parser.add_argument("--script", type=Path, default=ROLLBACK_SCRIPT)
+    args = parser.parse_args()
+    check(str(args.binary.resolve()) if args.binary else "shinyhub", args.script)
