@@ -407,16 +407,28 @@ def _known_input_ids(inputs: Any) -> set[str]:
 
 
 class _SelectionError(ValueError):
-    """A rejected bookmark selection, naming the field IDs it concerns."""
+    """A rejected bookmark selection, naming the field IDs it concerns.
 
-    def __init__(self, message: str, fields: Iterable[str] = ()) -> None:
+    ``loading`` marks a field whose place in the view is not settled yet, as
+    opposed to one the view no longer offers, so the switcher can say so.
+    """
+
+    def __init__(
+        self, message: str, fields: Iterable[str] = (), *, loading: bool = False
+    ) -> None:
         super().__init__(message)
         self.fields = tuple(sorted(set(fields)))
+        self.loading = loading and bool(self.fields)
 
 
-def _error_fields(error: ValueError) -> dict[str, list[str]]:
+def _error_fields(error: ValueError) -> dict[str, Any]:
     fields = getattr(error, "fields", ())
-    return {"fields": list(fields)} if fields else {}
+    if not fields:
+        return {}
+    payload: dict[str, Any] = {"fields": list(fields)}
+    if getattr(error, "loading", False):
+        payload["reason"] = "loading"
+    return payload
 
 
 def _selection_from_request(
@@ -813,9 +825,25 @@ def register(
                 and not isinstance(expected_conditional, (str, bytes))
                 and all(isinstance(value, str) for value in expected_conditional)
             )
+            differing = (
+                set(expected_conditional) ^ active_ids if well_formed else set()
+            )
+            # Like a selected field below: one the visitor saw that is inactive
+            # without its policy excluding it is a view still settling. A field
+            # the visitor never saw, or one its policy dropped, changed.
+            inclusion_by_resolved = {
+                field.resolved_id: inclusion[field.input_id]
+                for field in conditional_fields
+            }
             raise _SelectionError(
                 selection_changed,
-                set(expected_conditional) ^ active_ids if well_formed else (),
+                differing,
+                loading=not restore_inspected
+                or all(
+                    resolved_id not in active_ids
+                    and inclusion_by_resolved.get(resolved_id, False) is not False
+                    for resolved_id in differing
+                ),
             )
         selected_ids = set(selected)
         required_ids: set[str] = set()
@@ -826,7 +854,14 @@ def register(
                 and field.resolved_id in selected_ids
                 and (not active or not restore_inspected)
             ):
-                raise _SelectionError(selection_changed, (field.resolved_id,))
+                # Inactive because its policy excluded it means the view
+                # dropped it; anything else is a view still settling.
+                raise _SelectionError(
+                    selection_changed,
+                    (field.resolved_id,),
+                    loading=not restore_inspected
+                    or inclusion[field.input_id] is not False,
+                )
             if (
                 not automatic
                 and not active
@@ -836,7 +871,9 @@ def register(
                 )
             ):
                 raise _SelectionError(
-                    "The bookmarked view is still loading.", (field.resolved_id,)
+                    "The bookmarked view is still loading.",
+                    (field.resolved_id,),
+                    loading=True,
                 )
             if not active:
                 selected_ids.discard(field.resolved_id)

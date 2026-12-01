@@ -1671,15 +1671,19 @@ async def test_conditional_dates_use_the_same_snapshot_for_display_and_links(
         stale_manual = await request("stale-manual", ["daterange"])
         assert stale_manual["code"] == "invalid_selection"
         assert stale_manual["fields"] == ["daterange"]
+        # Its policy excluded it, so the view dropped it: not a loading view.
+        assert "reason" not in stale_manual
         stale_custom = await request("stale-custom", ["period"], expected=["daterange"])
         assert stale_custom.get("code") == "invalid_selection"
         assert stale_custom["fields"] == ["daterange"]
+        assert "reason" not in stale_custom
         unknown = await request("unknown", ["period", "nope"])
         assert unknown["code"] == "invalid_selection"
         assert unknown["fields"] == ["nope"]
         malformed = await request("malformed", ["period"], expected="daterange")
         assert malformed["code"] == "invalid_selection"
         assert "fields" not in malformed
+        assert "reason" not in malformed
 
         inputs["period"].set("custom")
         await reactive.flush()
@@ -1692,6 +1696,8 @@ async def test_conditional_dates_use_the_same_snapshot_for_display_and_links(
         stale_preset = await request("stale-preset", ["period"], expected=())
         assert stale_preset.get("code") == "invalid_selection"
         assert stale_preset["fields"] == ["daterange"]
+        # The visitor never saw the dates, so to them the view changed.
+        assert "reason" not in stale_preset
         assert query(
             await request("period-only", ["period"], expected=("daterange",))
         ) == {"period": "custom"}
@@ -1810,6 +1816,21 @@ async def test_legacy_conditional_restore_waits_for_the_driver(
     await effects["_handle_request"]()
     assert session.messages[-1][1]["code"] == "invalid_selection"
     assert "fields" not in session.messages[-1][1]
+    assert "reason" not in session.messages[-1][1]
+    assert session.bookmark.last_save_state is None
+    # Before the restored driver arrives, nobody can tell whether the dates
+    # belong to the view, so asking for them is a loading view, not a stale one.
+    inputs.values[REQUEST_INPUT_ID] = {
+        "version": 1,
+        "requestId": "undecided-copy",
+        "include": ["period", "daterange"],
+        "conditionalFields": (),
+    }
+    await effects["_handle_request"]()
+    undecided = session.messages[-1][1]
+    assert undecided["code"] == "invalid_selection"
+    assert undecided["fields"] == ["daterange"]
+    assert undecided["reason"] == "loading"
     assert session.bookmark.last_save_state is None
     if restore_period:
         # Dates can materialize before the driver acknowledges its correction.
@@ -1834,6 +1855,21 @@ async def test_legacy_conditional_restore_waits_for_the_driver(
         await effects["_handle_request"]()
         assert session.messages[-1][1]["code"] == "invalid_selection"
         assert session.messages[-1][1]["fields"] == ["daterange"]
+        assert session.messages[-1][1]["reason"] == "loading"
+        assert session.bookmark.last_save_state is None
+        # A switcher that already advertised the dates sees a mismatch, but
+        # the dates are only waiting for their input: still a loading view.
+        inputs.values[REQUEST_INPUT_ID] = {
+            "version": 1,
+            "requestId": "advertised-copy",
+            "include": ["period"],
+            "conditionalFields": ["daterange"],
+        }
+        await effects["_handle_request"]()
+        advertised = session.messages[-1][1]
+        assert advertised["code"] == "invalid_selection"
+        assert advertised["fields"] == ["daterange"]
+        assert advertised["reason"] == "loading"
         assert session.bookmark.last_save_state is None
 
     if period == "custom":
