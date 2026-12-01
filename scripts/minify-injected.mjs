@@ -5,7 +5,7 @@
 // readable source. The Go packages embed the minified sibling and derive the
 // CSP hash from those bytes, so what a browser runs is exactly what is in the
 // tree, and a page load carries the minified size instead of the commented
-// source.
+// source. The switcher also has a gzip copy to keep its embedded size down.
 //
 // The siblings are committed rather than built on demand: the Go module must
 // compile from a clean clone and from a module zip, and neither has Node. A
@@ -22,6 +22,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { minify } from 'terser';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -30,8 +31,9 @@ const self = relative(root, fileURLToPath(import.meta.url));
 // The one list of inline scripts. A Go package names its source in the
 // go:generate directive beside the embed; this is where that source is
 // registered so --check covers it.
+const SWITCHER = 'internal/appnav/assets/nav.js';
 const SOURCES = [
-  'internal/appnav/assets/nav.js',
+  SWITCHER,
   'internal/proxy/assets/overlay.js',
   'internal/announcementui/assets/banner.js',
   'internal/supportui/assets/banner.js',
@@ -74,12 +76,22 @@ async function main(argv) {
   for (const source of sources) {
     const sibling = siblingOf(source);
     const want = await minified(source);
+    const compressed = sibling + '.gz';
     if (check) {
       const have = await readFile(resolve(root, sibling), 'utf8').catch(() => null);
       if (have !== want) stale.push(sibling);
+      if (source === SWITCHER) {
+        const decoded = await readFile(resolve(root, compressed))
+          .then((body) => gunzipSync(body).toString('utf8'))
+          .catch(() => null);
+        if (decoded !== want) stale.push(compressed);
+      }
       continue;
     }
     await writeFile(resolve(root, sibling), want);
+    if (source === SWITCHER) {
+      await writeFile(resolve(root, compressed), gzipSync(want, { level: 9 }));
+    }
     console.log(`${sibling}: ${Buffer.byteLength(want)} bytes`);
   }
 

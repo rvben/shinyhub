@@ -17,6 +17,18 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Match setup-go's go-version-file, even on hosts with newer Go.
+GOTOOLCHAIN=$(awk '
+  $1 == "go" { version = $2 }
+  $1 == "toolchain" && $2 ~ /^go/ { toolchain = $2 }
+  END {
+    if (version ~ /^[0-9]+\.[0-9]+$/) version = version ".0"
+    print (toolchain ? toolchain : "go" version)
+  }
+' go.mod)
+export GOTOOLCHAIN
+go version
+
 out_dir=${ARTIFACT_OUT_DIR:-tmp/check-artifact}
 size_budget=${ARTIFACT_SIZE_BUDGET_BYTES:-56150000}
 init_budget_ms=${ARTIFACT_INIT_BUDGET_MS:-50}

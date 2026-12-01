@@ -13,12 +13,13 @@ const assetPrefix = "/app/.shinyhub/nav/"
 // AssetRoute keeps the asset reachable from the dedicated app origin.
 const AssetRoute = assetPrefix + "{asset}"
 
-// rollbackScript matches the asset served by the release pinned in Makefile.
+// compressedRollbackScript contains the asset served by the release pinned in Makefile.
 //
-//go:embed assets/nav.rollback.min.js
-var rollbackScript string
+//go:embed assets/nav.rollback.min.js.gz
+var compressedRollbackScript string
 
 var (
+	rollbackScript    = unpackScript(compressedRollbackScript)
 	assetPath         = scriptAssetPath(Script)
 	rollbackAssetPath = scriptAssetPath(rollbackScript)
 )

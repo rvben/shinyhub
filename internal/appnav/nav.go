@@ -15,23 +15,35 @@ package appnav
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
 	"html"
+	"io"
 	"strings"
 )
 
-// Script is the switcher client: the minified build of assets/nav.js, which is
-// where to read what it does and why it is safe to run inside an app this
-// server did not write. The minified sibling ships because the script is
-// sent to app pages as an inline script or a cacheable asset. It is regenerated
-// by go generate (or make ui-minify), and make ui-minify-check fails while it
-// is stale.
-//
 //go:generate node ../../scripts/minify-injected.mjs assets/nav.js
-//go:embed assets/nav.min.js
-var Script string
+//go:embed assets/nav.min.js.gz
+var compressedScript string
+
+// Script is the minified switcher client from assets/nav.js. The binary stores
+// it compressed, then uses the original bytes for inline and cached delivery.
+var Script = unpackScript(compressedScript)
+
+func unpackScript(compressed string) string {
+	reader, err := gzip.NewReader(strings.NewReader(compressed))
+	if err != nil {
+		panic("app switcher asset: " + err.Error())
+	}
+	defer reader.Close()
+	script, err := io.ReadAll(reader)
+	if err != nil {
+		panic("app switcher asset: " + err.Error())
+	}
+	return string(script)
+}
 
 // CSPHash is the CSP source expression admitting Script as an inline block. It
 // is computed from the embedded bytes rather than written by hand, so the hash

@@ -1,6 +1,7 @@
 """Verify a ShinyHub binary serves the expected content-addressed switcher."""
 
 import argparse
+import gzip
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import os
@@ -15,7 +16,7 @@ import time
 APP_HOST = "apps.example.test"
 ASSET_PREFIX = "/app/.shinyhub/nav/"
 ROLLBACK_SCRIPT = (
-    Path(__file__).resolve().parents[1] / "internal/appnav/assets/nav.rollback.min.js"
+    Path(__file__).resolve().parents[1] / "internal/appnav/assets/nav.rollback.min.js.gz"
 )
 
 
@@ -42,7 +43,10 @@ def wait_ready(port, server):
 
 
 def check(binary, script):
-    digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    content = script.read_bytes()
+    if script.suffix == ".gz":
+        content = gzip.decompress(content)
+    digest = hashlib.sha256(content).hexdigest()
     with tempfile.TemporaryDirectory(prefix="shinyhub-app-nav-rollback-") as name:
         work = Path(name)
         with socket.socket() as listener:

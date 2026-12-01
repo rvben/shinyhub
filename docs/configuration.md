@@ -645,7 +645,7 @@ If the edge caches app HTML, include the public scheme and host in its cache key
 When the switcher script changes, ShinyHub inlines the updated script and
 continues serving the rollback release's asset for pages that already
 reference it. To restore cached delivery for the updated script, advance
-`APP_NAV_ROLLBACK_VERSION` and `internal/appnav/assets/nav.rollback.min.js`
+`APP_NAV_ROLLBACK_VERSION` and `internal/appnav/assets/nav.rollback.min.js.gz`
 together to a release that already serves the updated asset. The release
 check verifies the pinned asset on the rollback binary over HTTP.
 
