@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.5.9](https://github.com/rvben/shinyhub/compare/shinyhub-bookmarks-v0.5.8...shinyhub-bookmarks-v0.5.9) - 2026-12-01
+
+### Added
+
+- **bookmarks**: save conditional fields with their dependencies ([b2d6f48](https://github.com/rvben/shinyhub/commit/b2d6f48b5fcf82daea6913b0c6de96ad3f7e1426))
+
 ## [0.5.8](https://github.com/rvben/shinyhub/compare/shinyhub-bookmarks-v0.5.7...shinyhub-bookmarks-v0.5.8) - 2026-11-09
 
 ### Added
