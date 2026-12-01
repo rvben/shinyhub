@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.25.18](https://github.com/rvben/shinyhub/compare/v0.25.17...v0.25.18) - 2026-12-01
+
+### Added
+
+- **appnav**: say when a rejected view link was still loading ([bcecd81](https://github.com/rvben/shinyhub/commit/bcecd81ccad34a0364ad8c26cd21c83bb23d242b))
+- **appnav**: name the fields a rejected view link was about ([1324570](https://github.com/rvben/shinyhub/commit/1324570fccb61379448fcd193e5d15fd35be3a59))
+
+### Fixed
+
+- **appnav**: ignore a clipboard answer from an abandoned view-link copy ([273ad18](https://github.com/rvben/shinyhub/commit/273ad18913be31b4439e67236b985d56cc155c6b))
+
 ## [0.25.17](https://github.com/rvben/shinyhub/compare/v0.25.16...v0.25.17) - 2026-12-01
 
 ### Added
