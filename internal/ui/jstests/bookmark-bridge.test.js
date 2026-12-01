@@ -663,6 +663,68 @@ test('a transient sync error retries once, reports failure, and recovers on a la
   assert.equal(m.window.location.search, '?_inputs_=recovered');
 });
 
+test('a sync rejected while the view loads is not retried and recovers once the view is ready', async () => {
+  const m = mountBridge();
+  m.inputs.length = 0;
+  const statuses = [];
+  m.window.addEventListener('shinyhub:bookmark:sync-status', (event) => {
+    statuses.push(event.detail.state);
+  });
+  const capability = (revision) => ({
+    version: 1,
+    store: 'url',
+    pendingSync: true,
+    syncReady: true,
+    syncRevision: revision,
+    fields: [{ id: 'period', label: 'Period', value: String(revision) }],
+  });
+
+  m.handlers['shinyhub-bookmark-capabilities'](capability(1));
+  await flush(m.window, 350);
+  assert.equal(requests(m).length, 1);
+  m.handlers['shinyhub-bookmark-error']({
+    version: 1,
+    purpose: 'sync',
+    requestId: requests(m)[0].value.requestId,
+    code: 'invalid_selection',
+    message: 'The bookmarked view is still loading.',
+    fields: ['daterange'],
+  });
+  await flush(m.window, 800);
+  assert.equal(requests(m).length, 1, 'a selection rejection is not retried blindly');
+  assert.equal(statuses.at(-1), 'error');
+
+  m.handlers['shinyhub-bookmark-capabilities'](capability(2));
+  await flush(m.window, 350);
+  assert.equal(requests(m).length, 2, 'the next ready capabilities start a fresh sync');
+  m.handlers['shinyhub-bookmark-result']({
+    version: 1,
+    purpose: 'sync',
+    requestId: requests(m)[1].value.requestId,
+    syncRevision: 2,
+    url: 'https://hub.test/app/demo/?_inputs_&period=%22custom%22',
+  });
+  assert.equal(statuses.at(-1), 'saved');
+});
+
+test('a manual link rejection reaches the switcher with the field IDs it names', () => {
+  const m = mountBridge();
+  const errors = [];
+  m.window.addEventListener('shinyhub:bookmark:error', (event) => errors.push(event.detail));
+  m.window.dispatchEvent(new m.window.CustomEvent('shinyhub:bookmark:create', {
+    detail: { version: 1, requestId: 'manual-1', include: ['daterange'] },
+  }));
+  m.handlers['shinyhub-bookmark-error']({
+    version: 1,
+    requestId: 'manual-1',
+    code: 'invalid_selection',
+    message: 'The available bookmark fields changed. Review the selection and try again.',
+    fields: ['daterange'],
+  });
+  assert.equal(errors.length, 1);
+  assert.deepEqual(errors[0].fields, ['daterange']);
+});
+
 test('a thrown Shiny input dispatch cannot wedge later manual link requests', () => {
   const m = mountBridge();
   m.inputs.length = 0;
