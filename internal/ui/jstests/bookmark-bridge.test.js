@@ -721,6 +721,32 @@ test('reserved background fields are stripped from manual create events', () => 
   assert.equal(results.length, 1);
 });
 
+test('queued links keep the conditional fields visible when copy was clicked', async () => {
+  const m = mountBridge({ timeoutMap: { 300: 0 } });
+  const period = { id: 'period', label: 'Period', value: 'This week' };
+  const publish = (revision, fields, conditionalFields) => m.handlers['shinyhub-bookmark-capabilities']({
+    version: 1, store: 'url', autoSync: true, syncRevision: revision, fields, conditionalFields,
+  });
+  publish(1, [period], []);
+  await flush(m.window);
+  const sync = requests(m)[0].value;
+  m.window.dispatchEvent(new m.window.CustomEvent('shinyhub:bookmark:create', {
+    detail: { version: 1, requestId: 'clicked-on-preset', include: ['period'] },
+  }));
+  assert.equal(requests(m).length, 1);
+  publish(2, [
+    { ...period, value: 'Custom' },
+    { id: 'daterange', label: 'Date range', value: 'Dec 1 to 5', requires: ['period'] },
+  ], ['daterange']);
+  m.handlers['shinyhub-bookmark-result']({
+    version: 1, requestId: sync.requestId, url: 'https://hub.test/app/demo/',
+  });
+  const manual = requests(m)[1].value;
+  assert.equal(manual.requestId, 'clicked-on-preset');
+  assert.deepEqual(Array.from(manual.conditionalFields), []);
+  assert.deepEqual(Array.from(manual.include), ['period']);
+});
+
 test('a queued manual request receives an error when its own deadline expires', async () => {
   const m = mountBridge({ timeoutMap: { 3000: 10, 7000: 15 } });
   m.inputs.length = 0;

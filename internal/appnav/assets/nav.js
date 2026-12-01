@@ -667,6 +667,7 @@
     ".bookmark-field-copy { min-width: 0; flex: 1; }",
     ".bookmark-field-label { color: var(--sh-soft); font-size: 12px; line-height: 1.25; }",
     ".bookmark-field-value { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sh-text); font-size: 13px; font-weight: 600; line-height: 1.3; }",
+    ".bookmark-field-dependency { margin-top: 3px; }",
     ".bookmark-check { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--sh-signal); cursor: pointer; }",
     ".bookmark-check:focus-visible { outline: 2px solid var(--sh-signal); outline-offset: 3px; }",
     ".bookmark-access-note { display: flex; align-items: center; gap: 7px; margin-top: 12px; color: var(--sh-soft); font-size: 12px; line-height: 1.4; }",
@@ -1651,7 +1652,7 @@
   var bookmarkOpen = false;
   var bookmarkCapabilities = null;
   var bookmarkEditing = false;
-  var bookmarkSelection = {};
+  var bookmarkSelection = Object.create(null);
   var bookmarkPending = null;
   var bookmarkTimer = null;
   var bookmarkSyncError = false;
@@ -1744,7 +1745,6 @@
       detail.version !== BOOKMARK_PROTOCOL_VERSION ||
       detail.store !== "url" ||
       !Array.isArray(detail.fields) ||
-      !detail.fields.length ||
       detail.fields.length > 50
     ) {
       return null;
@@ -1756,12 +1756,21 @@
       if (!raw || typeof raw.id !== "string" || !raw.id || raw.id.length > 256 || seen[raw.id]) {
         return null;
       }
-      seen[raw.id] = true;
-      fields.push({
+      var field = {
         id: raw.id,
         label: String(raw.label || raw.id).slice(0, 120),
-        value: String(raw.value === undefined ? "Not set" : raw.value).slice(0, 240)
+        value: String(raw.value === undefined ? "Not set" : raw.value).slice(0, 240),
+        requires: Array.isArray(raw.requires) ? raw.requires.slice(0, 50) : []
+      };
+      seen[field.id] = field;
+      fields.push(field);
+    }
+    if (fields.some(function (field) {
+      return field.requires.some(function (id) {
+        return typeof id !== "string" || !seen[id] || seen[id].requires.length > 0;
       });
+    })) {
+      return null;
     }
     var adjustments = [];
     var rawAdjustments = Array.isArray(detail.adjustments) ? detail.adjustments : [];
@@ -1807,12 +1816,18 @@
       return selected;
     }
     for (var i = 0; i < bookmarkCapabilities.fields.length; i++) {
-      var id = bookmarkCapabilities.fields[i].id;
-      if (bookmarkSelection[id] !== false) {
-        selected.push(id);
+      var field = bookmarkCapabilities.fields[i];
+      if (bookmarkFieldSelected(field)) {
+        selected.push(field.id);
       }
     }
     return selected;
+  }
+
+  function bookmarkFieldSelected(field) {
+    return bookmarkSelection[field.id] !== false && field.requires.every(function (id) {
+      return bookmarkSelection[id] !== false;
+    });
   }
 
   function setBookmarkPrimary(label, state) {
@@ -1871,11 +1886,15 @@
   }
 
   function renderBookmarkFields() {
+    var focusedID = shadow.activeElement && shadow.activeElement.getAttribute("data-bookmark-id");
+    var focusTarget = null;
     clear(bookmarkFields);
     if (!bookmarkCapabilities) {
       return;
     }
     var fields = bookmarkCapabilities.fields;
+    var byID = Object.create(null);
+    fields.forEach(function (field) { byID[field.id] = field; });
     for (var i = 0; i < fields.length; i++) {
       var field = fields[i];
       var row = document.createElement(bookmarkEditing ? "label" : "div");
@@ -1884,10 +1903,23 @@
         var checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.className = "bookmark-check";
-        checkbox.checked = bookmarkSelection[field.id] !== false;
+        checkbox.checked = bookmarkFieldSelected(field);
         checkbox.setAttribute("data-bookmark-id", field.id);
+        if (field.id === focusedID) focusTarget = checkbox;
         checkbox.addEventListener("change", guard(function (ev) {
-          bookmarkSelection[ev.currentTarget.getAttribute("data-bookmark-id")] = ev.currentTarget.checked;
+          var id = ev.currentTarget.getAttribute("data-bookmark-id");
+          var checked = ev.currentTarget.checked;
+          bookmarkSelection[id] = checked;
+          if (checked) {
+            byID[id].requires.forEach(function (required) { bookmarkSelection[required] = true; });
+          } else {
+            fields.forEach(function (candidate) {
+              if (candidate.requires.indexOf(id) !== -1) bookmarkSelection[candidate.id] = false;
+            });
+          }
+          bookmarkFields.querySelectorAll("input").forEach(function (check) {
+            check.checked = bookmarkFieldSelected(byID[check.getAttribute("data-bookmark-id")]);
+          });
           renderBookmarkSummary();
         }));
         row.appendChild(checkbox);
@@ -1897,9 +1929,14 @@
       var value = div("bookmark-field-value", field.value);
       value.title = field.value;
       copy.appendChild(value);
+      if (bookmarkEditing && field.requires.length) {
+        var names = field.requires.map(function (id) { return byID[id].label; });
+        copy.appendChild(div("bookmark-field-label bookmark-field-dependency", "Requires " + names.join(", ")));
+      }
       row.appendChild(copy);
       bookmarkFields.appendChild(row);
     }
+    if (focusedID) (focusTarget || (bookmarkChange.disabled ? bookmarkClose : bookmarkChange)).focus();
   }
 
   function renderBookmarkAdjustments() {
@@ -1962,16 +1999,18 @@
     var total = bookmarkCapabilities.fields.length;
     var adjusted = bookmarkCapabilities.adjustments.length > 0;
     var complete = selected === total;
-    bookmarkScopeTitle.textContent = selected === total
-      ? total === 1
-        ? "1 value included"
-        : "All " + total + " values included"
-      : selected + " of " + total + " values included";
-    bookmarkScopeDetail.textContent = selected === 0
-      ? "Select at least one value to copy a link."
-      : bookmarkEditing
-        ? "Unchecked values will use the app's defaults."
-        : "Choose which values should follow the link.";
+    bookmarkScopeTitle.textContent = total === 0
+      ? "No values available"
+      : complete
+        ? total === 1 ? "1 value included" : "All " + total + " values included"
+        : selected + " of " + total + " values included";
+    bookmarkScopeDetail.textContent = total === 0
+      ? "Choose a view in the app to create a link."
+      : selected === 0
+        ? "Select at least one value to copy a link."
+        : bookmarkEditing
+          ? "Unchecked values will use the app's defaults."
+          : "Choose which values should follow the link.";
     bookmarkChange.textContent = bookmarkEditing ? "Done" : "Change";
     bookmarkChange.setAttribute("aria-expanded", bookmarkEditing ? "true" : "false");
     var primaryLabel = bookmarkPending
@@ -2811,7 +2850,7 @@
       setSessionOpen(false, false);
       setPlacing(false);
       bookmarkEditing = false;
-      bookmarkSelection = {};
+      bookmarkSelection = Object.create(null);
       for (var i = 0; i < bookmarkCapabilities.fields.length; i++) {
         bookmarkSelection[bookmarkCapabilities.fields[i].id] = true;
       }
@@ -2825,11 +2864,11 @@
     bookmarkPanel.setAttribute("aria-hidden", bookmarkOpen ? "false" : "true");
     bookmarkBtn.setAttribute("aria-expanded", bookmarkOpen ? "true" : "false");
     if (bookmarkOpen) {
-      bookmarkPrimary.focus();
+      (bookmarkPrimary.disabled ? bookmarkClose : bookmarkPrimary).focus();
     } else {
       revealBar(true);
       if (returnFocus !== false && bookmarkCapabilities && !snapshotActive) {
-        bookmarkBtn.focus();
+        (root.classList.contains("bookmark-ready") ? bookmarkBtn : openBtn).focus();
       }
     }
   }
@@ -3162,16 +3201,15 @@
       bookmarkSavedURL = "";
     }
     bookmarkCapabilities = capabilities;
-    root.classList.add("bookmark-ready");
+    root.classList.toggle("bookmark-ready", capabilities.fields.length > 0 || capabilities.adjustments.length > 0);
     considerAutomaticSwitch();
     root.classList.toggle("bookmark-adjusted", capabilities.adjustments.length > 0);
     renderBookmarkChrome();
     if (bookmarkOpen) {
-      var retained = {};
-      for (var i = 0; i < capabilities.fields.length; i++) {
-        var id = capabilities.fields[i].id;
-        retained[id] = bookmarkSelection[id] !== false;
-      }
+      var retained = Object.create(null);
+      capabilities.fields.forEach(function (field) {
+        retained[field.id] = bookmarkSelection[field.id] !== false;
+      });
       bookmarkSelection = retained;
       renderBookmark();
     }

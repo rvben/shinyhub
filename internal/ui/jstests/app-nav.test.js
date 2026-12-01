@@ -1296,6 +1296,54 @@ test('changing link values begins with everything selected and never submits an 
   }));
 });
 
+test('conditional link values are selected with their required fields', () => {
+  const m = mount();
+  const requests = [];
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  const publish = (fields) => m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_CAPABILITIES_EVENT, {
+    detail: { version: 1, store: 'url', fields },
+  }));
+  const period = { id: 'period', label: 'Period', value: 'Custom' };
+  const dates = { id: 'daterange', label: 'Date Range', value: 'Dec 1 to 5', requires: ['period'] };
+  publish([period, dates]);
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-change').click();
+  const readChecks = () => m.qa('.bookmark-check').map((check) => check.checked);
+  assert.equal(m.q('.bookmark-field-dependency').textContent, 'Requires Period');
+  m.q('[data-bookmark-id="period"]').click();
+  assert.deepEqual(readChecks(), [false, false]);
+  assert.equal(m.q('button.bookmark-primary').disabled, true);
+  m.q('[data-bookmark-id="daterange"]').click();
+  assert.deepEqual(readChecks(), [true, true]);
+  m.q('button.bookmark-primary').click();
+  assert.deepEqual(Array.from(requests[0].include), ['period', 'daterange']);
+  m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_ERROR_EVENT, {
+    detail: { version: 1, requestId: requests[0].requestId, message: 'Try again' },
+  }));
+
+  m.q('[data-bookmark-id="daterange"]').focus();
+  publish([{ ...period, value: 'This week' }]);
+  assert.equal(m.q('[data-bookmark-id="daterange"]'), null);
+  assert.equal(m.q('.bookmark-field-dependency'), null);
+  assert.equal(m.q('.bookmark-scope-title').textContent, '1 value included');
+  m.q('button.bookmark-primary').click();
+  assert.deepEqual(Array.from(requests[1].include), ['period']);
+});
+
+test('the bookmark dialog rejects dependency chains', () => {
+  const m = mount();
+  const publish = (fields) => m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_CAPABILITIES_EVENT, {
+    detail: { version: 1, store: 'url', fields },
+  }));
+  const period = { id: 'period', label: 'Period', value: 'Custom' };
+  const dates = { id: 'daterange', label: 'Date range', value: 'Dec 1 to 5', requires: ['period'] };
+  const timezone = { id: 'timezone', label: 'Time zone', value: 'UTC', requires: ['daterange'] };
+  publish([period, dates, timezone]);
+  assert.equal(m.root().classList.contains('bookmark-ready'), false);
+  publish([period, dates]);
+  assert.equal(m.root().classList.contains('bookmark-ready'), true);
+});
+
 test('deselecting every custom field disables the copy action', () => {
   const m = mount();
   m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_CAPABILITIES_EVENT, {

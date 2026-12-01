@@ -14,8 +14,9 @@ the selected state into the URL, which follows the application's normal request
 path when opened.
 
 Registered filters also keep the current address synchronized. The live address
-contains only values that differ from the app's baseline. Changes are debounced
-and replace the current history entry, so refresh and ordinary browser bookmarks
+omits ordinary values at baseline and saves active conditional fields with
+their dependencies. Changes are debounced and replace the current history
+entry, so refresh and ordinary browser bookmarks
 reopen the same view without turning every slider step into a Back button stop.
 **Link to this view** remains the exact, selective sharing control: a visitor can
 exclude registered fields before copying a link.
@@ -129,10 +130,10 @@ in live URLs until the control reaches the declared baseline. This preserves
 refresh fidelity while still allowing later initialization code to settle on
 the declared value.
 
-The live URL contains a field exactly when its current value differs
-semantically from its baseline. `False`, `0`, an empty string, and an empty
-selection are real values, not shorthand for “omit.” Returning a field to its
-baseline removes it again.
+Ordinary fields appear in the live URL when their values differ semantically
+from their baselines. `False`, `0`, an empty string, and an empty selection can
+all appear as saved values. Returning a field to its baseline removes it unless
+an active conditional field depends on it.
 
 When `baseline=` is omitted, the helper learns the first materialized value on
 a clean page. This also works for dynamically rendered inputs: learning waits
@@ -149,6 +150,44 @@ For example, if `region="Europe"` and `year=2026` are baselines, a clean view
 uses the app path with neither input in its query. Changing only the region adds
 only `region`. The explicit **Copy link** action still includes every checked
 field, including `year=2026`, because it represents the exact selected view.
+
+### Save dates only for a custom period
+
+Use `include_when` when an input only affects the view under certain settings.
+For example, an app can recalculate rolling presets on every visit and keep
+exact dates for **Custom**:
+
+```python
+fields={
+    "period": Field("Period", baseline="this_week"),
+    "daterange": Field(
+        "Date range",
+        depends_on=("period",),
+        include_when=lambda values: values["period"] == "custom",
+    ),
+}
+```
+
+The predicate receives a copy of the named inputs, using the same snapshot as
+the URL. With `commit=input.apply`, it reads committed values. It should be
+side-effect free and return a boolean. If it raises or returns another type,
+the adapter logs the field ID and keeps the field eligible.
+
+An eligible field appears in **Copy link** and is always saved in the live URL
+with its dependencies, including dependencies at baseline. Selecting an
+eligible field in **Copy link** selects its dependencies. Clearing a
+dependency clears the fields that require it. Dependencies must be registered
+unconditional fields. Conditional fields have no baseline of their own.
+The live URL waits for active inputs to become available. Link creation fails
+if Shiny cannot serialize all inputs in a selected dependency group.
+If the available fields change before a queued copy finishes, review the
+updated selection and copy again.
+
+Older URLs can still supply the field. The app supplies its normal defaults
+when the URL omits it. During restore the adapter waits for the dependencies
+before deciding whether a saved conditional input is relevant. If the app
+retires a saved dependency value, use `ChoiceRestore` on that dependency to
+declare its replacement or fallback.
 
 ## Field labels and values
 
@@ -433,6 +472,10 @@ has settled), `session` (an identity for this Shiny session), `syncRevision`,
 `registeredInputs` (all registered input IDs), and `observedBrowserRevision`
 (the browser change counter observed by the server). `syncFields` remains the
 subset that needs encoding in the bookmark URL.
+An adapter with conditional fields also sends `conditionalFields`, the
+currently available conditional IDs, and `requires` on those field records.
+For a manual copy, the bridge echoes the conditional IDs from when the user
+clicked. The server verifies those IDs before serialization.
 
 The browser bridge emits `shinyhub:bookmark:sync-status` with `pending` immediately
 on a registered DOM input or `shiny:inputchanged` event. DOM input catches edits
