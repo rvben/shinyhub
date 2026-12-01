@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.25.17](https://github.com/rvben/shinyhub/compare/v0.25.16...v0.25.17) - 2026-12-01
+
+### Added
+
+- **appnav**: keep dependent bookmark selections together ([c835d8c](https://github.com/rvben/shinyhub/commit/c835d8c63a5b820415716885377f0e53d1a4b97b))
+
+### Fixed
+
+- **appnav**: preserve switcher delivery across rollback ([882d0f4](https://github.com/rvben/shinyhub/commit/882d0f4c2df9a8971c5f08d988a275dafeaba54b))
+
 ## [0.25.16](https://github.com/rvben/shinyhub/compare/v0.25.15...v0.25.16) - 2026-11-30
 
 ### Added
