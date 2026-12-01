@@ -198,7 +198,7 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (bool, error) {
 	}
 	defer releaseConsumerBoot()
 	p = s.traceDeploy(context.Background(), p)
-	r, err := s.deployReplica(p, newIndex)
+	r, err := s.bootReplicaWithStartupMemory(p, newIndex)
 	if err != nil {
 		// Roll back the optimistic pool growth so a failed boot does not leave a
 		// permanently nil trailing slot that the saturation signal would read as
@@ -266,6 +266,23 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func (s *Server) bootReplicaWithStartupMemory(p deploy.Params, index int) (*deploy.Result, error) {
+	tier := p.TierForIndex(index)
+	mode, ok := s.cfg.Runtime.RuntimeForTier(tier)
+	if !ok {
+		mode = s.cfg.Runtime.Mode
+	}
+	local := s.nodeForTier == nil || s.nodeForTier(tier) == ""
+	if s.proxy != nil && local && mode != "fargate" && mode != "scaleway_serverless" {
+		release, admitted := s.proxy.ReserveStartupMemory(p.MemoryLimitMB)
+		if !admitted {
+			return nil, proxy.ErrStartupMemory
+		}
+		defer release()
+	}
+	return s.deployReplica(p, index)
 }
 
 // ScaleDown gracefully removes the highest-index replica. It marks the proxy

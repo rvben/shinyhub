@@ -41,6 +41,24 @@ func TestReconcileElasticWarmSpares_ProvisionsConfiguredFloor(t *testing.T) {
 	}
 }
 
+func TestReconcileElasticWarmSpares_ReservesMemoryForEachStart(t *testing.T) {
+	p := New()
+	p.SetPoolMode("warm", config.IsolationPerSession, 1, 4)
+	p.SetPoolWarmSpares("warm", 2)
+	p.SetMemoryGuard(512, func() (int, bool) { return 700, true })
+	finish := make(chan struct{})
+	defer close(finish)
+	p.SetSpawnFunc(func(string, int) { <-finish })
+
+	p.ReconcileElasticWarmSpares("warm")
+	p.ReconcileElasticWarmSpares("warm")
+
+	snap, ok := p.ElasticWorkersSnapshot("warm")
+	if !ok || len(snap.Workers) != 1 || !snap.Workers[0].WarmSpare {
+		t.Fatalf("snapshot = %+v ok=%v, want one reserved warm spare", snap, ok)
+	}
+}
+
 func TestRunningElasticWarmSpare_NotifiesConsumptionAndReplenishes(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

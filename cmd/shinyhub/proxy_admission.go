@@ -13,7 +13,6 @@ import (
 	"github.com/rvben/shinyhub/internal/proxy"
 	"github.com/rvben/shinyhub/internal/rungroup"
 	gopscpu "github.com/shirou/gopsutil/v4/cpu"
-	gopsmem "github.com/shirou/gopsutil/v4/mem"
 )
 
 // configureProxyAdmission sizes the proxy's admission controls against the
@@ -23,19 +22,15 @@ import (
 // served bundle's version-switch policy. The CPU watermark's sampler runs as a
 // service of the run group.
 func configureProxyAdmission(cfg *config.Config, store *db.Store, srv *api.Server, prx *proxy.Proxy, services *rungroup.Group) error {
-	// Host-memory admission floor for elastic pools: while MemAvailable is
-	// below the configured floor, new worker allocation is shed (503) instead
-	// of letting the kernel OOM killer pick a live worker. Probe errors fail
-	// open inside the proxy.
+	// Apply the memory floor to local worker starts using the tighter of host
+	// and cgroup headroom. The proxy accounts for in-flight starts and
+	// continues admitting workers if the probe is unavailable.
 	if minMB := cfg.MinAvailableMemoryMB(); minMB > 0 {
 		prx.SetMemoryGuard(minMB, func() (int, bool) {
-			vm, err := gopsmem.VirtualMemory()
-			if err != nil {
-				return 0, false
-			}
-			return int(vm.Available / (1024 * 1024)), true
+			available, err := admission.AvailableMemoryMB()
+			return available, err == nil
 		})
-		slog.Info("elastic admission memory floor active", "min_available_memory_mb", minMB)
+		slog.Info("worker startup memory floor active", "min_available_memory_mb", minMB)
 	}
 
 	// Render-aware admission. Detect the cores the pacer sizes against and log

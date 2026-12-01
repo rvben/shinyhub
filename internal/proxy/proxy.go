@@ -661,11 +661,9 @@ type Proxy struct {
 	warmSpareConsumed     func(slug string, slotID int, epoch uint64)
 	updateElasticLifetime func(slug string, seconds int)
 
-	// memGuard is the optional host-memory admission floor for elastic pools:
-	// while the host reports less available memory than the floor, NO new
-	// worker is allocated (fresh sessions are shed with 503) but existing
-	// bindings keep routing. Atomic so the check runs lock-free on the
-	// allocate path; nil disables. Wire via SetMemoryGuard.
+	// memGuard is the optional memory admission floor shared by local worker
+	// starts. Existing elastic bindings keep routing under memory pressure.
+	// A nil pointer disables the guard.
 	memGuard atomic.Pointer[memoryGuard]
 
 	// cpuWatermark is the optional host CPU shed signal for the render-aware
@@ -706,6 +704,37 @@ type Proxy struct {
 type memoryGuard struct {
 	minAvailableMB int
 	probe          func() (availableMB int, ok bool)
+	mu             sync.Mutex
+	startingMB     int
+}
+
+// defaultStartupMemoryMB is used for workers without a known startup budget.
+const defaultStartupMemoryMB = 128
+
+// ErrStartupMemory indicates that local memory admission deferred a worker start.
+var ErrStartupMemory = errors.New("insufficient memory for another worker startup")
+
+// ReserveStartupMemory charges a local worker until its start finishes. The
+// release function must be called after readiness or failed-start cleanup.
+func (p *Proxy) ReserveStartupMemory(memoryMB int) (release func(), ok bool) {
+	g := p.memGuard.Load()
+	if g == nil {
+		return func() {}, true
+	}
+	if memoryMB <= 0 {
+		memoryMB = defaultStartupMemoryMB
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if available, known := g.probe(); known && available-g.minAvailableMB-g.startingMB < memoryMB {
+		return nil, false
+	}
+	g.startingMB += memoryMB
+	return sync.OnceFunc(func() {
+		g.mu.Lock()
+		g.startingMB -= memoryMB
+		g.mu.Unlock()
+	}), true
 }
 
 // onMissSyncFuncT is the signature for the injected on-miss synchronous sync.
@@ -827,9 +856,9 @@ func (p *Proxy) SetWarmSpareConsumedFunc(fn func(slug string, slotID int, epoch 
 }
 
 // SetMemoryGuard arms (or, with a non-positive floor or nil probe, disarms)
-// the host-memory admission floor for elastic pools. While probe reports less
-// than minAvailableMB of available host memory, requests that would allocate a
-// NEW worker are shed with 503; sessions already bound to a worker are
+// local worker startup admission. The configured floor must remain available
+// after accounting for the new worker and in-flight starts. Elastic requests
+// that need a new worker are shed with 503; sessions already bound to a worker are
 // unaffected. Shedding one incoming session is deliberate: the alternative is
 // the kernel OOM-killing a live worker together with every session on it.
 func (p *Proxy) SetMemoryGuard(minAvailableMB int, probe func() (int, bool)) {
@@ -3922,34 +3951,28 @@ routeLookup:
 
 		case decisionBind, decisionAllocate:
 			p.mu.RUnlock()
-			// Host-memory admission floor, probed outside any lock. It gates
-			// only NEW worker allocation: binding onto an already-reserved
-			// worker adds no process, so it proceeds under pressure, and
-			// pinned clients take decisionRoute and keep being served. The
-			// reject reason is distinct from pool-saturated so capacity
-			// automation (autoscale, warm expansion) does not read memory
-			// pressure as a scale-up signal.
-			memOK := true
-			if g := p.memGuard.Load(); g != nil {
-				if availMB, ok := g.probe(); ok && availMB < g.minAvailableMB {
-					memOK = false
-				}
-			}
 			// Place under the write lock, re-deciding on CURRENT state: the
 			// read-lock decide() above ran on a snapshot that a concurrent
 			// cold burst makes stale (every burst client sees the same
 			// under-capacity pool). placeClient packs clients onto booting
 			// workers up to grouped_size before reserving new slots, so a
 			// burst sheds only beyond max_workers x grouped_size.
-			pl := p.placeClient(slug, cid, memOK)
+			pl := p.placeClient(slug, cid)
 			switch pl.kind {
 			case placedBind:
 				// Pin the client to its slot. deploymentID is 0 while the
 				// worker is booting; retries during boot honor the pin and the
 				// loading page reloads into a route once the worker registers.
 				http.SetCookie(rec, p.routingCookie(r, slug, p.stickyCookieValue(slug, pl.slotID, pl.deploymentID)))
-				if pl.spawned && spawnFn != nil {
-					safego.Go("proxy elastic spawn", func() { spawnFn(slug, pl.slotID) })
+				if pl.releaseStart != nil {
+					if spawnFn == nil {
+						pl.releaseStart()
+					} else {
+						safego.Go("proxy elastic spawn", func() {
+							defer pl.releaseStart()
+							spawnFn(slug, pl.slotID)
+						})
+					}
 				}
 				if pl.resume && resumeFn != nil {
 					safego.Go("proxy elastic resume", func() { resumeFn(slug, pl.slotID) })

@@ -10,6 +10,7 @@ import (
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
 	"github.com/rvben/shinyhub/internal/process"
+	"github.com/rvben/shinyhub/internal/proxy"
 )
 
 // WarmShrink drains and stops every running replica above floor, marking the
@@ -229,9 +230,15 @@ func (s *Server) bootWarmVictims(
 				consumerBooted = false
 			}
 		} else {
-			r, bootErr = s.deployReplica(p, idx)
+			r, bootErr = s.bootReplicaWithStartupMemory(p, idx)
 		}
 		if bootErr != nil {
+			if errors.Is(bootErr, proxy.ErrStartupMemory) {
+				if firstErr == nil {
+					firstErr = bootErr
+				}
+				continue
+			}
 			// Hand the failed victim to the watchdog: crashed/running causes
 			// reconcileReplicas to restart it on the next tick.
 			if upsertErr := s.store.UpsertReplica(db.UpsertReplicaParams{

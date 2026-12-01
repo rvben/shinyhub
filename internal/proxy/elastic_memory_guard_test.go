@@ -4,11 +4,58 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rvben/shinyhub/internal/config"
 )
+
+func TestMemoryGuard_AccountsForStartsAcrossApps(t *testing.T) {
+	p := New()
+	p.SetPoolMode("first", config.IsolationPerSession, 0, 4)
+	p.SetPoolMode("second", config.IsolationPerSession, 0, 4)
+	firstDone := make(chan struct{})
+	releaseFirst := sync.OnceFunc(func() { close(firstDone) })
+	defer releaseFirst()
+	p.SetSpawnFunc(func(slug string, _ int) {
+		if slug == "first" {
+			<-firstDone
+		}
+	})
+	p.SetMemoryGuard(512, func() (int, bool) { return 700, true })
+
+	open := func(slug string, cookies string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/app/"+slug+"/", nil)
+		req.Header.Set("Cookie", cookies)
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		return rec
+	}
+	first := open("first", "")
+	if first.Code != http.StatusOK {
+		t.Fatalf("first start returned %d, want 200", first.Code)
+	}
+	if second := open("second", ""); second.Header().Get("X-Shinyhub-Reject") != string(ReasonMemoryPressure) {
+		t.Fatalf("second start returned %d with headers %v, want memory pressure while first worker is booting", second.Code, second.Header())
+	}
+	if pinned := open("first", cookieHeader(extractCookies(first))); pinned.Code != http.StatusOK {
+		t.Fatalf("pinned client returned %d under pressure, want 200", pinned.Code)
+	}
+	releaseFirst()
+	deadline := time.Now().Add(time.Second)
+	for {
+		if next := open("second", ""); next.Code == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("second app still blocked after first startup finished")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
 
 // TestMemoryGuard_BlocksNewAllocationWhenBelowFloor verifies that when the
 // host reports less available memory than the configured floor, a fresh
@@ -105,20 +152,18 @@ func TestMemoryGuard_FailsOpenWhenProbeUnavailable(t *testing.T) {
 	}
 }
 
-// TestMemoryGuard_ExactFloorAllows pins the boundary: available == floor is
-// NOT pressure; only strictly below the floor sheds.
-func TestMemoryGuard_ExactFloorAllows(t *testing.T) {
+func TestMemoryGuard_AllowsStartThatLeavesExactFloor(t *testing.T) {
 	p := New()
 	p.SetPoolMode("myapp", config.IsolationPerSession, 0, 4)
 	p.SetSpawnFunc(func(string, int) {})
-	p.SetMemoryGuard(512, func() (int, bool) { return 512, true })
+	p.SetMemoryGuard(512, func() (int, bool) { return 640, true })
 
 	req := httptest.NewRequest("GET", "/app/myapp/", nil)
 	rec := httptest.NewRecorder()
 	p.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("available == floor must allocate: want 200, got %d", rec.Code)
+		t.Fatalf("a start that leaves exactly the floor must allocate: want 200, got %d", rec.Code)
 	}
 }
 

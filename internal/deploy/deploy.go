@@ -712,11 +712,11 @@ func (p Params) assignments() ([]process.TierAssignment, error) {
 	return process.ExpandPlacement(p.Placement, p.TierOrder, fallback, p.effectiveDefaultTier())
 }
 
-// tierForIndex returns the tier assigned to the given global replica index.
+// TierForIndex returns the tier assigned to the given global replica index.
 // Indices outside the expanded assignment set (e.g. a watchdog restarting a
 // replica beyond the current placement total) fall back to the default tier so
 // recovery never wedges.
-func (p Params) tierForIndex(index int) string {
+func (p Params) TierForIndex(index int) string {
 	asn, err := p.assignments()
 	if err != nil {
 		return p.effectiveDefaultTier()
@@ -1986,7 +1986,7 @@ func RunReplica(p Params, index int) (*Result, error) {
 			return nil, fmt.Errorf("record generation worker isolation: %w", err)
 		}
 	}
-	tier := p.tierForIndex(index)
+	tier := p.TierForIndex(index)
 	baseCmd, appType, autoInstrument, hc, timeout, err := resolveBootParams(p, p.hostPreparesDeps(tier))
 	if err != nil {
 		return nil, err
@@ -2049,7 +2049,7 @@ func ResumeReplica(p Params, index int) (res *Result, err error) {
 	}
 	// Prefer the tier the replica actually runs on (from the live entry) over the
 	// placement-derived tier, so the route transport matches the resumed worker.
-	tier := p.tierForIndex(index)
+	tier := p.TierForIndex(index)
 	port := 0
 	if info, ok := p.Manager.GetReplica(p.Slug, index); ok {
 		if info.Tier != "" {

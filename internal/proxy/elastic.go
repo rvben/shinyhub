@@ -240,13 +240,6 @@ func (p *Proxy) ReconcileElasticWarmSparesAtEpoch(slug string, epoch uint64) {
 }
 
 func (p *Proxy) reconcileElasticWarmSpares(slug string, expectedEpoch *uint64) {
-	memOK := true
-	if g := p.memGuard.Load(); g != nil {
-		if availMB, ok := g.probe(); ok && availMB < g.minAvailableMB {
-			memOK = false
-		}
-	}
-
 	p.mu.Lock()
 	if expectedEpoch != nil && p.poolEpoch[slug] != *expectedEpoch {
 		p.mu.Unlock()
@@ -286,10 +279,15 @@ func (p *Proxy) reconcileElasticWarmSpares(slug string, expectedEpoch *uint64) {
 		}
 	}
 
-	var spawnIDs []int
-	if memOK && p.spawn != nil {
+	var starts []func()
+	spawn := p.spawn
+	if spawn != nil {
 		missing := pool.warmSpareTarget - (len(spareIDs) - len(stopIDs))
 		for missing > 0 && active < pool.maxWorkers {
+			release, ok := p.ReserveStartupMemory(0)
+			if !ok {
+				break
+			}
 			id := pool.allocateSlotID()
 			addElasticWorker(pool, &replicaBackend{
 				slotID:       id,
@@ -297,12 +295,14 @@ func (p *Proxy) reconcileElasticWarmSpares(slug string, expectedEpoch *uint64) {
 				status:       workerBooting,
 				spare:        true,
 			})
-			spawnIDs = append(spawnIDs, id)
+			starts = append(starts, func() {
+				defer release()
+				spawn(slug, id)
+			})
 			missing--
 			active++
 		}
 	}
-	spawn := p.spawn
 	var terminate []func()
 	for _, id := range stopIDs {
 		if term := p.terminateWorkerLocked(slug, pool.workers[id]); term != nil {
@@ -314,10 +314,8 @@ func (p *Proxy) reconcileElasticWarmSpares(slug string, expectedEpoch *uint64) {
 	for _, term := range terminate {
 		safego.Go("proxy elastic warm spare terminate", term)
 	}
-	if spawn != nil {
-		for _, id := range spawnIDs {
-			safego.Go("proxy elastic warm spare spawn", func() { spawn(slug, id) })
-		}
+	for _, start := range starts {
+		safego.Go("proxy elastic warm spare spawn", start)
 	}
 }
 
@@ -476,10 +474,10 @@ const (
 
 type placement struct {
 	kind         placementKind
-	slotID       int   // valid when kind == placedBind
-	deploymentID int64 // 0 while the bound worker is still booting
-	spawned      bool  // a new slot was reserved; the caller dispatches the spawn callback
-	resume       bool  // a suspended spare was claimed; dispatch the resume callback
+	slotID       int    // valid when kind == placedBind
+	deploymentID int64  // 0 while the bound worker is still booting
+	releaseStart func() // held during the spawn callback for a new worker
+	resume       bool   // a suspended spare was claimed; dispatch the resume callback
 }
 
 // placeClient atomically places a fresh elastic client. It re-runs decide()
@@ -491,11 +489,10 @@ type placement struct {
 // max_workers x grouped_size instead of collapsing to max_workers.
 //
 // The outcome is one of: bind to an existing worker (ready or booting), or
-// reserve a fresh booting slot and bind to it (spawned=true; the caller
-// dispatches the spawn callback outside the lock), or shed. memOK=false
-// vetoes only NEW slot reservation - binding adds no process, so it proceeds
-// under memory pressure. The caller must NOT hold p.mu.
-func (p *Proxy) placeClient(slug, clientID string, memOK bool) placement {
+// reserve a fresh booting slot and bind to it, or shed. Only a new start
+// needs memory admission; binding to an existing worker proceeds under
+// pressure. The caller dispatches any startup outside p.mu.
+func (p *Proxy) placeClient(slug, clientID string) placement {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -534,7 +531,8 @@ func (p *Proxy) placeClient(slug, clientID string, memOK bool) placement {
 		}
 		return placement{kind: placedBind, slotID: d.slotID, deploymentID: w.deploymentID, resume: wasSuspended}
 	case decisionAllocate:
-		if !memOK {
+		release, ok := p.ReserveStartupMemory(0)
+		if !ok {
 			return placement{kind: placedMemoryPressure}
 		}
 		slotID := pool.allocateSlotID()
@@ -543,7 +541,7 @@ func (p *Proxy) placeClient(slug, clientID string, memOK bool) placement {
 			status: workerBooting,
 		})
 		p.bindClientLocked(slug, clientID, slotID)
-		return placement{kind: placedBind, slotID: slotID, spawned: true}
+		return placement{kind: placedBind, slotID: slotID, releaseStart: release}
 	default: // decisionReject
 		return placement{kind: placedSaturated}
 	}

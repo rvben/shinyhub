@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -553,6 +555,32 @@ func newWarmExpandServer(t *testing.T, slug string, total int, warmIndices, stop
 	}
 
 	return srv, app, rt
+}
+
+func TestWarmExpand_KeepsColdVictimParkedUntilMemoryRecovers(t *testing.T) {
+	srv, app, rt := newWarmExpandServer(t, "demo", 2, []int{1}, nil)
+	var available atomic.Int32
+	available.Store(600)
+	srv.proxy.SetMemoryGuard(512, func() (int, bool) { return int(available.Load()), true })
+
+	if changed, err := srv.WarmExpand(app.Slug); changed || !errors.Is(err, proxy.ErrStartupMemory) {
+		t.Fatalf("WarmExpand = (%v, %v), want a capacity deferral", changed, err)
+	}
+	if booted := rt.boosted(); len(booted) != 0 {
+		t.Fatalf("booted %d replicas, want zero under pressure", len(booted))
+	}
+	reps, err := srv.store.ListReplicas(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reps) != 2 || reps[1].Status != "stopped" || reps[1].DesiredState != db.ReplicaDesiredWarm {
+		t.Fatalf("replicas = %+v, want the cold victim to remain eligible for a retry", reps)
+	}
+
+	available.Store(700)
+	if changed, err := srv.WarmExpand(app.Slug); !changed || err != nil {
+		t.Fatalf("WarmExpand after recovery = (%v, %v), want (true, nil)", changed, err)
+	}
 }
 
 // TestWarmExpand_BootsWarmVictims proves WarmExpand boots all stopped/warm

@@ -1856,9 +1856,7 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 		AcquireAppOperation: srv.AcquireAppOperation,
 		EnqueuePendingStop:  watcher.QueuePendingStop,
 	}
-	prx.SetSpawnFunc(func(slug string, slotID int) {
-		safego.Go("elastic spawn", func() { elasticSpawner.Spawn(slug, slotID) })
-	})
+	prx.SetSpawnFunc(elasticSpawner.Spawn)
 	prx.SetResumeFunc(func(slug string, slotID int) {
 		safego.Go("elastic resume", func() { elasticSpawner.Resume(slug, slotID) })
 	})

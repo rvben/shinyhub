@@ -435,24 +435,23 @@ settings with NO active memory guard succeeds but returns an
 `X-ShinyHub-Warning` header, which `shinyhub apps set` prints to stderr.
 
 **Runtime memory floor (on by default).** `server.min_available_memory_mb`
-is the runtime companion to the static budget: while the host's available
-memory (`MemAvailable`) is below the floor, requests that would allocate a
-NEW worker are shed with `503` (`Retry-After: 5`,
-`X-Shinyhub-Reject: memory-pressure`) instead of spawning. Sessions already
-bound to a worker keep routing, and the floor releases as soon as memory
-recovers - no restart needed. When the key is not set at all, a default
-floor of 256 MiB applies: an elastic OOM takes out a whole worker plus every
-session bound to it, so the unset state fails safe, while 256 MiB is low
-enough that a host with genuine headroom never sheds. Set an explicit `0`
-(or a negative value) to disable the floor entirely - doing so without
-arming the static budget guard triggers the unguarded-isolation warning.
-Shedding one incoming session is deliberate: without the floor the backstop
-is the kernel OOM killer, which kills a live worker together with every
-session on it. The `memory-pressure` reject reason is distinct from
-`pool-saturated` so autoscaling does not read memory pressure as a scale-up
-signal. If the memory reading is unavailable, the floor fails open
-(admission proceeds). The floor is consulted only on elastic worker
-allocation; multiplex deployments never probe it.
+sets how much memory must remain available when admitting another local
+worker. ShinyHub uses the tighter of host and cgroup headroom. Each in-flight
+start reserves a budget until the worker is ready or the failed startup
+finishes cleanup. Elastic starts reserve an estimated 128 MiB. Local replica
+scale-ups and cold starts from the warm pool reserve the resolved replica
+memory limit, or 128 MiB when no limit is set.
+
+When a new elastic session needs a worker and its reservation would cross
+the floor, the proxy responds with `503`, `Retry-After: 5`, and
+`X-Shinyhub-Reject: memory-pressure`. Existing bindings and requests using
+running or already-booting workers continue to route. Autoscaling defers
+local scale-up under memory pressure and can retry on its next evaluation.
+
+The floor defaults to 256 MiB. Set it to zero or a negative value to disable
+runtime memory admission. If the memory reading is unavailable, workers
+can still start. Saving elastic settings with both memory guards disabled
+triggers the unguarded-isolation warning.
 
 **`max_workers x grouped_size` is a hard ceiling; overflow yields 503.** A
 new client is shed with `503 Service Unavailable` and a `Retry-After: 5`

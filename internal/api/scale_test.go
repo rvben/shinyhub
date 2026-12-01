@@ -120,6 +120,30 @@ func newScaleTestServer(t *testing.T, slug string, replicas int, cfg *config.Con
 	return srv, app
 }
 
+func TestScaleUp_DefersWhileAnElasticWorkerIsStarting(t *testing.T) {
+	srv, _ := newScaleTestServer(t, "demo", 2, &config.Config{})
+	srv.proxy.SetPoolSize("demo", 2)
+	srv.proxy.SetPoolMode("elastic", config.IsolationPerSession, 0, 4)
+	srv.proxy.SetMemoryGuard(512, func() (int, bool) { return 700, true })
+	stop := make(chan struct{})
+	defer close(stop)
+	srv.proxy.SetSpawnFunc(func(string, int) { <-stop })
+	rec := httptest.NewRecorder()
+	srv.proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/elastic/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("elastic admission returned %d, want 200", rec.Code)
+	}
+	srv.deployReplica = func(deploy.Params, int) (*deploy.Result, error) {
+		return nil, errors.New("unexpected launch while memory is reserved")
+	}
+	if scaled, err := srv.ScaleUp("demo"); scaled || !errors.Is(err, proxy.ErrStartupMemory) {
+		t.Fatalf("ScaleUp = (%v, %v), want a capacity deferral", scaled, err)
+	}
+	if slots := len(srv.proxy.ReplicaSessionCounts("demo")); slots != 2 {
+		t.Fatalf("replica slots = %d, want 2", slots)
+	}
+}
+
 // TestScaleUp_BootsTrailingIndexAndGrowsPool proves ScaleUp boots only the new
 // trailing index (not a full pool cycle), grows the proxy pool by one, persists
 // the new replica row, and bumps the app's replica count.

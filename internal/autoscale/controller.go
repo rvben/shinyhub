@@ -9,6 +9,7 @@ package autoscale
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -338,7 +339,11 @@ func (c *Controller) scaleUp(slug string, steps int, onFirstAction func()) int {
 	for i := 0; i < steps; i++ {
 		ok, err := c.scaler.ScaleUp(slug)
 		if err != nil {
-			c.log.Error("autoscale: scale up", "slug", slug, "err", err)
+			if errors.Is(err, proxy.ErrStartupMemory) {
+				c.log.Info("autoscale: scale up deferred", "slug", slug, "reason", "memory-pressure")
+			} else {
+				c.log.Error("autoscale: scale up", "slug", slug, "err", err)
+			}
 			break
 		}
 		if !ok {
