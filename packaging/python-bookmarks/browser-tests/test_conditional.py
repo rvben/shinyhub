@@ -127,3 +127,87 @@ def test_conditional_bookmarks_round_trip_through_the_copy_dialog(
             && window.bookmarkNav.activeElement === window.bookmarkNav.querySelector('.bookmark-change')"""
         )
         page.wait_for_function("!new URLSearchParams(location.search).has('daterange')")
+
+
+def test_a_rejected_field_is_named_by_the_switcher(page):
+    # The switcher's capabilities refresh is held back while the view drops the
+    # date range, so it asks for a field the adapter no longer has active: the
+    # same race a visitor hits by copying while the view changes.
+    page.add_init_script(
+        """
+        const attach = Element.prototype.attachShadow;
+        Element.prototype.attachShadow = function (options) {
+            const root = attach.call(this, options);
+            if (this.id === 'shinyhub-app-nav-host') window.bookmarkNav = root;
+            return root;
+        };
+        window.holdCapabilities = false;
+        window.addEventListener('shinyhub:bookmark:capabilities', event => {
+            if (!window.holdCapabilities) return;
+            window.heldCapabilities = event.detail;
+            event.stopImmediatePropagation();
+        }, true);
+        for (const name of ['result', 'error']) {
+            window.addEventListener('shinyhub:bookmark:' + name, event => {
+                window.bookmarkReply = event.detail;
+            });
+        }
+        """
+    )
+    page.route("**/nav.json", lambda route: route.fulfill(json={"apps": []}))
+
+    def click(selector):
+        page.evaluate(
+            "selector => window.bookmarkNav.querySelector(selector).click()", selector
+        )
+
+    def reply_to_copy():
+        page.evaluate("window.bookmarkReply = null")
+        click(".bookmark-primary")
+        return page.wait_for_function("window.bookmarkReply").json_value()
+
+    def error_text():
+        return page.evaluate(
+            "window.bookmarkNav.querySelector('.bookmark-error').textContent"
+        )
+
+    with run_shiny_app(
+        Path(__file__).with_name("conditional_app.py"), wait_for_start=True
+    ) as app:
+        page.goto(app.url)
+        page.select_option("#period", "custom")
+        page.wait_for_function(
+            "window.bookmarkNav?.querySelector('.root').classList.contains('bookmark-ready')"
+        )
+        click(".bookmark-trigger")
+        page.wait_for_function(
+            """() => [...window.bookmarkNav.querySelectorAll('.bookmark-field-label')]
+            .map(node => node.textContent).join() === 'Period,Date range'"""
+        )
+
+        page.evaluate("window.holdCapabilities = true")
+        page.select_option("#period", "this_week")
+        page.wait_for_function(
+            "window.heldCapabilities?.fields.map(field => field.id).join() === 'period'"
+        )
+        rejected = reply_to_copy()
+        assert rejected["code"] == "invalid_selection", rejected
+        assert rejected["fields"] == ["daterange"], rejected
+        assert error_text() == (
+            "Date range changed while the link was being created. "
+            "Check the values and copy again."
+        )
+
+        page.evaluate(
+            """window.holdCapabilities = false;
+            window.dispatchEvent(new CustomEvent('shinyhub:bookmark:capabilities',
+                {detail: window.heldCapabilities}))"""
+        )
+        assert error_text() == (
+            "Date range is no longer part of this view. Check the values and copy again."
+        )
+        copied = reply_to_copy()
+        assert "url" in copied, copied
+        assert parse_qs(urlsplit(copied["url"]).query) == {"period": ['"this_week"']}
+        # Headless Chromium may block the clipboard; either way the notice is gone.
+        assert "Date range" not in error_text()

@@ -1066,6 +1066,138 @@ test('a long-list creation error stays beside the fixed copy action', () => {
   m.dom.window.close();
 });
 
+function rejectSelection(m, requestId, fields, message = 'The bookmarked view changed. Try again.') {
+  m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_ERROR_EVENT, {
+    detail: { version: 1, requestId, code: 'invalid_selection', message, fields },
+  }));
+}
+
+function conditionalCapabilities(m, fields) {
+  m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_CAPABILITIES_EVENT, {
+    detail: { version: 1, store: 'url', fields },
+  }));
+}
+
+const PERIOD = { id: 'period', label: 'Period', value: 'Custom' };
+const DATES = { id: 'daterange', label: 'Date range', value: '2026-12-04 to 2026-12-05', requires: ['period'] };
+
+test('a rejected selection names the field that changed by its label', () => {
+  const m = mount();
+  const requests = [];
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  conditionalCapabilities(m, [PERIOD, DATES]);
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  rejectSelection(m, requests[0].requestId, ['daterange']);
+
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Date range changed while the link was being created. Check the values and copy again.',
+  );
+  assert.equal(m.q('button.bookmark-primary').disabled, false);
+  m.dom.window.close();
+});
+
+test('a rejected field that left the view is named and the notice survives the refresh', () => {
+  const m = mount();
+  const requests = [];
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  conditionalCapabilities(m, [PERIOD, DATES]);
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  rejectSelection(m, requests[0].requestId, ['daterange']);
+  // The adapter publishes the narrower view right after the rejection.
+  conditionalCapabilities(m, [{ ...PERIOD, value: 'This week' }]);
+
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Date range is no longer part of this view. Check the values and copy again.',
+  );
+  assert.ok(m.q('.bookmark-error').classList.contains('visible'));
+  assert.deepEqual(
+    [...m.qa('.bookmark-field-label')].map((node) => node.textContent),
+    ['Period'],
+  );
+
+  m.q('button.bookmark-primary').click();
+  assert.deepEqual([...requests[1].include], ['period']);
+  assert.equal(m.q('.bookmark-error').textContent, '');
+  // A refresh while the retry is in flight must not bring the old notice back.
+  conditionalCapabilities(m, [{ ...PERIOD, value: 'This week' }]);
+  assert.equal(m.q('.bookmark-error').textContent, '');
+  m.dom.window.close();
+});
+
+test('several rejected fields are listed together', () => {
+  const m = mount();
+  const requests = [];
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  conditionalCapabilities(m, [PERIOD, DATES, { id: 'region', label: 'Region', value: 'EU' }]);
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  rejectSelection(m, requests[0].requestId, ['region', 'daterange', 'period']);
+
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Period, Date range and Region changed while the link was being created. Check the values and copy again.',
+  );
+  m.dom.window.close();
+});
+
+test('a rejection without known field labels keeps the app message', () => {
+  for (const fields of [undefined, [], ['never-shown'], 'daterange', [42]]) {
+    const m = mount();
+    const requests = [];
+    m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+    conditionalCapabilities(m, [PERIOD, DATES]);
+    m.q('button.bookmark-trigger').click();
+    m.q('button.bookmark-primary').click();
+    rejectSelection(m, requests[0].requestId, fields, 'The bookmarked view changed. Try again.');
+    assert.equal(
+      m.q('.bookmark-error').textContent,
+      'The bookmarked view changed. Try again.',
+      JSON.stringify(fields),
+    );
+    // An ordinary error is not kept across a refresh: the refreshed view may already fix it.
+    conditionalCapabilities(m, [PERIOD]);
+    assert.equal(m.q('.bookmark-error').textContent, '', JSON.stringify(fields));
+    m.dom.window.close();
+  }
+});
+
+test('a field rejection only applies to invalid_selection errors', () => {
+  const m = mount();
+  const requests = [];
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  conditionalCapabilities(m, [PERIOD, DATES]);
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_ERROR_EVENT, {
+    detail: {
+      version: 1, requestId: requests[0].requestId, code: 'busy',
+      message: 'The app is busy. Try again.', fields: ['daterange'],
+    },
+  }));
+  assert.equal(m.q('.bookmark-error').textContent, 'The app is busy. Try again.');
+  m.dom.window.close();
+});
+
+test('closing the dialog drops a field rejection notice', () => {
+  const m = mount();
+  const requests = [];
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  conditionalCapabilities(m, [PERIOD, DATES]);
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  rejectSelection(m, requests[0].requestId, ['daterange']);
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-trigger').click();
+  assert.equal(m.q('.bookmark-error').textContent, '');
+  conditionalCapabilities(m, [PERIOD]);
+  assert.equal(m.q('.bookmark-error').textContent, '');
+  m.dom.window.close();
+});
+
 test('a blocked clipboard keeps the ready link in the fixed action area', async () => {
   const m = mount();
   const requests = [];

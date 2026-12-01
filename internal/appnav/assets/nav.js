@@ -1654,6 +1654,8 @@
   var bookmarkEditing = false;
   var bookmarkSelection = Object.create(null);
   var bookmarkPending = null;
+  var bookmarkPendingLabels = null;
+  var bookmarkRejected = null;
   var bookmarkTimer = null;
   var bookmarkSyncError = false;
   var chatReady = false;
@@ -1885,6 +1887,38 @@
     }
   }
 
+  // A rejection that names fields stays visible across the capabilities refresh
+  // the adapter publishes right after it, and its wording follows that refresh:
+  // a field the view no longer offers is said to be gone, not to have changed.
+  function bookmarkRejectionMessage() {
+    var current = Object.create(null);
+    if (bookmarkCapabilities) {
+      bookmarkCapabilities.fields.forEach(function (field) { current[field.id] = field.label; });
+    }
+    var gone = bookmarkRejected.filter(function (field) { return !(field.id in current); });
+    var named = (gone.length ? gone : bookmarkRejected).map(function (field) {
+      return current[field.id] || field.label;
+    });
+    var list = named.length > 1
+      ? named.slice(0, -1).join(", ") + " and " + named[named.length - 1]
+      : named[0];
+    return gone.length
+      ? list + (gone.length > 1 ? " are" : " is") + " no longer part of this view. Check the values and copy again."
+      : list + " changed while the link was being created. Check the values and copy again.";
+  }
+
+  function rejectedBookmarkFields(detail, labels) {
+    if (detail.code !== "invalid_selection" || !Array.isArray(detail.fields) || !labels) return null;
+    var rejected = [];
+    detail.fields.slice(0, 50).forEach(function (id) {
+      if (typeof id === "string" && labels[id] && !rejected.some(function (f) { return f.id === id; })) {
+        rejected.push({ id: id, label: labels[id].label, order: labels[id].order });
+      }
+    });
+    rejected.sort(function (a, b) { return a.order - b.order; });
+    return rejected.length ? rejected : null;
+  }
+
   function renderBookmarkFields() {
     var focusedID = shadow.activeElement && shadow.activeElement.getAttribute("data-bookmark-id");
     var focusTarget = null;
@@ -2026,7 +2060,7 @@
   }
 
   function renderBookmark() {
-    setBookmarkError("", "");
+    setBookmarkError(bookmarkRejected ? bookmarkRejectionMessage() : "", "");
     renderBookmarkAdjustments();
     renderBookmarkFields();
     renderBookmarkSummary();
@@ -2034,6 +2068,7 @@
 
   function finishBookmarkRequest() {
     bookmarkPending = null;
+    bookmarkPendingLabels = null;
     if (bookmarkTimer !== null) {
       window.clearTimeout(bookmarkTimer);
       bookmarkTimer = null;
@@ -2070,7 +2105,14 @@
     if (!include.length || bookmarkPending || typeof window.CustomEvent !== "function") {
       return;
     }
+    bookmarkRejected = null;
     setBookmarkError("", "");
+    // Labels as the visitor saw them, so a rejected field that the reply's
+    // capabilities refresh removes can still be named.
+    bookmarkPendingLabels = Object.create(null);
+    bookmarkCapabilities.fields.forEach(function (field, index) {
+      bookmarkPendingLabels[field.id] = { label: field.label, order: index };
+    });
     var requestId = "bookmark-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
     bookmarkPending = requestId;
     renderBookmarkSummary();
@@ -2858,6 +2900,7 @@
       revealBar(false);
     } else {
       finishBookmarkRequest();
+      bookmarkRejected = null;
       setBookmarkError("", "");
     }
     root.classList.toggle("bookmark-open", bookmarkOpen);
@@ -3319,7 +3362,13 @@
     if (detail.version !== BOOKMARK_PROTOCOL_VERSION || detail.requestId !== bookmarkPending) {
       return;
     }
+    var labels = bookmarkPendingLabels;
     finishBookmarkRequest();
+    bookmarkRejected = rejectedBookmarkFields(detail, labels);
+    if (bookmarkRejected) {
+      setBookmarkError(bookmarkRejectionMessage(), "");
+      return;
+    }
     setBookmarkError(
       typeof detail.message === "string" && detail.message
         ? detail.message.slice(0, 300)
