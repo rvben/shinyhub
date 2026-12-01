@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
-
 from shinyhub_bookmarks import ChoiceRestore, register
 from shinyhub_bookmarks._adapter import (
     BROWSER_REVISION_INPUT_ID,
@@ -1497,6 +1499,298 @@ async def test_commit_keeps_draft_edits_out_of_capabilities_and_real_bookmarks(
     finally:
         for effect in effects:
             effect.destroy()
+
+
+@pytest.mark.parametrize("dependency", ["missing", "daterange", "other"])
+def test_conditional_fields_require_registered_unconditional_dependencies(dependency):
+    with pytest.raises(ValueError, match="registered unconditional fields"):
+        _normalise_fields(
+            {
+                "period": "Period",
+                "daterange": Field(
+                    "Date range",
+                    include_when=lambda values: True,
+                    depends_on=(dependency,),
+                ),
+                "other": Field(
+                    "Other", include_when=lambda values: True, depends_on=("period",)
+                ),
+            },
+            resolve=lambda value: value,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_commit", [False, True])
+async def test_conditional_dates_use_the_same_snapshot_for_display_and_links(
+    monkeypatch, caplog, use_commit
+):
+    from shiny import reactive
+    from shiny.bookmark import BookmarkState
+    from shiny.bookmark._serializers import Unserializable
+    from shiny.session import Inputs as ShinyInputs
+
+    effects = []
+    real_effect = reactive.effect
+
+    def track_effect(fn=None, **kwargs):
+        def install(callback):
+            effect = real_effect(callback, session=None, **kwargs)
+            effects.append(effect)
+            return effect
+
+        return install(fn) if fn is not None else install
+
+    monkeypatch.setattr(reactive, "effect", track_effect)
+    original_dates = ("2026-11-30", "2026-12-01")
+    draft_dates = ("2026-12-04", "2026-12-05")
+    inputs = ShinyInputs(
+        {
+            "period": reactive.Value("this_week"),
+            "daterange": reactive.Value(list(original_dates)),
+            "apply": reactive.Value(0),
+            REQUEST_INPUT_ID: reactive.Value(),
+        }
+    )
+    session = Session()
+    mutate_dates_during_save = False
+
+    def include_dates(values):
+        assert set(values) == {"period"}
+        if values["period"] == "broken":
+            raise RuntimeError("private app value")
+        return values["period"] == "custom"
+
+    async def encode():
+        async def save(state):
+            for callback in session.bookmark.bookmark_callbacks:
+                await callback(state)
+            # An app hook can change its exclusions after the adapter's hook.
+            if "daterange" in state.exclude:
+                state.exclude.remove("daterange")
+            if mutate_dates_during_save:
+                inputs["daterange"]()[:] = draft_dates
+
+        return (
+            "https://example.test/?"
+            + await BookmarkState(inputs, [], save)._encode_state()
+        )
+
+    def capabilities():
+        return next(
+            data for _, data in reversed(session.messages) if "syncFields" in data
+        )
+
+    async def request(request_id, include, automatic=False, expected=None):
+        data = {"version": 1, "requestId": request_id, "include": include}
+        if automatic:
+            data.update(purpose="sync", syncRevision=capabilities()["syncRevision"])
+        if expected is not None:
+            data["conditionalFields"] = expected
+        inputs[REQUEST_INPUT_ID].set(data)
+        await reactive.flush()
+        return next(
+            data
+            for _, data in reversed(session.messages)
+            if data.get("requestId") == request_id
+        )
+
+    def query(result):
+        return {
+            key: json.loads(values[0])
+            for key, values in parse_qs(urlsplit(result["url"]).query).items()
+        }
+
+    session.bookmark.get_bookmark_url = encode
+    register(
+        session=session,
+        input=inputs,
+        fields={
+            "period": Field("Period", baseline="custom"),
+            "daterange": Field(
+                "Date range", include_when=include_dates, depends_on=("period",)
+            ),
+        },
+        commit=inputs["apply"] if use_commit else None,
+    )
+    try:
+        await reactive.flush()
+        await session.flushed_callbacks[0]()
+        assert [field["id"] for field in capabilities()["fields"]] == ["period"]
+        preset = query(await request("preset", ["period"]))
+        assert preset == {"period": "this_week"}
+        assert (
+            query(await request("preset-sync", ["period", "daterange"], True)) == preset
+        )
+        assert (await request("stale-manual", ["daterange"]))[
+            "code"
+        ] == "invalid_selection"
+        assert (
+            await request("stale-custom", ["period"], expected=["daterange"])
+        ).get("code") == "invalid_selection"
+
+        inputs["period"].set("custom")
+        await reactive.flush()
+        if use_commit:
+            assert [field["id"] for field in capabilities()["fields"]] == ["period"]
+            inputs["apply"].set(1)
+            await reactive.flush()
+        assert capabilities()["fields"][1]["requires"] == ["period"]
+        assert capabilities()["syncFields"] == ["period", "daterange"]
+        assert (await request("stale-preset", ["period"], expected=())).get(
+            "code"
+        ) == "invalid_selection"
+        assert query(
+            await request("period-only", ["period"], expected=("daterange",))
+        ) == {"period": "custom"}
+        sync = query(await request("custom-sync", [], True))
+        mutate_dates_during_save = True
+        copied = query(await request("custom-copy", ["daterange"]))
+        mutate_dates_during_save = False
+        assert (
+            copied
+            == sync
+            == {
+                "period": "custom",
+                "daterange": list(original_dates),
+            }
+        )
+
+        async def omit_driver(value, state_dir):
+            return Unserializable()
+
+        inputs._serializers["period"] = omit_driver
+        assert (await request("missing-driver", ["daterange"]))[
+            "code"
+        ] == "serialization_failed"
+        inputs._serializers.pop("period")
+
+        inputs["period"].set("this_week")
+        inputs["daterange"].set(draft_dates)
+        await reactive.flush()
+        if use_commit:
+            assert query(await request("before-apply", ["daterange"])) == copied
+            inputs["apply"].set(2)
+            await reactive.flush()
+        assert [field["id"] for field in capabilities()["fields"]] == ["period"]
+        assert (
+            query(await request("back-to-preset", ["period", "daterange"], True))
+            == preset
+        )
+
+        inputs["period"].set("broken")
+        inputs["apply"].set(3)
+        await reactive.flush()
+        assert "daterange" in query(
+            await request("predicate-error", ["period", "daterange"], True)
+        )
+        assert caplog.text.count("inclusion predicate failed") == 1
+        assert "private app value" not in caplog.text
+    finally:
+        for effect in effects:
+            effect.destroy()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "period,initial_period,restore_period",
+    [
+        ("this_week", "this_week", False),
+        ("retired", "this_week", False),
+        ("custom", "custom", False),
+        ("custom", "this_week", False),
+        ("custom", "this_week", True),
+    ],
+)
+async def test_legacy_conditional_restore_waits_for_the_driver(
+    inert_reactivity, monkeypatch, period, initial_period, restore_period
+):
+    from shiny import reactive, ui
+
+    effects = {}
+
+    def track_effect(fn=None, **_kwargs):
+        def install(callback):
+            effects[callback.__name__] = callback
+            return callback
+
+        return install(fn) if fn is not None else install
+
+    monkeypatch.setattr(reactive, "effect", track_effect)
+    updates = []
+    monkeypatch.setattr(
+        ui,
+        "update_select",
+        lambda name, *, selected, session: updates.append((name, selected)),
+    )
+    session = Session()
+    inputs = DynamicInputs(unavailable={"period", "daterange"})
+    register(
+        session=session,
+        input=inputs,
+        fields={
+            "period": Field(
+                "Period",
+                restore=ChoiceRestore(choices=["this_week", "custom"])
+                if restore_period
+                else None,
+            ),
+            "daterange": Field(
+                "Date range",
+                include_when=lambda values: values["period"] == "custom",
+                depends_on=("period",),
+            ),
+        },
+    )
+    saved = ["2026-11-30", "2026-12-01"]
+    await session.bookmark.restore_callbacks[0](
+        SimpleNamespace(input={"period": period, "daterange": saved})
+    )
+    assert session.messages[-1][1]["syncReady"] is False
+    inputs.values[REQUEST_INPUT_ID] = {
+        "version": 1,
+        "requestId": "early-sync",
+        "purpose": "sync",
+        "include": [],
+    }
+    await effects["_handle_request"]()
+    assert session.messages[-1][1]["code"] == "invalid_selection"
+    assert session.bookmark.last_save_state is None
+    if restore_period:
+        # Dates can materialize before the driver acknowledges its correction.
+        inputs.values["daterange"] = saved
+        inputs.unavailable.remove("daterange")
+    inputs.values["period"] = initial_period
+    inputs.unavailable.remove("period")
+    publish = effects["_publish_capabilities"]
+    await publish()
+    capability = session.messages[-1][1]
+    assert capability["syncReady"] is (period != "custom")
+    assert capability["conditionalFields"] == []
+    assert all(entry["label"] != "Date range" for entry in capability["adjustments"])
+    assert updates == ([("period", "custom")] if restore_period else [])
+    if initial_period == "custom":
+        inputs.values[REQUEST_INPUT_ID] = {
+            "version": 1,
+            "requestId": "early-copy",
+            "include": ["period"],
+            "conditionalFields": (),
+        }
+        await effects["_handle_request"]()
+        assert session.messages[-1][1]["code"] == "invalid_selection"
+        assert session.bookmark.last_save_state is None
+
+    if period == "custom":
+        inputs.values["period"] = period
+    inputs.values["daterange"] = saved
+    inputs.unavailable.discard("daterange")
+    await publish()
+    capability = session.messages[-1][1]
+    assert capability["syncReady"] is True
+    assert capability["syncFields"] == (
+        ["period", "daterange"] if period == "custom" else ["period"]
+    )
+    assert all(entry["label"] != "Date range" for entry in capability["adjustments"])
 
 
 def test_commit_requires_a_direct_input_and_failed_validation_allows_retry(

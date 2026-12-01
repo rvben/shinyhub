@@ -89,6 +89,13 @@ current value until it reaches the declaration. Without a declaration, it
 learns the first materialized value—even for a dynamically rendered input.
 Declare `baseline=` when later initialization code changes that first value.
 
+For an input that only affects certain views, use
+`Field("Date range", depends_on=("period",), include_when=lambda values: values["period"] == "custom")`.
+Register `period` as a regular field. The adapter includes the exact dates
+with their period for Custom and omits the dates from live URLs, copied links,
+and the copy dialog for presets. The predicate reads the named inputs from
+the current bookmark snapshot, including Apply semantics when configured.
+
 Baseline comparison is semantic. Meaningful falsy values such as `False`, `0`,
 and an empty selection remain in the URL when they differ from the baseline.
 `ChoiceRestore.default` has a separate job: it is only the fallback for an

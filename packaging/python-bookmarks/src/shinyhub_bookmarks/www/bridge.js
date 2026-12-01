@@ -537,6 +537,9 @@
       requestId: event.detail.requestId,
       include: event.detail.include
     };
+    if (cachedCapabilities && Array.isArray(cachedCapabilities.conditionalFields)) {
+      detail.conditionalFields = cachedCapabilities.conditionalFields.slice();
+    }
     clearSyncTimer();
     if (pendingRequest) {
       // One link request waits at a time; the one it replaces still gets an

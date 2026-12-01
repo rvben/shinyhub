@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 Formatter = Callable[[Any], str]
 Normalizer = Callable[[Any], Any]
+InclusionPredicate = Callable[[Mapping[str, Any]], bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +42,10 @@ class Field:
     ``baseline`` defines the value omitted from the live URL. When it is
     omitted, the first materialized value on a clean page becomes the baseline.
     A restore fallback remains independent from this value.
+
+    ``include_when`` receives a snapshot of the registered inputs named in
+    ``depends_on``. An active conditional field and its dependencies are saved
+    together. Conditional fields do not use baseline comparison.
     """
 
     label: str
@@ -49,12 +54,26 @@ class Field:
     renamed_from: Mapping[str, str] | None = None
     normalizer: Normalizer | None = None
     baseline: Any = MISSING
+    include_when: InclusionPredicate | None = None
+    depends_on: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.label, str) or not self.label.strip():
             raise ValueError("Field labels must be non-empty strings")
         if self.normalizer is not None and not callable(self.normalizer):
             raise TypeError("Field normalizer must be callable")
+        if self.include_when is not None and not callable(self.include_when):
+            raise TypeError("Field include_when must be callable")
+        if not isinstance(self.depends_on, tuple) or any(
+            not isinstance(name, str) or not name for name in self.depends_on
+        ):
+            raise TypeError("Field depends_on must be a tuple of input IDs")
+        if bool(self.depends_on) != (self.include_when is not None):
+            raise ValueError("Field include_when and depends_on must be set together")
+        if len(set(self.depends_on)) != len(self.depends_on):
+            raise ValueError("Field depends_on must contain unique input IDs")
+        if self.include_when is not None and self.baseline is not MISSING:
+            raise ValueError("A conditional bookmark field cannot declare a baseline")
         if self.restore is not None and not isinstance(self.restore, ChoiceRestore):
             raise TypeError("Field restore must be a ChoiceRestore")
         if self.renamed_from is not None:
@@ -87,6 +106,8 @@ class _RegisteredField:
     restore: ChoiceRestore | None
     renamed_from: Mapping[str, str]
     baseline: Any
+    include_when: InclusionPredicate | None
+    depends_on: tuple[str, ...]
 
 
 class _Bookmark(Protocol):
@@ -142,18 +163,34 @@ def _normalise_fields(
                 restore=field.restore,
                 renamed_from=dict(field.renamed_from or {}),
                 baseline=field.baseline,
+                include_when=field.include_when,
+                depends_on=field.depends_on,
             )
         )
     if not result:
         raise ValueError("Register at least one bookmark field")
     current_ids = {field.input_id for field in result}
+    driver_ids = {field.input_id for field in result if field.include_when is None}
     old_ids: set[str] = set()
     for field in result:
+        for driver in field.depends_on:
+            if driver not in driver_ids:
+                raise ValueError(
+                    f"Bookmark field {field.input_id!r} depends on {driver!r}; "
+                    "dependencies must be registered unconditional fields"
+                )
         for old_id in field.renamed_from:
             if old_id in current_ids or old_id in old_ids:
                 raise ValueError(f"Renamed bookmark field {old_id!r} is ambiguous")
             old_ids.add(old_id)
     return tuple(result)
+
+
+@dataclass(frozen=True, slots=True)
+class _BookmarkRequest:
+    selected: tuple[str, ...]
+    snapshot: dict[str, Any] | None = None
+    required: frozenset[str] = frozenset()
 
 
 def _display_value(value: Any, formatter: Formatter | None) -> str:
@@ -483,6 +520,18 @@ def register(
     }
     registration = Registration(registered, max_url_length)
     resolved_ids = {field.resolved_id for field in registered}
+    conditional_fields = tuple(
+        field for field in registered if field.include_when is not None
+    )
+    unconditional_fields = tuple(
+        field for field in registered if field.include_when is None
+    )
+    conditional_ids = {field.resolved_id for field in conditional_fields}
+    by_id = {field.input_id: field for field in registered}
+    driver_ids = {name for field in conditional_fields for name in field.depends_on}
+    conditional_snapshot_ids = driver_ids | {
+        field.input_id for field in conditional_fields
+    }
     # Direct reactive inputs retain their identity, allowing the bridge to mark
     # an Apply event pending before its server-side capture has completed.
     commit_ids = (
@@ -495,8 +544,8 @@ def register(
     setattr(bookmark, REGISTRATION_MARKER, registration)
     lock = asyncio.Lock()
     restored_overrides: dict[str, Any] = {}
-    selected_fields: ContextVar[tuple[str, ...] | None] = ContextVar(
-        "shinyhub_bookmark_selected_fields", default=None
+    bookmark_request: ContextVar[_BookmarkRequest | None] = ContextVar(
+        "shinyhub_bookmark_request", default=None
     )
     # Revisions count from zero in each Shiny session. A reconnect gives the
     # same page a new session, so the browser needs this token to tell a
@@ -509,7 +558,9 @@ def register(
     conservative_fields: set[str] = set()
     restored_field_ids: set[str] = set()
     pending_restored_inputs: dict[str, dict[str, Any]] = {}
+    restored_driver_values: dict[str, Any] = {}
     validated_baseline_ids: set[str] = set()
+    warned_predicates: set[str] = set()
     restore_inspected = False
 
     from shiny import reactive
@@ -589,15 +640,17 @@ def register(
 
     def inspect_clean_values(current_values: Mapping[str, Any]) -> None:
         for field in registered:
-            if field.input_id not in current_values:
+            if field.input_id not in current_values or field.include_when is not None:
                 continue
             if field.input_id in explicit_baseline_ids:
                 validate_declared_baseline(field, current_values[field.input_id])
             elif field.input_id not in baseline_values:
                 capture_observed_baseline(field, current_values[field.input_id])
 
-    def process_pending_restores(current_values: Mapping[str, Any]) -> None:
-        for field in registered:
+    def process_pending_restores(
+        current_values: Mapping[str, Any], fields: Iterable[_RegisteredField]
+    ) -> None:
+        for field in fields:
             pending = pending_restored_inputs.get(field.input_id)
             if pending is None or field.input_id not in current_values:
                 continue
@@ -615,11 +668,141 @@ def register(
             if field.input_id in updates:
                 _apply_choice_update(session, field, updates[field.input_id])
 
+    def evaluate_inclusion(field: _RegisteredField, values: Mapping[str, Any]) -> bool:
+        predicate = field.include_when
+        assert predicate is not None
+        try:
+            dependencies = copy.deepcopy(
+                {name: values[name] for name in field.depends_on}
+            )
+            include = predicate(dependencies)
+            if type(include) is not bool:
+                raise TypeError("Field include_when must return a bool")
+        except Exception:  # noqa: BLE001 - App predicates may raise any application error.
+            # Retain the field when its policy cannot be evaluated safely.
+            if field.input_id not in warned_predicates:
+                warned_predicates.add(field.input_id)
+                logger.warning(
+                    "Bookmark field %r inclusion predicate failed; keeping the field",
+                    field.resolved_id,
+                )
+            return True
+        return include
+
+    def conditional_inclusion(values: Mapping[str, Any]) -> dict[str, bool | None]:
+        inclusion: dict[str, bool | None] = {}
+        for field in conditional_fields:
+            if any(
+                name not in values
+                or name in pending_restored_inputs
+                or name in restored_overrides
+                for name in field.depends_on
+            ):
+                inclusion[field.input_id] = None
+                continue
+            inclusion[field.input_id] = evaluate_inclusion(field, values)
+        return inclusion
+
+    def saved_view_may_need_field(
+        field: _RegisteredField, current_values: Mapping[str, Any]
+    ) -> bool:
+        saved = {}
+        for name in field.depends_on:
+            current = current_values[name]
+            old = restored_driver_values.get(name, current)
+            if _field_values_equal(by_id[name], current, old):
+                saved[name] = current
+            elif type(old) is type(current) and type(old) in (str, bool, int, float):
+                # The saved scalar has the same type as the app's input.
+                saved[name] = old
+            else:
+                # A raw transport value may require conversion before it can
+                # be compared by the app's predicate.
+                return True
+        return evaluate_inclusion(field, saved)
+
+    def sync_is_ready(
+        values: Mapping[str, Any], inclusion: Mapping[str, bool | None]
+    ) -> bool:
+        return (
+            restore_inspected
+            and not pending_restored_inputs
+            and not restored_overrides
+            and all(
+                (include is not None or name not in values)
+                and (include is not True or name in values)
+                for name, include in inclusion.items()
+            )
+        )
+
+    def select_request_fields(
+        selected: Sequence[str], automatic: bool, expected_conditional: object
+    ) -> _BookmarkRequest:
+        if not conditional_fields:
+            return _BookmarkRequest(tuple(selected))
+
+        with reactive.isolate():
+            snapshot = {**read_current_values(), **restored_overrides}
+        inclusion = conditional_inclusion(snapshot)
+        if automatic and not sync_is_ready(snapshot, inclusion):
+            raise ValueError("The bookmarked view is still loading.")
+
+        active_ids = {
+            field.resolved_id
+            for field in conditional_fields
+            if inclusion[field.input_id] is True
+            and field.input_id in snapshot
+            and field.input_id not in pending_restored_inputs
+        }
+        selection_changed = (
+            "The available bookmark fields changed. Review the selection and try again."
+        )
+        if (
+            not automatic
+            and expected_conditional is not None
+            and (
+                not isinstance(expected_conditional, Sequence)
+                or isinstance(expected_conditional, (str, bytes))
+                or len(expected_conditional) != len(active_ids)
+                or not all(isinstance(value, str) for value in expected_conditional)
+                or set(expected_conditional) != active_ids
+            )
+        ):
+            raise ValueError(selection_changed)
+        selected_ids = set(selected)
+        required_ids: set[str] = set()
+        for field in conditional_fields:
+            active = field.resolved_id in active_ids
+            if (
+                not automatic
+                and field.resolved_id in selected_ids
+                and (not active or not restore_inspected)
+            ):
+                raise ValueError(selection_changed)
+            if (
+                not automatic
+                and not active
+                and inclusion[field.input_id] is not False
+                and any(
+                    by_id[name].resolved_id in selected_ids for name in field.depends_on
+                )
+            ):
+                raise ValueError("The bookmarked view is still loading.")
+            if not active:
+                selected_ids.discard(field.resolved_id)
+            elif automatic or field.resolved_id in selected_ids:
+                required_ids.add(field.resolved_id)
+                required_ids.update(
+                    by_id[name].resolved_id for name in field.depends_on
+                )
+        selected_ids.update(required_ids)
+        return _BookmarkRequest(tuple(selected_ids), snapshot, frozenset(required_ids))
+
     async def publish_capabilities() -> None:
         nonlocal committed_initialized
         values = []
         current_values = read_current_values()
-        process_pending_restores(current_values)
+        process_pending_restores(current_values, unconditional_fields)
         for field in registered:
             if field.input_id not in current_values:
                 continue
@@ -631,11 +814,48 @@ def register(
                 else:
                     current = restored
             current_values[field.input_id] = current
+        inclusion = (
+            conditional_inclusion(current_values)
+            if restore_inspected
+            else dict.fromkeys(field.input_id for field in conditional_fields)
+        )
+        for field in conditional_fields:
+            if (
+                field.input_id not in pending_restored_inputs
+                or inclusion[field.input_id] is not False
+            ):
+                continue
+            # A fallback can be temporary. Omit dates once both the current
+            # and saved view are known to work without them.
+            if not saved_view_may_need_field(field, current_values):
+                pending_restored_inputs.pop(field.input_id)
+        process_pending_restores(
+            current_values,
+            (
+                field
+                for field in conditional_fields
+                if inclusion[field.input_id] is True
+            ),
+        )
+        for field in registered:
+            name = field.input_id
+            if name not in current_values or not inclusion.get(name, True):
+                continue
+            current = restored_overrides.get(name, current_values[name])
             values.append(
                 {
                     "id": field.resolved_id,
                     "label": field.label,
                     "value": _safe_display_value(current, field.formatter),
+                    **(
+                        {
+                            "requires": [
+                                by_id[name].resolved_id for name in field.depends_on
+                            ]
+                        }
+                        if field.depends_on
+                        else {}
+                    ),
                 }
             )
         if restore_inspected:
@@ -647,23 +867,30 @@ def register(
                     and field.input_id not in restored_field_ids
                 ):
                     validate_declared_baseline(field, current_values[field.input_id])
-        sync_fields = []
+        sync_fields: set[str] = set()
         for field in registered:
             if field.input_id not in current_values:
+                continue
+            if field.include_when is not None:
+                if inclusion[field.input_id] is True:
+                    sync_fields.add(field.resolved_id)
+                    sync_fields.update(
+                        by_id[name].resolved_id for name in field.depends_on
+                    )
                 continue
             current = current_values[field.input_id]
             if field.input_id in baseline_values:
                 if not _field_values_equal(
                     field, current, baseline_values[field.input_id]
                 ):
-                    sync_fields.append(field.resolved_id)
+                    sync_fields.add(field.resolved_id)
             elif (
                 field.input_id in preserved_restored_fields
                 or field.input_id in conservative_fields
             ):
                 # Without a baseline, dropping state restored from an existing
                 # URL would make a later refresh lose part of the current view.
-                sync_fields.append(field.resolved_id)
+                sync_fields.add(field.resolved_id)
             elif restore_inspected:
                 # Do not learn from the first reactive effect: Shiny may already
                 # have applied URL state before the restore hook identifies it.
@@ -707,43 +934,54 @@ def register(
                 "session": sync_session,
                 "autoSync": capability_revision > acknowledged_revision,
                 "syncRevision": capability_revision,
-                "syncFields": sync_fields,
+                "syncFields": [
+                    field.resolved_id
+                    for field in registered
+                    if field.resolved_id in sync_fields
+                ],
                 "pendingSync": True,
                 **(
                     {}
                     if browser_revision_read_failed
                     else {"observedBrowserRevision": observed_browser_revision}
                 ),
-                "syncReady": (
-                    restore_inspected
-                    and not pending_restored_inputs
-                    and not restored_overrides
-                ),
+                "syncReady": sync_is_ready(current_values, inclusion),
                 "registeredInputs": sorted(resolved_ids)
                 if commit is None
                 else commit_ids,
                 "fields": values,
+                **(
+                    {
+                        "conditionalFields": [
+                            value["id"] for value in values if "requires" in value
+                        ]
+                    }
+                    if conditional_fields
+                    else {}
+                ),
                 "adjustments": [item.as_message() for item in registration.adjustments],
             },
         )
 
     @bookmark.on_bookmark
     async def _scope_selected_fields(state: Any) -> None:
-        selected = selected_fields.get()
-        if selected is not None:
+        request = bookmark_request.get()
+        if request is not None:
             state.exclude[:] = _selection_exclusions(
-                state.exclude, _known_input_ids(input), selected
+                state.exclude, _known_input_ids(input), request.selected
             )
-        if commit is not None:
+        captured = request.snapshot if request is not None else None
+        if captured is None and commit is not None:
             with reactive.isolate():
                 captured = copy.deepcopy(
                     committed.get()
                     if committed_initialized and committed.is_set()
                     else {**read_live_values(), **restored_overrides}
                 )
+        if captured is not None:
             captured_by_id = {
                 field.resolved_id: reactive.Value(
-                    copy.deepcopy(captured[field.input_id]), read_only=True
+                    captured[field.input_id], read_only=True
                 )
                 for field in registered
                 if field.input_id in captured
@@ -783,9 +1021,18 @@ def register(
                     # Reuse Shiny's custom serializers over the frozen values.
                     # Failures stay in the ordinary URL-request error path and
                     # can never abort the app's Apply effect.
-                    values.update(
-                        await frozen._serialize(exclude=exclude, state_dir=state_dir)
+                    required = request.required if request is not None else frozenset()
+                    if request is not None and request.snapshot is not None:
+                        omitted = conditional_ids - required
+                        exclude = list(set(exclude) | omitted)
+                    frozen_values = await frozen._serialize(
+                        exclude=exclude, state_dir=state_dir
                     )
+                    if not required <= frozen_values.keys():
+                        raise ValueError(
+                            "A required bookmark input could not be serialized"
+                        )
+                    values.update(frozen_values)
                     return values
 
             state.input = CommittedInputs()
@@ -801,10 +1048,15 @@ def register(
             restored = _restored_value(state_input, field)
             if restored is not None:
                 restored_field_ids.add(field.input_id)
-                if field.input_id not in baseline_values:
+                source_id, _source_label, saved = restored
+                if field.input_id in driver_ids and field.restore is None:
+                    restored_driver_values[field.input_id] = saved
+                if field.include_when is None and field.input_id not in baseline_values:
                     preserved_restored_fields.add(field.input_id)
-                if field.input_id not in current_values:
-                    source_id, _source_label, saved = restored
+                if (
+                    field.include_when is not None
+                    or field.input_id not in current_values
+                ):
                     pending_restored_inputs[field.input_id] = {source_id: saved}
                 continue
         inspect_clean_values(
@@ -818,7 +1070,11 @@ def register(
         adjustments, updates = _restore_adjustments(
             state_input=state_input,
             registered=registered,
-            current_values=current_values,
+            current_values={
+                field.input_id: current_values[field.input_id]
+                for field in unconditional_fields
+                if field.input_id in current_values
+            },
             legacy_fields=legacy_fields,
         )
         registration.adjustments = adjustments
@@ -918,7 +1174,29 @@ def register(
 
         try:
             async with lock:
-                token = selected_fields.set(tuple(selected))
+                try:
+                    request = select_request_fields(
+                        selected, automatic, raw_request.get("conditionalFields")
+                    )
+                except ValueError as error:
+                    await session.send_custom_message(
+                        ERROR_MESSAGE,
+                        {
+                            "version": PROTOCOL_VERSION,
+                            "requestId": request_id,
+                            "code": "invalid_selection",
+                            "message": str(error),
+                            **({"purpose": "sync"} if automatic else {}),
+                        },
+                    )
+                    return
+                if request.snapshot is not None:
+                    for name in conditional_snapshot_ids & request.snapshot.keys():
+                        if by_id[name].resolved_id in request.selected:
+                            request.snapshot[name] = copy.deepcopy(
+                                request.snapshot[name]
+                            )
+                token = bookmark_request.set(request)
                 try:
                     create = _create_url(
                         bookmark=bookmark,
@@ -933,7 +1211,7 @@ def register(
                         ),
                     )
                 finally:
-                    selected_fields.reset(token)
+                    bookmark_request.reset(token)
             result = {"version": PROTOCOL_VERSION, "requestId": request_id, "url": url}
             if automatic:
                 result["purpose"] = "sync"
