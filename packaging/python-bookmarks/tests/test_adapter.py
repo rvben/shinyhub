@@ -4,7 +4,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 import pytest
 from shinyhub_bookmarks import ChoiceRestore, register
@@ -244,6 +244,52 @@ async def test_create_url_validates_the_generated_url_without_mutating_bookmark(
 
     assert result == bookmark.url
     assert bookmark.exclude == ["author_excluded"]
+
+
+def _shiny_query(values):
+    # The same call Shiny's bookmark_store="url" makes in BookmarkState._encode_state.
+    return "_inputs_&" + urlencode(
+        {key: json.dumps(value, separators=(",", ":")) for key, value in values.items()}
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_url_shows_commas_and_colons_and_still_round_trips():
+    values = {
+        "daterange": ["2026-08-10", "2026-08-20"],
+        "at": "10:30",
+        "tricky": 'a+b & c=d #e %41 %2C %3a , : [x] "q"',
+        "a,b:c": {"k": [1, 2]},
+    }
+    bookmark = Bookmark(exclude=[])
+    bookmark.url = "https://example.test/app%2Cx/?" + _shiny_query(values) + "#a%2Cb"
+
+    result = await _create_url(bookmark=bookmark, max_url_length=8192)
+
+    path, _, rest = result.partition("?")
+    query, _, fragment = rest.partition("#")
+    assert path == "https://example.test/app%2Cx/"
+    assert fragment == "a%2Cb"
+    assert "daterange=%5B%222026-08-10%22,%222026-08-20%22%5D" in query
+    assert "at=%2210:30%22" in query
+    assert "%2C" not in query and "%3A" not in query
+    # Characters that change how a query is split or decoded stay escaped.
+    for escaped in ("%2B", "%26", "%3D", "%23", "%25", "%22", "%5B"):
+        assert escaped in query
+    pairs = parse_qsl(query, keep_blank_values=True)
+    assert pairs[0] == ("_inputs_", "")
+    assert {key: json.loads(value) for key, value in pairs[1:]} == values
+
+
+@pytest.mark.asyncio
+async def test_create_url_applies_the_limit_to_the_readable_url():
+    bookmark = Bookmark(exclude=[])
+    bookmark.url = "https://example.test/?" + _shiny_query({"v": [",:"] * 300})
+    assert len(bookmark.url) > 4096
+
+    result = await _create_url(bookmark=bookmark, max_url_length=4096)
+
+    assert len(result) <= 4096
 
 
 @pytest.mark.asyncio
@@ -1622,12 +1668,18 @@ async def test_conditional_dates_use_the_same_snapshot_for_display_and_links(
         assert (
             query(await request("preset-sync", ["period", "daterange"], True)) == preset
         )
-        assert (await request("stale-manual", ["daterange"]))[
-            "code"
-        ] == "invalid_selection"
-        assert (
-            await request("stale-custom", ["period"], expected=["daterange"])
-        ).get("code") == "invalid_selection"
+        stale_manual = await request("stale-manual", ["daterange"])
+        assert stale_manual["code"] == "invalid_selection"
+        assert stale_manual["fields"] == ["daterange"]
+        stale_custom = await request("stale-custom", ["period"], expected=["daterange"])
+        assert stale_custom.get("code") == "invalid_selection"
+        assert stale_custom["fields"] == ["daterange"]
+        unknown = await request("unknown", ["period", "nope"])
+        assert unknown["code"] == "invalid_selection"
+        assert unknown["fields"] == ["nope"]
+        malformed = await request("malformed", ["period"], expected="daterange")
+        assert malformed["code"] == "invalid_selection"
+        assert "fields" not in malformed
 
         inputs["period"].set("custom")
         await reactive.flush()
@@ -1637,16 +1689,18 @@ async def test_conditional_dates_use_the_same_snapshot_for_display_and_links(
             await reactive.flush()
         assert capabilities()["fields"][1]["requires"] == ["period"]
         assert capabilities()["syncFields"] == ["period", "daterange"]
-        assert (await request("stale-preset", ["period"], expected=())).get(
-            "code"
-        ) == "invalid_selection"
+        stale_preset = await request("stale-preset", ["period"], expected=())
+        assert stale_preset.get("code") == "invalid_selection"
+        assert stale_preset["fields"] == ["daterange"]
         assert query(
             await request("period-only", ["period"], expected=("daterange",))
         ) == {"period": "custom"}
         sync = query(await request("custom-sync", [], True))
         mutate_dates_during_save = True
-        copied = query(await request("custom-copy", ["daterange"]))
+        copied_result = await request("custom-copy", ["daterange"])
+        copied = query(copied_result)
         mutate_dates_during_save = False
+        assert "%2C" not in copied_result["url"] and "," in copied_result["url"]
         assert (
             copied
             == sync
@@ -1755,6 +1809,7 @@ async def test_legacy_conditional_restore_waits_for_the_driver(
     }
     await effects["_handle_request"]()
     assert session.messages[-1][1]["code"] == "invalid_selection"
+    assert "fields" not in session.messages[-1][1]
     assert session.bookmark.last_save_state is None
     if restore_period:
         # Dates can materialize before the driver acknowledges its correction.
@@ -1778,6 +1833,7 @@ async def test_legacy_conditional_restore_waits_for_the_driver(
         }
         await effects["_handle_request"]()
         assert session.messages[-1][1]["code"] == "invalid_selection"
+        assert session.messages[-1][1]["fields"] == ["daterange"]
         assert session.bookmark.last_save_state is None
 
     if period == "custom":

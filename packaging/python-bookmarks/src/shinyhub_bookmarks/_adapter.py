@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import re
 import secrets
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
@@ -405,6 +406,19 @@ def _known_input_ids(inputs: Any) -> set[str]:
     }
 
 
+class _SelectionError(ValueError):
+    """A rejected bookmark selection, naming the field IDs it concerns."""
+
+    def __init__(self, message: str, fields: Iterable[str] = ()) -> None:
+        super().__init__(message)
+        self.fields = tuple(sorted(set(fields)))
+
+
+def _error_fields(error: ValueError) -> dict[str, list[str]]:
+    fields = getattr(error, "fields", ())
+    return {"fields": list(fields)} if fields else {}
+
+
 def _selection_from_request(
     request: object, registered_ids: set[str], *, allow_empty: bool = False
 ) -> tuple[str, tuple[str, ...]]:
@@ -427,12 +441,37 @@ def _selection_from_request(
             or raw_id not in registered_ids
             or raw_id in seen
         ):
-            raise ValueError("The bookmark selection contains an unknown field")
+            raise _SelectionError(
+                "The bookmark selection contains an unknown field",
+                (raw_id,) if isinstance(raw_id, str) and len(raw_id) <= 128 else (),
+            )
         selected.append(raw_id)
         seen.add(raw_id)
     if not selected and not allow_empty:
         raise ValueError("Select at least one field")
     return request_id, tuple(selected)
+
+
+_READABLE_QUERY_ESCAPE = re.compile(r"%(2[Cc]|3[Aa])")
+
+
+def _readable_query(url: str) -> str:
+    """Show ``,`` and ``:`` unescaped in the query of a Shiny bookmark URL.
+
+    Shiny percent-encodes every JSON delimiter. Shiny restores with
+    ``parse_qsl``, which decodes these two characters the same whether escaped
+    or not, and neither separates or terminates a query. ``"``, ``[`` and ``]``
+    stay escaped: browsers re-escape ``"`` in the address bar anyway, and a raw
+    quote or bracket in a copied link cuts it short in many chat, mail and
+    Markdown linkifiers. The path and fragment are left untouched.
+    """
+
+    base, separator, rest = url.partition("?")
+    if not separator:
+        return url
+    query, hash_mark, fragment = rest.partition("#")
+    query = _READABLE_QUERY_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), query)
+    return base + separator + query + hash_mark + fragment
 
 
 async def _create_url(
@@ -443,6 +482,7 @@ async def _create_url(
     url = await bookmark.get_bookmark_url()
     if not isinstance(url, str) or not url:
         raise RuntimeError("Shiny did not return a bookmark URL")
+    url = _readable_query(url)
     if len(url) > max_url_length:
         raise OverflowError("The bookmark URL exceeds the configured limit")
     return url
@@ -768,7 +808,15 @@ def register(
                 or set(expected_conditional) != active_ids
             )
         ):
-            raise ValueError(selection_changed)
+            well_formed = (
+                isinstance(expected_conditional, Sequence)
+                and not isinstance(expected_conditional, (str, bytes))
+                and all(isinstance(value, str) for value in expected_conditional)
+            )
+            raise _SelectionError(
+                selection_changed,
+                set(expected_conditional) ^ active_ids if well_formed else (),
+            )
         selected_ids = set(selected)
         required_ids: set[str] = set()
         for field in conditional_fields:
@@ -778,7 +826,7 @@ def register(
                 and field.resolved_id in selected_ids
                 and (not active or not restore_inspected)
             ):
-                raise ValueError(selection_changed)
+                raise _SelectionError(selection_changed, (field.resolved_id,))
             if (
                 not automatic
                 and not active
@@ -787,7 +835,9 @@ def register(
                     by_id[name].resolved_id in selected_ids for name in field.depends_on
                 )
             ):
-                raise ValueError("The bookmarked view is still loading.")
+                raise _SelectionError(
+                    "The bookmarked view is still loading.", (field.resolved_id,)
+                )
             if not active:
                 selected_ids.discard(field.resolved_id)
             elif automatic or field.resolved_id in selected_ids:
@@ -1156,6 +1206,7 @@ def register(
                     "requestId": request_id,
                     "code": "invalid_selection",
                     "message": str(error),
+                    **_error_fields(error),
                 },
             )
             return
@@ -1186,6 +1237,7 @@ def register(
                             "requestId": request_id,
                             "code": "invalid_selection",
                             "message": str(error),
+                            **_error_fields(error),
                             **({"purpose": "sync"} if automatic else {}),
                         },
                     )

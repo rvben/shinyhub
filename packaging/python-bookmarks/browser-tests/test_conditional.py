@@ -99,6 +99,8 @@ def test_conditional_bookmarks_round_trip_through_the_copy_dialog(
         assert checked() == [True, True]
         copied = copy_link()
         assert copied == page.url
+        # The readable form survives history.replaceState and restores below.
+        assert "%22," in copied and "%2C" not in copied
 
         page.goto(copied)
         expect(page.locator("#period")).to_have_value("custom")
