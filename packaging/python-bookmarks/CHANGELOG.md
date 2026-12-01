@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.5.10](https://github.com/rvben/shinyhub/compare/shinyhub-bookmarks-v0.5.9...shinyhub-bookmarks-v0.5.10) - 2026-12-01
+
+### Added
+
+- **bookmarks**: mark a rejection whose field is still loading ([1f24c91](https://github.com/rvben/shinyhub/commit/1f24c913f95b392b518464dbc97a593064fbed81))
+- **appnav**: name the fields a rejected view link was about ([1324570](https://github.com/rvben/shinyhub/commit/1324570fccb61379448fcd193e5d15fd35be3a59))
+- **bookmarks**: name rejected fields and show commas and colons in view links ([d41d59a](https://github.com/rvben/shinyhub/commit/d41d59a2f9af36b8e760683402f9b922607491f5))
+
 ## [0.5.9](https://github.com/rvben/shinyhub/compare/shinyhub-bookmarks-v0.5.8...shinyhub-bookmarks-v0.5.9) - 2026-12-01
 
 ### Added
