@@ -1072,9 +1072,11 @@ function rejectSelection(m, requestId, fields, message = 'The bookmarked view ch
   }));
 }
 
-function conditionalCapabilities(m, fields) {
+// A settled view (syncReady) is the only one whose missing fields are gone:
+// the adapter also leaves out a field whose place in the view is still settling.
+function conditionalCapabilities(m, fields, extra = {}) {
   m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_CAPABILITIES_EVENT, {
-    detail: { version: 1, store: 'url', fields },
+    detail: { version: 1, store: 'url', fields, syncReady: true, ...extra },
   }));
 }
 
@@ -1140,6 +1142,125 @@ test('several rejected fields are listed together', () => {
   assert.equal(
     m.q('.bookmark-error').textContent,
     'Period, Date range and Region changed while the link was being created. Check the values and copy again.',
+  );
+  m.dom.window.close();
+});
+
+function openAndCopy(fields) {
+  const m = mount();
+  const requests = [];
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  conditionalCapabilities(m, fields);
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  return { m, requests };
+}
+
+function rejectLoading(m, requestId, fields) {
+  m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_ERROR_EVENT, {
+    detail: {
+      version: 1, requestId, code: 'invalid_selection',
+      message: 'The bookmarked view is still loading.', fields, reason: 'loading',
+    },
+  }));
+}
+
+test('a field that was still loading is said to be loading, not changed', () => {
+  const { m, requests } = openAndCopy([PERIOD, DATES]);
+  rejectLoading(m, requests[0].requestId, ['daterange']);
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Date range was still loading. Copy the link again in a moment.',
+  );
+  // Once loaded the past tense still reads true, so the notice stays.
+  conditionalCapabilities(m, [PERIOD, { ...DATES, value: '2026-12-06 to 2026-12-07' }]);
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Date range was still loading. Copy the link again in a moment.',
+  );
+  m.dom.window.close();
+});
+
+test('a loading field the view then drops is said to be gone', () => {
+  const { m, requests } = openAndCopy([PERIOD, DATES]);
+  rejectLoading(m, requests[0].requestId, ['daterange']);
+  conditionalCapabilities(m, [PERIOD]);
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Date range is no longer part of this view. Check the values and copy again.',
+  );
+  m.dom.window.close();
+});
+
+test('a field missing from a view that is still settling is not called gone', () => {
+  const { m, requests } = openAndCopy([PERIOD, DATES]);
+  rejectLoading(m, requests[0].requestId, ['daterange']);
+  conditionalCapabilities(m, [PERIOD], { syncReady: false });
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Date range was still loading. Copy the link again in a moment.',
+  );
+  conditionalCapabilities(m, [PERIOD]);
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Date range is no longer part of this view. Check the values and copy again.',
+  );
+  m.dom.window.close();
+
+  const changed = openAndCopy([PERIOD, DATES]);
+  rejectSelection(changed.m, changed.requests[0].requestId, ['daterange']);
+  conditionalCapabilities(changed.m, [PERIOD], { syncReady: false });
+  assert.equal(
+    changed.m.q('.bookmark-error').textContent,
+    'Date range changed while the link was being created. Check the values and copy again.',
+  );
+  changed.m.dom.window.close();
+});
+
+test('a rejection from an earlier app session is dropped when the session changes', () => {
+  const m = mount();
+  const requests = [];
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  conditionalCapabilities(m, [PERIOD, DATES], { session: 'first' });
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  rejectSelection(m, requests[0].requestId, ['daterange']);
+  conditionalCapabilities(m, [PERIOD, DATES], { session: 'first' });
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Date range changed while the link was being created. Check the values and copy again.',
+  );
+  conditionalCapabilities(m, [PERIOD], { session: 'second' });
+  assert.equal(m.q('.bookmark-error').textContent, '');
+  assert.ok(!m.q('.bookmark-error').classList.contains('visible'));
+  m.dom.window.close();
+});
+
+test('a loading rejection for a field the visitor never saw has its own wording', () => {
+  const { m, requests } = openAndCopy([PERIOD]);
+  rejectLoading(m, requests[0].requestId, ['daterange']);
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'This view was still loading. Copy the link again.',
+  );
+  // Still true once the field has loaded.
+  conditionalCapabilities(m, [PERIOD, DATES]);
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'This view was still loading. Copy the link again.',
+  );
+  m.dom.window.close();
+});
+
+test('a mixed rejection names every field with what happened to it', () => {
+  const region = { id: 'region', label: 'Region', value: 'EU' };
+  const { m, requests } = openAndCopy([PERIOD, DATES, region]);
+  rejectSelection(m, requests[0].requestId, ['daterange', 'period', 'region']);
+  conditionalCapabilities(m, [PERIOD]);
+  assert.equal(
+    m.q('.bookmark-error').textContent,
+    'Date range and Region are no longer part of this view. ' +
+      'Period changed while the link was being created. Check the values and copy again.',
   );
   m.dom.window.close();
 });

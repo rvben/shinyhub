@@ -1807,6 +1807,9 @@
       fields: fields,
       adjustments: adjustments,
       pendingSync: detail.pendingSync === true && detail.syncReady === true,
+      // Only a settled view leaves a field out because the field is gone; the
+      // adapter also leaves out one whose place in the view is still settling.
+      settled: detail.syncReady === true,
       session: typeof detail.session === "string" ? detail.session : "",
       syncRevision: detail.syncRevision
     };
@@ -1889,24 +1892,41 @@
 
   // A rejection that names fields stays visible across the capabilities refresh
   // the adapter publishes right after it, and its wording follows that refresh:
-  // a field the view no longer offers is said to be gone, not to have changed.
+  // a field a settled view no longer offers is said to be gone, whatever the
+  // reason the adapter gave when it rejected the request.
   function bookmarkRejectionMessage() {
     var current = Object.create(null);
+    var settled = !!bookmarkCapabilities && bookmarkCapabilities.settled;
     if (bookmarkCapabilities) {
       bookmarkCapabilities.fields.forEach(function (field) { current[field.id] = field.label; });
     }
-    var gone = bookmarkRejected.filter(function (field) { return !(field.id in current); });
-    var named = (gone.length ? gone : bookmarkRejected).map(function (field) {
-      return current[field.id] || field.label;
-    });
-    var list = named.length > 1
-      ? named.slice(0, -1).join(", ") + " and " + named[named.length - 1]
-      : named[0];
-    return gone.length
-      ? list + (gone.length > 1 ? " are" : " is") + " no longer part of this view. Check the values and copy again."
-      : list + " changed while the link was being created. Check the values and copy again.";
+    function sentence(fields, singular, plural) {
+      if (!fields.length) return "";
+      var names = fields.map(function (field) { return current[field.id] || field.label; });
+      var list = names.length > 1
+        ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1]
+        : names[0];
+      return list + " " + (names.length > 1 ? plural : singular) + " ";
+    }
+    function isGone(field) { return settled && !(field.id in current); }
+    var gone = bookmarkRejected.fields.filter(isGone);
+    var remaining = bookmarkRejected.fields.filter(function (field) { return !isGone(field); });
+    if (!bookmarkRejected.fields.length) {
+      // Past tense: the notice outlives the loading it describes.
+      return "This view was still loading. Copy the link again.";
+    }
+    var text = sentence(gone, "is no longer part of this view.", "are no longer part of this view.") + (
+      bookmarkRejected.loading
+        ? sentence(remaining, "was still loading.", "were still loading.")
+        : sentence(remaining, "changed while the link was being created.", "changed while the link was being created.")
+    );
+    return text + (gone.length || !bookmarkRejected.loading
+      ? "Check the values and copy again."
+      : "Copy the link again in a moment.");
   }
 
+  // Only the field IDs the visitor saw when copying can be named. A loading
+  // rejection is still worth its own wording when none of them can.
   function rejectedBookmarkFields(detail, labels) {
     if (detail.code !== "invalid_selection" || !Array.isArray(detail.fields) || !labels) return null;
     var rejected = [];
@@ -1916,7 +1936,8 @@
       }
     });
     rejected.sort(function (a, b) { return a.order - b.order; });
-    return rejected.length ? rejected : null;
+    var loading = detail.reason === "loading";
+    return rejected.length || loading ? { fields: rejected, loading: loading } : null;
   }
 
   function renderBookmarkFields() {
@@ -3242,6 +3263,8 @@
       bookmarkSyncStatus = null;
       bookmarkRecoveryStatus = null;
       bookmarkSavedURL = "";
+      // A rejection describes the session that made it, not the new one.
+      bookmarkRejected = null;
     }
     bookmarkCapabilities = capabilities;
     root.classList.toggle("bookmark-ready", capabilities.fields.length > 0 || capabilities.adjustments.length > 0);
