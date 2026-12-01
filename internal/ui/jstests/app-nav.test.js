@@ -1198,6 +1198,73 @@ test('closing the dialog drops a field rejection notice', () => {
   m.dom.window.close();
 });
 
+test('a late clipboard result from an abandoned copy does not finish the next one', async () => {
+  const m = mount();
+  const requests = [];
+  const writes = [];
+  Object.defineProperty(m.window.navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: (url) => new Promise((resolve) => writes.push({ url, resolve })),
+    },
+  });
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  conditionalCapabilities(m, [PERIOD]);
+  const result = (requestId, url) => m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_RESULT_EVENT, {
+    detail: { version: 1, requestId, url },
+  }));
+
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  result(requests[0].requestId, 'https://hub.test/app/demo/?first');
+  // Closing abandons the copy while the clipboard still has not answered.
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  assert.equal(requests.length, 2);
+  assert.equal(m.q('button.bookmark-primary').getAttribute('aria-busy'), 'true');
+
+  writes[0].resolve();
+  await flush();
+  assert.equal(m.q('button.bookmark-primary').getAttribute('aria-busy'), 'true');
+  assert.notEqual(m.q('button.bookmark-primary').textContent, 'Copied');
+
+  result(requests[1].requestId, 'https://hub.test/app/demo/?second');
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].url, 'https://hub.test/app/demo/?second');
+  writes[1].resolve();
+  await flush();
+  assert.equal(m.q('button.bookmark-primary').textContent, 'Copied');
+  m.dom.window.close();
+});
+
+test('a late clipboard refusal from an abandoned copy does not fail the next one', async () => {
+  const m = mount();
+  const requests = [];
+  const writes = [];
+  Object.defineProperty(m.window.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: () => new Promise((resolve, reject) => writes.push(reject)) },
+  });
+  m.window.addEventListener(BOOKMARK_CREATE_EVENT, (event) => requests.push(event.detail));
+  conditionalCapabilities(m, [PERIOD]);
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+  m.window.dispatchEvent(new m.window.CustomEvent(BOOKMARK_RESULT_EVENT, {
+    detail: { version: 1, requestId: requests[0].requestId, url: 'https://hub.test/app/demo/?first' },
+  }));
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-trigger').click();
+  m.q('button.bookmark-primary').click();
+
+  writes[0](new Error('blocked'));
+  await flush();
+  assert.equal(m.q('button.bookmark-primary').getAttribute('aria-busy'), 'true');
+  assert.equal(m.q('.bookmark-error').textContent, '');
+  assert.equal(m.q('.bookmark-url').value, '');
+  m.dom.window.close();
+});
+
 test('a blocked clipboard keeps the ready link in the fixed action area', async () => {
   const m = mount();
   const requests = [];

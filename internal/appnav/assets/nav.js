@@ -3336,8 +3336,13 @@
       return;
     }
     var url = detail.url;
+    var requestId = detail.requestId;
+    // The visitor can abandon a copy while the clipboard is still answering
+    // (closing the panel, or the timeout) and start another; a late answer
+    // belongs to the abandoned request and must not finish the new one.
     copyBookmarkURL(url).then(
       guard(function () {
+        if (bookmarkPending !== requestId) return;
         finishBookmarkRequest();
         var adjusted = bookmarkCapabilities && bookmarkCapabilities.adjustments.length > 0;
         setBookmarkPrimary("Copied", "copied");
@@ -3351,6 +3356,7 @@
         }), 1800);
       }),
       guard(function () {
+        if (bookmarkPending !== requestId) return;
         finishBookmarkRequest();
         setBookmarkError("The link is ready, but this browser blocked automatic copying. Copy it from the field below.", url);
       })
