@@ -57,6 +57,9 @@ func TestFleetProgressPTY(t *testing.T) {
 				"FORCE_COLOR": tc.force, "NO_COLOR": tc.noColor,
 				"CLICOLOR": "", "CLICOLOR_FORCE": "",
 				"TERM": "xterm-256color", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8",
+				// A mise shim for python3 would otherwise install a missing
+				// toolchain and print progress into the captured output.
+				"MISE_AUTO_INSTALL": "0", "MISE_NOT_FOUND_AUTO_INSTALL": "0",
 			}
 			for _, entry := range os.Environ() {
 				key, _, _ := strings.Cut(entry, "=")
