@@ -50,11 +50,11 @@ func TestFailoverReconnect_StandbyServesSameReplica(t *testing.T) {
 	store := dbtest.New(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	// TTL=1s so the lease expires quickly during the control-plane failover
-	// assertion at the end. RenewEvery=100ms keeps A's lease alive while it
-	// is the owner.
+	// SQLite truncates lease timestamps to whole seconds. Leave enough time
+	// for the reconnect while A still holds the lease, even if its last lease
+	// update happens just before a second boundary.
 	const (
-		ttl        = 1 * time.Second
+		ttl        = 3 * time.Second
 		renewEvery = 100 * time.Millisecond
 	)
 
@@ -278,12 +278,15 @@ func TestFailoverReconnect_StandbyServesSameReplica(t *testing.T) {
 			n, hitsBeforeCrash)
 	}
 
-	// B must NOT yet be the owner: the lease TTL has not expired. This confirms
-	// the data-plane assertion above succeeded WITHOUT the lease handover.
-	if gateB() {
-		t.Fatal("B already became owner before TTL expired - data-plane assertion order violated")
+	// The reconnect must finish before B acquires the lease, even if B's
+	// readiness callback has not run yet.
+	lease, err := store.GetOwner()
+	if err != nil {
+		t.Fatalf("read owner after reconnect: %v", err)
 	}
-
+	if lease.InstanceID != "a" {
+		t.Fatalf("reconnect completed after lease handover: owner = %q, want a", lease.InstanceID)
+	}
 	// --- CONTROL-PLANE FAILOVER: B acquires the lease after the TTL expires ---
 	// This is the same assertion as in TestFailover_StandbyTakesOverAndRoutes.
 	failoverWaitFor(t, 10*time.Second, gateB,
