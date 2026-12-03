@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -66,5 +67,48 @@ func TestWaitHealthyContract_CustomPathAndExactStatus(t *testing.T) {
 	defer srv.Close()
 	if err := waitHealthyContract(srv.URL, "/health/ready", http.StatusNoContent, time.Second, nil, func() bool { return true }); err != nil {
 		t.Fatalf("custom readiness failed: %v", err)
+	}
+}
+
+// A booting app is noticed shortly after it becomes ready. The server answers
+// 503 to the first four probes, then 200; a flat 200 ms pause between probes
+// needs at least 800 ms, the paced schedule well under half of that.
+func TestWaitHealthyContract_NoticesReadinessQuickly(t *testing.T) {
+	var probes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if probes.Add(1) <= 4 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	start := time.Now()
+	if err := waitHealthyContract(srv.URL, "/", 0, 10*time.Second, nil, func() bool { return true }); err != nil {
+		t.Fatalf("healthy after four 503s: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 450*time.Millisecond {
+		t.Fatalf("readiness noticed after %v; probes after the first failure must be spaced closely", elapsed)
+	}
+}
+
+func TestHealthPollDelay_StartsShortGrowsAndCaps(t *testing.T) {
+	if got := healthPollDelay(0); got > 25*time.Millisecond {
+		t.Fatalf("first delay = %v, want a short pause", got)
+	}
+	prev := time.Duration(0)
+	for i := 0; i < 40; i++ {
+		d := healthPollDelay(i)
+		if d < prev {
+			t.Fatalf("delay shrank at attempt %d: %v < %v", i, d, prev)
+		}
+		if d > 200*time.Millisecond {
+			t.Fatalf("delay %v at attempt %d exceeds the steady interval", d, i)
+		}
+		prev = d
+	}
+	if prev != 200*time.Millisecond {
+		t.Fatalf("steady delay = %v, want 200ms", prev)
 	}
 }

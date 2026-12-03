@@ -2331,6 +2331,29 @@ func waitHealthyOrExit(endpointURL string, timeout time.Duration, transport http
 	return waitHealthyContract(endpointURL, "/", 0, timeout, transport, alive)
 }
 
+// Readiness poll pacing. A freshly spawned app is usually not listening for
+// the first few hundred milliseconds, so the first probes are cheap refused
+// connections spaced closely: the app is noticed within one short interval of
+// becoming ready instead of up to a full steady-state interval later, which
+// is wake latency the visitor waits through. The delay grows to the steady
+// interval so a slow boot is not hammered.
+const (
+	healthPollInitial = 20 * time.Millisecond
+	healthPollMax     = 200 * time.Millisecond
+)
+
+// healthPollDelay returns the pause after the attempt-th (0-based) failed probe.
+func healthPollDelay(attempt int) time.Duration {
+	d := healthPollInitial
+	for i := 0; i < attempt && d < healthPollMax; i++ {
+		d = d * 3 / 2
+	}
+	if d > healthPollMax {
+		d = healthPollMax
+	}
+	return d
+}
+
 // waitHealthyContract polls a bundle-declared path and status contract. A
 // readyStatus of zero accepts 2xx/3xx. This rejects false-positive 4xx roots
 // while still allowing redirects for frameworks with a canonical landing URL.
@@ -2350,7 +2373,7 @@ func waitHealthyContract(endpointURL, readyPath string, readyStatus int, timeout
 	healthURL := strings.TrimSuffix(endpointURL, "/") + "/" + strings.TrimPrefix(readyPath, "/")
 	deadline := time.Now().Add(timeout)
 	lastStatus := 0
-	for time.Now().Before(deadline) {
+	for attempt := 0; time.Now().Before(deadline); attempt++ {
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
 		if err != nil {
@@ -2369,7 +2392,7 @@ func waitHealthyContract(endpointURL, readyPath string, readyStatus int, timeout
 		if alive != nil && !alive() {
 			return fmt.Errorf("app at %s crashed on startup before becoming healthy", endpointURL)
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(healthPollDelay(attempt))
 	}
 	if lastStatus != 0 {
 		return fmt.Errorf("app at %s did not become healthy within %s (last readiness status %d)", healthURL, timeout, lastStatus)
