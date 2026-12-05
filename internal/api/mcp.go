@@ -34,6 +34,17 @@ type mcpAppQuery struct {
 	Offset int `json:"offset,omitempty" jsonschema:"Number of apps to skip"`
 }
 
+type mcpAnalyticsApp struct {
+	Slug  string   `json:"slug"`
+	Name  string   `json:"name"`
+	Tools []string `json:"tools"`
+}
+
+type mcpAnalyticsPage struct {
+	Apps       []mcpAnalyticsApp `json:"apps"`
+	NextOffset *int              `json:"next_offset"`
+}
+
 type mcpSlugQuery struct {
 	Slug string `json:"slug" jsonschema:"Application slug"`
 }
@@ -127,6 +138,43 @@ func (s *Server) mcpHandler() http.Handler {
 				page := mcpAppPage{Items: make([]mcpApp, 0, len(apps)), Total: total, Limit: limit, Offset: in.Offset}
 				for _, app := range apps {
 					page.Items = append(page.Items, mcpApp{Slug: app.Slug, Name: app.Name, Description: app.Description, Path: s.cfg.Server.AppOrigin + "/app/" + app.Slug + "/"})
+				}
+				return nil, page, nil
+			})
+		mcp.AddTool(server, &mcp.Tool{Name: "list_analytics", Description: "Discover analytical tools explicitly published by apps you have access to. Follow next_offset until null, even if apps is empty.", Annotations: annotations},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in mcpAppQuery) (*mcp.CallToolResult, mcpAnalyticsPage, error) {
+				limit := in.Limit
+				if limit == 0 {
+					limit = 25
+				}
+				if limit < 1 || limit > 100 || in.Offset < 0 {
+					return nil, mcpAnalyticsPage{}, errors.New("limit must be 1 to 100 and offset nonnegative")
+				}
+				apps, total, err := s.listVisibleApps(u, limit, in.Offset)
+				if err != nil {
+					return nil, mcpAnalyticsPage{}, errors.New("could not list apps")
+				}
+				page := mcpAnalyticsPage{Apps: make([]mcpAnalyticsApp, 0, len(apps))}
+				for _, app := range apps {
+					explicit, err := s.hasExplicitAccess(u, app)
+					if err != nil {
+						return nil, mcpAnalyticsPage{}, errors.New("could not check analytical tool access")
+					}
+					if !explicit {
+						continue
+					}
+					entry, err := s.appMCPEndpoint(app)
+					if err != nil {
+						return nil, mcpAnalyticsPage{}, errors.New("could not inspect serving bundle")
+					}
+					if len(entry.Tools) == 0 {
+						continue
+					}
+					page.Apps = append(page.Apps, mcpAnalyticsApp{Slug: app.Slug, Name: app.Name, Tools: entry.Tools})
+				}
+				if len(apps) > 0 && in.Offset < total-len(apps) {
+					next := in.Offset + len(apps)
+					page.NextOffset = &next
 				}
 				return nil, page, nil
 			})

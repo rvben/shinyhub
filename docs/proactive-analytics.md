@@ -80,11 +80,12 @@ build that supports native MCP.
 
 The platform endpoint is `https://your-shinyhub.example.com/api/mcp` (Streamable
 HTTP). It is stateless and uses the same authenticated identity, live role,
-app visibility and credential scope as the REST API. Its three tools are:
+app visibility and credential scope as the REST API. Its tools are:
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `list_apps` | optional `limit` (1 to 100), `offset` | Visible apps, names, descriptions, links and pagination |
+| `list_analytics` | optional `limit` (1 to 100), `offset` | Apps with explicitly published analytical tools, filtered to explicit access; follow `next_offset` even when the current page has no tools |
 | `schedule_status` | `slug` | Schedule names, enabled flags and the last run and success timestamps |
 | `app_mcp_endpoint` | `slug` | The declared MCP URL for the serving bundle, or an explicit unavailable/not-declared result |
 

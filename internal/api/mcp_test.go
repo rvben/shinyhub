@@ -83,7 +83,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	}
 	own := connect(token)
 	tools, err := own.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 3 {
+	if err != nil || len(tools.Tools) != 4 {
 		t.Fatalf("tools: %v %v", tools, err)
 	}
 	for _, tool := range tools.Tools {
@@ -109,7 +109,30 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	if endpoint.IsError || !bytes.Contains(raw, []byte(`"endpoint":"/app/private-report/mcp"`)) || !bytes.Contains(raw, []byte(`"tools":["latest_report"]`)) {
 		t.Fatalf("published endpoint: %s", raw)
 	}
+	catalog := call(own, "list_analytics", map[string]any{})
+	raw, _ = json.Marshal(catalog.StructuredContent)
+	if catalog.IsError || !bytes.Contains(raw, []byte(`"tools":["latest_report"]`)) || !bytes.Contains(raw, []byte(`"next_offset":null`)) {
+		t.Fatalf("analytics catalog: %s", raw)
+	}
+	pageOne := call(own, "list_analytics", map[string]any{"limit": 1})
+	raw, _ = json.Marshal(pageOne.StructuredContent)
+	if pageOne.IsError || !bytes.Contains(raw, []byte(`"next_offset":1`)) {
+		t.Fatalf("first analytics page: %s", raw)
+	}
+	pageTwo := call(own, "list_analytics", map[string]any{"limit": 1, "offset": 1})
+	raw, _ = json.Marshal(pageTwo.StructuredContent)
+	if pageTwo.IsError || !bytes.Contains(raw, []byte(`"next_offset":null`)) {
+		t.Fatalf("second analytics page: %s", raw)
+	}
+	if !call(own, "list_analytics", map[string]any{"limit": 101}).IsError {
+		t.Fatal("invalid catalog page size accepted")
+	}
 	other := connect(otherToken)
+	catalog = call(other, "list_analytics", map[string]any{})
+	raw, _ = json.Marshal(catalog.StructuredContent)
+	if catalog.IsError || !bytes.Contains(raw, []byte(`"apps":[]`)) {
+		t.Fatalf("unprivileged catalog: %s", raw)
+	}
 	list = call(other, "list_apps", map[string]any{})
 	raw, _ = json.Marshal(list.StructuredContent)
 	if list.IsError || bytes.Contains(raw, []byte("private-report")) || !bytes.Contains(raw, []byte("public-report")) {
