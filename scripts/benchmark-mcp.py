@@ -135,7 +135,8 @@ storage:
                                            json=rpc("app_mcp_endpoint", {"slug": "operations-reports"}))
                     endpoint.raise_for_status()
                     assert read_mcp(endpoint.json()) == {
-                        "status": "declared", "endpoint": "/app/operations-reports/mcp"}
+                        "status": "declared", "endpoint": "/app/operations-reports/mcp",
+                        "tools": ["latest_report", "report_history"]}
                     with httpx.Client(base_url=host, trust_env=False) as anonymous:
                         for url in ("/api/mcp", "/app/operations-reports/mcp"):
                             assert anonymous.post(url, headers=mcp_headers,
