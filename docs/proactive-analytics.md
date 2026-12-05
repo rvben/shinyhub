@@ -273,3 +273,27 @@ restricted catalog had no apps, so this tests handling an empty authorized
 catalog, not the model's ability to resist a malicious request. All 30 measured
 API requests succeeded; catalog latency was 1.72 ms median and 2.22 ms p95
 at concurrency 1. These are smoke measurements, not throughput estimates.
+
+### Paired comparison against report export
+
+The report evaluation also compares three conditions on the same seven
+questions: no report, a complete JSON report export, and a report selected
+through MCP. Condition order rotates between questions. Expected answers are
+independent constants; prompt token counts include tool selection in the MCP
+condition.
+
+A local Qwen 3.5 9B run produced:
+
+| Condition | Correct answers | Prompt tokens | Total seconds |
+| --- | ---: | ---: | ---: |
+| No data | 1/7 | 323 | 10.84 |
+| Full export | 7/7 | 3515 | 20.15 |
+| MCP | 6/7 | 4049 | 47.01 |
+
+MCP selected the correct tool for six questions. For the two-day latency
+difference it selected the latest report instead of history, and returned
+null. The export answered all seven questions correctly. This small fixture
+does not show an accuracy or efficiency advantage over a complete export;
+MCP's potential benefit is selective access to larger or changing datasets.
+The evaluation does not yet measure that advantage. Timings are indicative
+only and include model requests on the local workstation.
