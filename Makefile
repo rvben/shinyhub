@@ -257,7 +257,7 @@ test-py-bookmarks-browser:
 
 test-py-agent-sdk:
 	@command -v uv >/dev/null 2>&1 || { echo "uv not found (needed for the Python agent helper tests)"; exit 1; }
-	cd packaging/python-agent && PYTHONPATH=src uv run --python '$(PYTHON_VERSION)' --with pytest --with . --with '$(AGENT_SHINY)' --no-project python -m pytest tests/ -q
+	cd packaging/python-agent && PYTHONPATH=src uv run --python '$(PYTHON_VERSION)' --with pytest --with 'mcp>=1.30,<2' --with . --with '$(AGENT_SHINY)' --no-project python -m pytest tests/ -q
 
 # Exercise both reactive scheduler versions with the real Shiny package.
 test-py-agent-compat:

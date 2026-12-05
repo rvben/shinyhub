@@ -24,6 +24,7 @@ Repository = "https://github.com/rvben/shinyhub"
 Issues = "https://github.com/rvben/shinyhub/issues"
 
 [project.optional-dependencies]
+mcp = ["mcp>=1.30,<2"]
 bedrock = ["boto3>=1.43,<2"]
 test = ["pytest>=9.1.1"]
 

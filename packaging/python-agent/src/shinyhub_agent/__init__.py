@@ -1,6 +1,7 @@
 """Explicit, session-scoped tools for app assistants and browser agents."""
 
 from ._agui import AGUIChat
+from ._analytics import Analytics
 from ._bedrock import BedrockChat
 from ._charts import ChartData
 from ._chat import ChatAgent
@@ -16,6 +17,7 @@ ResponsesChat = OpenAIChat
 __version__ = "0.5.4"
 __all__ = [
     "AGUIChat",
+    "Analytics",
     "AgentTool",
     "AgentView",
     "BedrockChat",

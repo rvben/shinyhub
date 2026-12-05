@@ -168,3 +168,28 @@ The stripped Linux amd64 release build increased from 56,098,978 to 57,888,930
 bytes (+3.2%) with the native MCP SDK. Release artifact checks pass with the
 measured size allowance, package initialization within budget and the existing
 AWS linking allowlist unchanged.
+
+### Publish a Python Shiny analytical function
+
+Install the optional `shinyhub-agent[mcp]` extra (from a build containing
+`Analytics`). Register only app-wide, read-only functions, before attaching
+the app. They do not receive a browser session; any narrower data permissions
+must be enforced by the function itself.
+
+```python
+from shiny import App, ui
+from shinyhub_agent import Analytics
+
+analytics = Analytics()
+
+@analytics.tool
+def current_latency() -> dict[str, object]:
+    """Illustrative current latency with its unit."""
+    return {"value": 148, "unit": "ms", "synthetic": True}
+
+app = analytics.attach(App(ui.page_fluid("Dashboard"), lambda input: None))
+```
+
+The decorator preserves the original function for direct use in Shiny.
+The same application serves the MCP endpoint at `/mcp`; add
+`mcp = true` in the manifest to advertise it.
