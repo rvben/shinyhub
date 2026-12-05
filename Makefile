@@ -272,7 +272,7 @@ test-agent-reference:
 test-proactive-analytics:
 	uv run --no-project --python '$(PYTHON_VERSION)' --with pytest --with-requirements examples/proactive-analytics/requirements.txt python -m pytest examples/proactive-analytics/test_reports.py -q
 
-.PHONY: test-mcp benchmark-mcp
+.PHONY: test-mcp benchmark-mcp eval-mcp-reports
 test-mcp:
 	go test ./internal/api -run 'TestMCP' -count=1
 	$(MAKE) test-proactive-analytics
@@ -285,6 +285,10 @@ MCP_REQUESTS ?= 100
 MCP_CONCURRENCY ?= 1
 benchmark-mcp: build
 	uv run --no-project --python '$(PYTHON_VERSION)' --with httpx python scripts/benchmark-mcp.py --requests $(MCP_REQUESTS) --concurrency $(MCP_CONCURRENCY)
+
+MCP_EVAL_MODEL ?= qwen3.5:9b
+eval-mcp-reports:
+	uv run --no-project --python '$(PYTHON_VERSION)' --with-requirements examples/proactive-analytics/requirements.txt --with httpx python scripts/eval-mcp-reports.py --model $(MCP_EVAL_MODEL)
 
 # test-py-agent validates the session-bound adapter and browser protocol.
 test-py-agent: test-py-agent-sdk test-agent-reference test-proactive-analytics

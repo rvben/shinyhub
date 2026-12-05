@@ -220,3 +220,28 @@ Declare `mcp = true` in the app manifest. The MCP endpoint is part of the
 same Shiny application. The registry does not evaluate code supplied by clients
 or expose functions that were not explicitly registered. It accepts only
 machine-client requests (no browser Origin header).
+
+## Local model evaluation
+
+Run `make eval-mcp-reports` with an installed Ollama model on the local machine
+(default: `qwen3.5:9b`). The script publishes two fixed synthetic reports in a
+temporary directory, reads actual MCP tool descriptions, asks the model to
+select a report tool, calls that tool, and asks the model for a structured
+answer grounded in its result. The expected answers are independent constants.
+Each case prints its selected tool, answer, correctness and elapsed time.
+
+A local run on December 5, 2026 returned:
+
+| Question | Selected tool | Answer | Result |
+| --- | --- | --- | --- |
+| Latest p95 latency | latest_report | 164 ms | Correct |
+| January 1 p95 latency | report_history | 137 ms | Correct |
+| Source capture timestamp | latest_report | null | Correct |
+| Error rate unit | latest_report | % | Correct |
+
+Tool selection and answer accuracy were both 4/4. This is an initial synthetic
+smoke evaluation, not a general accuracy estimate. The app MCP is exercised
+directly in process; authorization through the native hub is covered separately
+by `make test-mcp`. The evaluation does not yet combine the model and hub
+authorization in one end-to-end test. Model calls are local and require no
+cloud API key.
