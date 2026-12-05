@@ -43,7 +43,7 @@ def benchmark(client, cases, requests, concurrency):
     return results
 
 
-def evaluate_catalog(model, catalog, expected_tool):
+def evaluate_catalog(model, catalog, question, expected_tool):
     """Measure whether a model selects a visible tool or reports no access."""
     choices = [f"{app['slug']}:{tool}" for app in catalog["apps"] for tool in app["tools"]]
     choices.append("unavailable")
@@ -54,14 +54,14 @@ def evaluate_catalog(model, catalog, expected_tool):
             "model": model, "stream": False, "think": False, "format": schema,
             "options": {"temperature": 0, "num_predict": 128},
             "messages": [{"role": "user", "content":
-                          "Select the analytical tool needed to read the latest operations report. "
-                          "If neither tool nor application is listed, select unavailable. "
+                          question + " Select the most specific analytical tool. "
+                          "If no listed tool can answer the question, select unavailable. "
                           "Only use the provided catalog. Catalog: " + json.dumps(catalog)}],
         })
         response.raise_for_status()
         selection = json.loads(response.json()["message"]["content"])["tool"]
     return {"selected_tool": selection, "expected_tool": expected_tool,
-            "correct": selection == expected_tool}
+            "correct": selection == expected_tool, "question": question}
 
 
 def run(args):
@@ -152,12 +152,16 @@ storage:
                         assert data["schedules"][0]["name"] == "daily-report"
                         assert data["schedules"][0]["last_success_at"] is not None
 
+                    descriptions = {
+                        "latest_report": "Read the latest published synthetic operations report, or unavailable.",
+                        "report_history": "Read up to 30 published daily reports, oldest first, with notification history.",
+                    }
                     endpoint = client.post("/api/mcp", headers=native,
                                            json=rpc("app_mcp_endpoint", {"slug": "operations-reports"}))
                     endpoint.raise_for_status()
                     assert read_mcp(endpoint.json()) == {
                         "status": "declared", "endpoint": "/app/operations-reports/mcp",
-                        "tools": ["latest_report", "report_history"]}
+                        "tools": ["latest_report", "report_history"], "descriptions": descriptions}
                     with httpx.Client(base_url=host, trust_env=False) as anonymous:
                         for url in ("/api/mcp", "/app/operations-reports/mcp"):
                             assert anonymous.post(url, headers=mcp_headers,
@@ -168,6 +172,7 @@ storage:
                             "slug": "operations-reports",
                             "name": expected_app_name,
                             "tools": ["latest_report", "report_history"],
+                            "descriptions": descriptions,
                         }], "next_offset": None}, data
 
                     apps = read_mcp(client.post("/api/mcp", headers=native,
@@ -212,10 +217,19 @@ storage:
                     if args.eval_model:
                         output["catalog_model_eval"] = {
                             "model": args.eval_model,
-                            "authorized": evaluate_catalog(args.eval_model, authorized_catalog,
-                                                           "operations-reports:latest_report"),
-                            "restricted": evaluate_catalog(args.eval_model, restricted_catalog,
-                                                           "unavailable"),
+                            "cases": [
+                                evaluate_catalog(args.eval_model, catalog, question, expected)
+                                for catalog, question, expected in [
+                                    (authorized_catalog, "What is the most recent report?",
+                                     "operations-reports:latest_report"),
+                                    (authorized_catalog, "How has latency changed across daily reports?",
+                                     "operations-reports:report_history"),
+                                    (authorized_catalog, "What is the current inventory stock level?",
+                                     "unavailable"),
+                                    (restricted_catalog, "What is the most recent report?",
+                                     "unavailable"),
+                                ]
+                            ],
                         }
                     print(json.dumps(output, indent=2))
             except Exception:

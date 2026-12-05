@@ -5,6 +5,10 @@ framework = "fastapi"
 mcp = true
 mcp_tools = ["latest_report", "report_history"]
 
+[app.mcp_tool_descriptions]
+latest_report = "Read the latest published synthetic operations report, or unavailable."
+report_history = "Read up to 30 published daily reports, oldest first, with notification history."
+
 [[schedule]]
 name = "daily-report"
 cron = "0 6 * * *"
