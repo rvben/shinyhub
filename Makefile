@@ -277,6 +277,10 @@ test-mcp:
 	go test ./internal/api -run 'TestMCP' -count=1
 	$(MAKE) test-proactive-analytics
 
+.PHONY: test-r-agent
+test-r-agent:
+	uv run --no-project --python '$(PYTHON_VERSION)' --with 'mcp>=1.30,<2' python scripts/test-r-agent.py
+
 MCP_REQUESTS ?= 100
 MCP_CONCURRENCY ?= 1
 benchmark-mcp: build

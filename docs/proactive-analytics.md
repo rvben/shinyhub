@@ -193,3 +193,27 @@ app = analytics.attach(App(ui.page_fluid("Dashboard"), lambda input: None))
 The decorator preserves the original function for direct use in Shiny.
 The same application serves the MCP endpoint at `/mcp`; add
 `mcp = true` in the manifest to advertise it.
+
+### Publish an R Shiny analytical function
+
+Install the local `packaging/r-agent` package from the ShinyHub source tree.
+The registry accepts explicitly named functions and named scalar arguments.
+
+```r
+library(shiny)
+library(shinyhubagent)
+
+registry <- analytics()
+registry$tool(
+  function(period) list(period = period, value = 148, unit = "ms", synthetic = TRUE),
+  name = "current_latency",
+  description = "Illustrative latency for a period",
+  arguments = list(period = "string")
+)
+app <- registry$attach(shinyApp(fluidPage("Dashboard"), function(input, output) {}))
+```
+
+Declare `mcp = true` in the app manifest. The MCP endpoint is part of the
+same Shiny application. The registry does not evaluate code supplied by clients
+or expose functions that were not explicitly registered. It accepts only
+machine-client requests (no browser Origin header).

@@ -1,0 +1,10 @@
+Package: shinyhubagent
+Title: Publish Read-Only Analytical Tools from Shiny
+Version: 0.1.0
+Authors@R: person("ShinyHub", role = c("aut", "cre"), email = "maintainers@example.com")
+Description: Registers explicitly selected app-wide analytical functions and
+    serves them through an app-owned Model Context Protocol endpoint in Shiny.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Imports: shiny, jsonlite
+Config/roxygen2/version: 8.1.0
