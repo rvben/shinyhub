@@ -1,5 +1,6 @@
 """Exercise the R Shiny analytical registry with an official MCP client."""
 import os
+from datetime import datetime
 from pathlib import Path
 import socket
 import subprocess
@@ -23,8 +24,13 @@ async def exercise(url):
             assert tools.tools[0].annotations.readOnlyHint
             result = await session.call_tool("latency", {"period": "week"})
             assert not result.isError, result
-            assert result.structuredContent == {
-                "period": "week", "value": 148, "unit": "ms", "synthetic": True
+            content = result.structuredContent.copy()
+            generated = datetime.fromisoformat(content.pop("generated_at"))
+            assert generated.tzinfo is not None
+            assert content == {
+                "period": "week", "value": 148, "unit": "ms", "synthetic": True,
+                "definition": "Illustrative latency", "source": "Fixture",
+                "source_captured_at": None, "dashboard_path": "/app/fixture/",
             }
             assert (await session.call_tool("latency", {"period": 42})).isError
             assert (await session.call_tool("not_registered", {})).isError
@@ -40,7 +46,7 @@ def main():
                         str(ROOT / "packaging/r-agent")], check=True, stdout=log, stderr=log)
         proc = subprocess.Popen(
             ["Rscript", "scripts/fixtures/r-agent.R"], cwd=ROOT,
-            env={**os.environ, "PORT": str(port), "R_LIBS": library}, stdout=log, stderr=log)
+            env={**os.environ, "PORT": str(port), "R_LIBS": library, "SHINYHUB_APP_SLUG": "fixture"}, stdout=log, stderr=log)
         try:
             deadline = time.monotonic() + 20
             with httpx.Client(trust_env=False, timeout=2) as client:

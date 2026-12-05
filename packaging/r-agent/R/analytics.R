@@ -128,3 +128,34 @@ analytics <- function(name = "Shiny analytics") {
   }
   list(tool = tool, attach = attach)
 }
+
+#' Build an analytical result with source provenance
+#'
+#' @param value Metric value, or NULL when unavailable.
+#' @param unit Unit of measurement.
+#' @param definition Metric definition.
+#' @param source Source reference.
+#' @param source_captured_at Actual capture time as POSIXct, or NULL when unknown.
+#' @param synthetic Whether the result represents synthetic data.
+#' @return A named list suitable for a published analytical function.
+#' @export
+analytical_result <- function(value, unit, definition, source, source_captured_at,
+                              synthetic = FALSE) {
+  valid_text <- function(x) is.character(x) && length(x) == 1L &&
+    !is.na(x) && nzchar(trimws(x))
+  if (!all(vapply(list(unit, definition, source), valid_text, logical(1)))) {
+    stop("Unit, definition and source must be nonempty")
+  }
+  utc <- function(x) format(x, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+  if (!is.null(source_captured_at) &&
+      (!inherits(source_captured_at, "POSIXct") ||
+       length(source_captured_at) != 1L || !is.finite(as.numeric(source_captured_at)))) {
+    stop("Source capture time must be POSIXct or NULL")
+  }
+  slug <- Sys.getenv("SHINYHUB_APP_SLUG", unset = NA_character_)
+  list(value = value, unit = unit, definition = definition, source = source,
+       source_captured_at = if (is.null(source_captured_at)) NULL else utc(source_captured_at),
+       generated_at = utc(Sys.time()),
+       dashboard_path = if (is.na(slug) || !nzchar(slug)) NULL else paste0("/app/", slug, "/"),
+       synthetic = synthetic)
+}

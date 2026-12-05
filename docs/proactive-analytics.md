@@ -216,7 +216,10 @@ library(shinyhubagent)
 
 registry <- analytics()
 registry$tool(
-  function(period) list(period = period, value = 148, unit = "ms", synthetic = TRUE),
+  function(period) c(list(period = period), analytical_result(
+    148, "ms", "95th percentile latency", "Illustrative fixture",
+    source_captured_at = NULL, synthetic = TRUE
+  )),
   name = "current_latency",
   description = "Illustrative latency for a period",
   arguments = list(period = "string")

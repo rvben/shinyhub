@@ -1,7 +1,8 @@
 library(shinyhubagent)
 registry <- analytics("R operations report")
 registry$tool(function(period) {
-  list(period = period, value = 148, unit = "ms", synthetic = TRUE)
+  c(list(period = period), analytical_result(148, "ms", "Illustrative latency",
+    "Fixture", NULL, synthetic = TRUE))
 }, "latency", "Illustrative latency for a period", list(period = "string"))
 app <- registry$attach(shiny::shinyApp(shiny::fluidPage("Operations dashboard"),
                                        function(input, output) {}))
