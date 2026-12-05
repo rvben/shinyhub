@@ -209,6 +209,15 @@ read from the bundle on every boot, including local development and previews.
 It is mutually exclusive with `command`. Omit it to retain existing app
 inference. See [Publish APIs](apis.md).
 
+### `[app] mcp`
+
+Set `mcp = true` to declare that the app serves a Streamable HTTP MCP endpoint
+at `/mcp`. The native discovery tool reads this declaration from the serving
+bundle and returns the app's endpoint to callers who can view it. Omission
+means the app does not declare an endpoint. The declaration does not start a
+new server, change app visibility, or grant credentials to the hosted app.
+See [proactive analytics with MCP](proactive-analytics.md#native-shinyhub-mcp-discovery).
+
 ### `[app] command`
 
 Override the platform's automatic launch-command inference. When set, the

@@ -90,35 +90,9 @@ func markGenerationRetiring(w http.ResponseWriter) {
 // loaded the page and has not opened a WebSocket yet.
 const idleStopFirstQuiet = 5 * time.Second
 
-func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
-	u := auth.UserFromContext(r.Context())
-	if u == nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-
-	limit, offset := parsePagination(r)
-
-	// Only load replica state and decorate apps on the requested page: the
-	// page itself, and its total, come from SQL (LIMIT/OFFSET/COUNT) rather
-	// than fetching every app and slicing in Go, since that cost scales with
-	// the fleet size regardless of how small a page was asked for.
-	var (
-		apps  []*db.App
-		total int
-		err   error
-	)
-	if values, present := r.URL.Query()["availability"]; present {
-		if len(values) != 1 || !availability.ValidIntent(values[0]) {
-			writeError(w, http.StatusBadRequest, "availability filter must be inherit, off or public")
-			return
-		}
-		if !isPrivilegedAppOperator(u) || u.HasAppScopeRestriction() {
-			writeError(w, http.StatusForbidden, "availability filter requires an unscoped operator")
-			return
-		}
-		apps, total, err = s.store.ListAppsWithAvailability(values[0], limit, offset)
-	} else if u.HasAppScopeRestriction() {
+// listVisibleApps applies the same role and scope filtering to every app catalog.
+func (s *Server) listVisibleApps(u *auth.ContextUser, limit, offset int) (apps []*db.App, total int, err error) {
+	if u.HasAppScopeRestriction() {
 		// A scoped identity (deploy token with an app allowlist, see
 		// auth.deploy_token_apps) sees only its allowlisted apps, matching the
 		// per-slug gates. The allowlist is pushed into the query as a single
@@ -147,6 +121,40 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			total, err = s.store.CountAppsVisibleToUser(u.ID)
 		}
+	}
+	return apps, total, err
+}
+
+func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	if u == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	limit, offset := parsePagination(r)
+
+	// Only load replica state and decorate apps on the requested page: the
+	// page itself, and its total, come from SQL (LIMIT/OFFSET/COUNT) rather
+	// than fetching every app and slicing in Go, since that cost scales with
+	// the fleet size regardless of how small a page was asked for.
+	var (
+		apps  []*db.App
+		total int
+		err   error
+	)
+	if values, present := r.URL.Query()["availability"]; present {
+		if len(values) != 1 || !availability.ValidIntent(values[0]) {
+			writeError(w, http.StatusBadRequest, "availability filter must be inherit, off or public")
+			return
+		}
+		if !isPrivilegedAppOperator(u) || u.HasAppScopeRestriction() {
+			writeError(w, http.StatusForbidden, "availability filter requires an unscoped operator")
+			return
+		}
+		apps, total, err = s.store.ListAppsWithAvailability(values[0], limit, offset)
+	} else {
+		apps, total, err = s.listVisibleApps(u, limit, offset)
 	}
 	if err != nil {
 		writeInternal(w, r, "internal server error", err)

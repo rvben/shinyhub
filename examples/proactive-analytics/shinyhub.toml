@@ -2,6 +2,7 @@
 name = "Proactive operations reports"
 description = "Synthetic daily checks, report inbox and read-only MCP."
 framework = "fastapi"
+mcp = true
 
 [[schedule]]
 name = "daily-report"

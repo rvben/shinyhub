@@ -72,3 +72,68 @@ review which data is appropriate for app viewers before publishing reports.
 
 See [scheduled jobs](schedules.md), [persistent data](data.md) and
 [publishing APIs](apis.md) for the underlying runtime features.
+
+## Native ShinyHub MCP discovery
+
+The platform endpoint is `https://your-shinyhub.example.com/api/mcp` (Streamable
+HTTP). It is stateless and uses the same authenticated identity, live role,
+app visibility and credential scope as the REST API. Its three tools are:
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `list_apps` | optional `limit` (1 to 100), `offset` | Visible apps, names, descriptions, links and pagination |
+| `schedule_status` | `slug` | Schedule names, enabled flags and the last run and success timestamps |
+| `app_mcp_endpoint` | `slug` | The declared MCP URL for the serving bundle, or an explicit unavailable/not-declared result |
+
+Schedule details require explicit membership, ownership or an appropriate
+operator/service identity, just like the schedules REST API. Public visibility
+alone is not enough. A successful job is not proof that its underlying source
+data is fresh.
+
+For clients that accept custom HTTP headers, create a personal token from a
+dedicated least-privilege viewer account and configure
+`Authorization: Token YOUR_TOKEN`. A valid login JWT can also be sent as
+`Authorization: Bearer YOUR_JWT`. Tokens retain their existing platform
+permissions outside MCP; do not hand a privileged deployment credential to
+an MCP client. Revocation is checked on every request. Browser sessions use
+the normal CSRF requirements. There is no new OAuth authorization server or
+automatic OAuth consent flow in this implementation.
+
+App authors can advertise their own MCP endpoint by declaring:
+
+```toml
+[app]
+framework = "fastapi"
+mcp = true
+```
+
+This is an explicit declaration of a Streamable HTTP endpoint at `/mcp`,
+not a platform tool registration or an assertion that the endpoint is healthy.
+Discovery reads the serving bundle, so a pending or failed deployment cannot
+change the advertised endpoint. A separate configured application origin
+is included in the returned link.
+
+Connect to the returned app endpoint separately, using the hosted app's
+authentication requirements described above. ShinyHub does not forward
+platform credentials or execute arbitrary app tools on the caller's behalf.
+Only the three native tools are guaranteed read-only by the platform; app
+authors remain responsible for the tools their own server offers.
+
+## Local benchmarks
+
+Run the isolated, end-to-end benchmark against a freshly built ShinyHub binary:
+
+```bash
+make benchmark-mcp MCP_REQUESTS=100 MCP_CONCURRENCY=1
+make benchmark-mcp MCP_REQUESTS=300 MCP_CONCURRENCY=8
+```
+
+The harness starts a separate loopback server and SQLite database, deploys
+the private report example, runs the scheduled report, verifies anonymous
+requests are denied, checks the registered app endpoint, and measures
+successful warm requests with identical report payloads and persistent HTTP
+connections. It reports median and p95 request latency and requests/second.
+The discovery REST response carries more fields than the MCP projection, so
+that comparison measures the actual endpoints rather than pure protocol
+overhead. It does not benchmark model quality, cold starts, real data sources,
+or production capacity.

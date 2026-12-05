@@ -1,0 +1,222 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/rvben/shinyhub/internal/db"
+)
+
+type mcpAuthTransport struct {
+	token string
+}
+
+func (a mcpAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	next := r.Clone(r.Context())
+	scheme := "Bearer"
+	if strings.HasPrefix(a.token, "shk_") {
+		scheme = "Token"
+	}
+	next.Header.Set("Authorization", scheme+" "+a.token)
+	return http.DefaultTransport.RoundTrip(next)
+}
+
+func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
+	srv, store := newTestServer(t)
+	owner, token := mkUser(t, store, "report-owner", "developer")
+	otherID, otherToken := mkUser(t, store, "report-viewer", "viewer")
+	_, err := store.CreateApp(db.CreateAppParams{Slug: "private-report", Name: "Private report", OwnerID: owner, Access: "private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.CreateApp(db.CreateAppParams{Slug: "public-report", Name: "Public report", OwnerID: owner, Access: "public"}); err != nil {
+		t.Fatal(err)
+	}
+	private, err := store.GetAppBySlug("private-report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.CreateSchedule(db.CreateScheduleParams{AppID: private.ID, Name: "daily", CronExpr: "0 6 * * *", CommandJSON: `["true"]`, Enabled: true, TimeoutSeconds: 30, OverlapPolicy: "skip", MissedPolicy: "skip"}); err != nil {
+		t.Fatal(err)
+	}
+	bundle := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bundle, "shinyhub.toml"), []byte("[app]\nmcp = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateDeployment(db.CreateDeploymentParams{AppID: private.ID, Version: "live", BundleDir: bundle}); err != nil {
+		t.Fatal(err)
+	}
+	pending := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pending, "shinyhub.toml"), []byte("[app]\nmcp = false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginDeployment(private.ID, "pending", pending); err != nil {
+		t.Fatal(err)
+	}
+	host := httptest.NewServer(srv.Router())
+	defer host.Close()
+	connect := func(token string) *mcp.ClientSession {
+		client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+		session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: host.URL + "/api/mcp", HTTPClient: &http.Client{Transport: mcpAuthTransport{token}}, DisableStandaloneSSE: true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { session.Close() })
+		return session
+	}
+	call := func(session *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	own := connect(token)
+	tools, err := own.ListTools(context.Background(), nil)
+	if err != nil || len(tools.Tools) != 3 {
+		t.Fatalf("tools: %v %v", tools, err)
+	}
+	for _, tool := range tools.Tools {
+		if !tool.Annotations.ReadOnlyHint {
+			t.Fatalf("not read only: %s", tool.Name)
+		}
+	}
+	list := call(own, "list_apps", map[string]any{"limit": 1})
+	if list.IsError {
+		t.Fatal(list)
+	}
+	raw, _ := json.Marshal(list.StructuredContent)
+	if !bytes.Contains(raw, []byte(`"total":2`)) {
+		t.Fatalf("page: %s", raw)
+	}
+	status := call(own, "schedule_status", map[string]any{"slug": private.Slug})
+	raw, _ = json.Marshal(status.StructuredContent)
+	if status.IsError || !bytes.Contains(raw, []byte(`"last_success_at":null`)) || !bytes.Contains(raw, []byte(`"name":"daily"`)) {
+		t.Fatalf("status: %s %v", raw, status)
+	}
+	endpoint := call(own, "app_mcp_endpoint", map[string]any{"slug": private.Slug})
+	raw, _ = json.Marshal(endpoint.StructuredContent)
+	if endpoint.IsError || !bytes.Contains(raw, []byte(`"endpoint":"/app/private-report/mcp"`)) {
+		t.Fatalf("published endpoint: %s", raw)
+	}
+	other := connect(otherToken)
+	list = call(other, "list_apps", map[string]any{})
+	raw, _ = json.Marshal(list.StructuredContent)
+	if list.IsError || bytes.Contains(raw, []byte("private-report")) || !bytes.Contains(raw, []byte("public-report")) {
+		t.Fatalf("visibility: %s", raw)
+	}
+	if !call(other, "app_mcp_endpoint", map[string]any{"slug": private.Slug}).IsError {
+		t.Fatal("private endpoint disclosed")
+	}
+	endpoint = call(other, "app_mcp_endpoint", map[string]any{"slug": "public-report"})
+	raw, _ = json.Marshal(endpoint.StructuredContent)
+	if endpoint.IsError || !bytes.Contains(raw, []byte(`"status":"unavailable"`)) {
+		t.Fatalf("unpublished endpoint: %s", raw)
+	}
+	for _, slug := range []string{"private-report", "public-report", "not-found"} {
+		if !call(other, "schedule_status", map[string]any{"slug": slug}).IsError {
+			t.Fatalf("unexpected schedule access: %s", slug)
+		}
+	}
+	// Personal API tokens are external client credentials, not an MCP-specific
+	// privilege. Revocation must be checked on every call, including a connected client.
+	created := do(t, srv, "POST", "/api/tokens", otherToken, []byte(`{"name":"mcp-reader"}`))
+	if created.Code != http.StatusCreated {
+		t.Fatalf("token: %d %s", created.Code, created.Body)
+	}
+	var key struct {
+		ID    int64  `json:"id"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &key); err != nil {
+		t.Fatal(err)
+	}
+	keySession := connect(key.Token)
+	list = call(keySession, "list_apps", map[string]any{})
+	raw, _ = json.Marshal(list.StructuredContent)
+	if list.IsError || bytes.Contains(raw, []byte("private-report")) || !bytes.Contains(raw, []byte("public-report")) {
+		t.Fatalf("token visibility: %s", raw)
+	}
+	deleted := do(t, srv, "DELETE", fmt.Sprintf("/api/tokens/%d", key.ID), otherToken, nil)
+	if deleted.Code != http.StatusNoContent && deleted.Code != http.StatusOK {
+		t.Fatalf("revoke: %d %s", deleted.Code, deleted.Body)
+	}
+	if _, err := keySession.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_apps", Arguments: map[string]any{}}); err == nil {
+		t.Fatal("revoked token still authorized")
+	}
+	// App membership changes take effect without reconnecting.
+	if err := store.GrantAppAccessWithRole(private.Slug, otherID, "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	if call(other, "schedule_status", map[string]any{"slug": private.Slug}).IsError {
+		t.Fatal("explicit viewer denied")
+	}
+	if call(other, "app_mcp_endpoint", map[string]any{"slug": private.Slug}).IsError {
+		t.Fatal("explicit viewer denied endpoint")
+	}
+	if err := store.RevokeAppAccess(private.Slug, otherID); err != nil {
+		t.Fatal(err)
+	}
+	if !call(other, "schedule_status", map[string]any{"slug": private.Slug}).IsError {
+		t.Fatal("revoked membership still authorized")
+	}
+	scopedApp := connect(scopedDeployToken(t, srv, store, "viewer", []string{private.Slug}))
+	list = call(scopedApp, "list_apps", map[string]any{})
+	raw, _ = json.Marshal(list.StructuredContent)
+	if list.IsError || bytes.Contains(raw, []byte("public-report")) || !bytes.Contains(raw, []byte("private-report")) {
+		t.Fatalf("scope intersection: %s", raw)
+	}
+	if !call(scopedApp, "app_mcp_endpoint", map[string]any{"slug": "public-report"}).IsError {
+		t.Fatal("out-of-scope endpoint disclosed")
+	}
+	if _, err := store.CreateDeployment(db.CreateDeploymentParams{AppID: private.ID, Version: "next", BundleDir: pending}); err != nil {
+		t.Fatal(err)
+	}
+	endpoint = call(own, "app_mcp_endpoint", map[string]any{"slug": private.Slug})
+	raw, _ = json.Marshal(endpoint.StructuredContent)
+	if endpoint.IsError || !bytes.Contains(raw, []byte(`"status":"not_declared"`)) {
+		t.Fatalf("new declaration: %s", raw)
+	}
+	// Use a scoped deployment credential with an explicitly empty allowlist.
+	scoped := connect(restrictedEmptyScopeToken(t, srv, store, "admin"))
+	list = call(scoped, "list_apps", map[string]any{})
+	raw, _ = json.Marshal(list.StructuredContent)
+	if list.IsError || !bytes.Contains(raw, []byte(`"total":0`)) {
+		t.Fatalf("scope: %s", raw)
+	}
+	if !call(scoped, "schedule_status", map[string]any{"slug": private.Slug}).IsError {
+		t.Fatal("scope denied")
+	}
+	req, _ := http.NewRequest("POST", host.URL+"/api/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous: %d", resp.StatusCode)
+	}
+	crossOrigin := httptest.NewRequest("POST", "http://shinyhub.example.test/api/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	crossOrigin.Header.Set("Authorization", "Bearer "+token)
+	crossOrigin.Header.Set("Origin", "https://other.example.test")
+	crossOrigin.Header.Set("Content-Type", "application/json")
+	crossOrigin.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, crossOrigin)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin: %d", w.Code)
+	}
+}

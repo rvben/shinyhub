@@ -1009,6 +1009,14 @@ func (s *Server) buildRouter() chi.Router {
 	// All other endpoints require either an auth header or a valid session cookie.
 	bearer := auth.BearerMiddleware(s.cfg.Auth.Secret, s.keyLookup, s.userLookup, s.revocationChecker())
 	csrf := auth.CSRFMiddleware(s.cfg.TrustedProxyNets)
+	// MCP uses POST for read-only RPCs. Keep it outside the mutation fence,
+	// but under the same authentication and CSRF rules as the REST API.
+	r.Group(func(r chi.Router) {
+		r.Use(s.rateLimitAuthFailures)
+		r.Use(bearer)
+		r.Use(csrf)
+		r.Handle("/api/mcp", s.mcpHandler())
+	})
 	r.Group(func(r chi.Router) {
 		r.Use(s.rateLimitAuthFailures) // before bearer: observes and throttles its 401s
 		r.Use(bearer)

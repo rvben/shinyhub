@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Benchmark the native MCP and report MCP through an isolated ShinyHub server."""
+import argparse
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import platform
+import socket
+import statistics
+import subprocess
+import tempfile
+import time
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def benchmark(client, cases, requests, concurrency):
+    results = {}
+    for name, method, path, headers, body, validate in cases:
+        def request(_):
+            start = time.perf_counter()
+            response = client.request(method, path, headers=headers, json=body)
+            response.raise_for_status()
+            validate(response.json())
+            return (time.perf_counter() - start) * 1000
+
+        for i in range(5):
+            request(i)
+        start = time.perf_counter()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+            samples = list(pool.map(request, range(requests)))
+        elapsed = time.perf_counter() - start
+        ordered = sorted(samples)
+        results[name] = {
+            "successful_requests": len(samples),
+            "p50_ms": round(statistics.median(samples), 3),
+            "p95_ms": round(ordered[max(0, (95 * len(samples) + 99) // 100 - 1)], 3),
+            "requests_per_second": round(len(samples) / elapsed, 1),
+        }
+    return results
+
+
+def run(args):
+    binary = ROOT / "bin/shinyhub"
+    with tempfile.TemporaryDirectory(prefix="shinyhub-mcp-bench-") as dirname:
+        work = Path(dirname)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        host = f"http://127.0.0.1:{port}"
+        config = work / "server.yaml"
+        config.write_text(f"""database:
+  driver: sqlite
+  dsn: {work / 'server.db'}
+server:
+  host: 127.0.0.1
+  port: {port}
+  shutdown_apps: stop
+auth:
+  secret: benchmark-local-ephemeral-secret
+storage:
+  apps_dir: {work / 'apps'}
+  app_data_dir: {work / 'data'}
+  app_cache_dir: {work / 'cache'}
+""")
+        env = os.environ.copy()
+        # The fixture must not inherit a real server's storage or credentials.
+        for key in list(env):
+            if key.startswith("SHINYHUB_"):
+                del env[key]
+        env.update(SHINYHUB_ADMIN_USER="admin", SHINYHUB_ADMIN_PASSWORD="admin")
+        with (work / "server.log").open("w") as log:
+            server = subprocess.Popen([binary, "serve", "--config", config], env=env,
+                                      stdout=log, stderr=log)
+            try:
+                subprocess.run([ROOT / "scripts/wait-http.sh", host + "/api/server-info", "30"],
+                               check=True)
+                creds = work / "creds.json"
+
+                def cli(*command):
+                    subprocess.run([binary, "--host", host, "--config", creds, *command],
+                                   env=env, check=True, stdout=log, stderr=log)
+
+                cli("login", "--username", "admin", "--password", "admin")
+                cli("deploy", ROOT / "examples/proactive-analytics", "--slug", "operations-reports",
+                    "--visibility", "private")
+                cli("schedule", "run", "operations-reports", "daily-report")
+                deadline = time.monotonic() + 30
+                path = work / "data/operations-reports/operations-reports.json"
+                while not path.is_file() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                if not path.is_file():
+                    raise RuntimeError("scheduled report did not publish")
+
+                with httpx.Client(base_url=host, timeout=20, trust_env=False,
+                                  limits=httpx.Limits(max_connections=args.concurrency,
+                                                     max_keepalive_connections=args.concurrency)) as client:
+                    login = {"username": "admin", "password": "admin"}
+                    token = client.post("/api/auth/login", json=login)
+                    token.raise_for_status()
+                    auth = {"Authorization": "Bearer " + token.json()["token"]}
+                    client.post("/api/auth/session", json=login).raise_for_status()
+                    mcp_headers = {"Accept": "application/json, text/event-stream"}
+                    native = {**auth, **mcp_headers}
+
+                    def rpc(name, arguments):
+                        return {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": name, "arguments": arguments}}
+
+                    def read_mcp(result):
+                        result = result["result"]
+                        assert not result.get("isError"), result
+                        return result["structuredContent"]
+
+                    expected = client.get("/app/operations-reports/").json()
+                    assert expected["status"] == "available"
+                    assert expected["report"]["source_captured_at"] is None
+                    assert expected["report"]["synthetic"] is True
+
+                    def validate_report(data):
+                        assert data == expected
+
+                    def validate_app_list(data):
+                        assert data["total"] == 1
+                        assert data["items"][0]["slug"] == "operations-reports"
+
+                    def validate_schedules(data):
+                        assert data["schedules"][0]["name"] == "daily-report"
+                        assert data["schedules"][0]["last_success_at"] is not None
+
+                    endpoint = client.post("/api/mcp", headers=native,
+                                           json=rpc("app_mcp_endpoint", {"slug": "operations-reports"}))
+                    endpoint.raise_for_status()
+                    assert read_mcp(endpoint.json()) == {
+                        "status": "declared", "endpoint": "/app/operations-reports/mcp"}
+                    with httpx.Client(base_url=host, trust_env=False) as anonymous:
+                        for url in ("/api/mcp", "/app/operations-reports/mcp"):
+                            assert anonymous.post(url, headers=mcp_headers,
+                                                  json=rpc("latest_report", {})).status_code == 401
+
+                    cases = [
+                        ("report_rest", "GET", "/app/operations-reports/", {}, None, validate_report),
+                        ("report_mcp", "POST", "/app/operations-reports/mcp", mcp_headers,
+                         rpc("latest_report", {}), lambda v: validate_report(read_mcp(v))),
+                        ("discovery_rest", "GET", "/api/apps?limit=25", auth, None, validate_app_list),
+                        ("discovery_mcp", "POST", "/api/mcp", native, rpc("list_apps", {"limit": 25}),
+                         lambda v: validate_app_list(read_mcp(v))),
+                        ("schedule_mcp", "POST", "/api/mcp", native,
+                         rpc("schedule_status", {"slug": "operations-reports"}),
+                         lambda v: validate_schedules(read_mcp(v))),
+                    ]
+                    output = {"requests_per_case": args.requests, "concurrency": args.concurrency,
+                              "platform": platform.system() + "/" + platform.machine(),
+                              "logical_cpus": os.cpu_count(),
+                              "load_before": list(os.getloadavg())}
+                    output["results"] = benchmark(client, cases, args.requests, args.concurrency)
+                    output["load_after"] = list(os.getloadavg())
+                    print(json.dumps(output, indent=2))
+            except Exception:
+                log.flush()
+                print((work / "server.log").read_text()[-5000:])
+                raise
+            finally:
+                server.terminate()
+                try:
+                    server.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--requests", type=int, default=100)
+    parser.add_argument("--concurrency", type=int, default=1)
+    args = parser.parse_args()
+    if not 1 <= args.requests <= 10000 or not 1 <= args.concurrency <= 32:
+        parser.error("requests must be 1..10000 and concurrency 1..32")
+    run(args)

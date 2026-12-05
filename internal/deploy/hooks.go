@@ -68,6 +68,10 @@ type AppSettings struct {
 	// FastAPI exports app:app from app.py; Plumber reads plumber.R.
 	Framework string `toml:"framework"`
 
+	// MCP declares an application-owned Streamable HTTP endpoint at /mcp.
+	// Only the serving bundle may advertise it.
+	MCP bool `toml:"mcp,omitempty"`
+
 	// VersionSwitch is a per-bundle declaration that registered filters are
 	// sufficient to restore this app after an unattended hidden-tab reload.
 	VersionSwitch string `toml:"version_switch"`
