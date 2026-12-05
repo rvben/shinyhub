@@ -47,3 +47,24 @@ def test_publication_preserves_shiny_app_and_uses_real_mcp_protocol():
     anyio.run(exercise)
     with pytest.raises(RuntimeError, match="before attaching"):
         analytics.tool(not_registered)
+
+
+def test_result_provenance_keeps_missing_capture_and_value(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from shinyhub_agent import analytical_result
+
+    monkeypatch.setenv("SHINYHUB_APP_SLUG", "metrics")
+    result = analytical_result(None, unit="ms", definition="95th percentile latency",
+                               source="daily report", source_captured_at=None)
+    assert result["value"] is None
+    assert result["source_captured_at"] is None
+    assert result["dashboard_path"] == "/app/metrics/"
+    assert datetime.fromisoformat(result["generated_at"]).utcoffset() == timedelta(0)
+    captured = datetime(2026, 1, 1, 12, tzinfo=timezone(timedelta(hours=1)))
+    known = analytical_result(0, unit="ms", definition="Latency",
+                              source="daily report", source_captured_at=captured)
+    assert known["value"] == 0
+    assert known["source_captured_at"] == "2026-01-01T11:00:00+00:00"
+    with pytest.raises(ValueError, match="timezone"):
+        analytical_result(1, unit="ms", definition="Latency", source="daily report",
+                          source_captured_at=datetime(2026, 1, 1))

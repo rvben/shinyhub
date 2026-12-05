@@ -182,17 +182,24 @@ must be enforced by the function itself.
 
 ```python
 from shiny import App, ui
-from shinyhub_agent import Analytics
+from shinyhub_agent import Analytics, analytical_result
 
 analytics = Analytics()
 
 @analytics.tool
 def current_latency() -> dict[str, object]:
     """Illustrative current latency with its unit."""
-    return {"value": 148, "unit": "ms", "synthetic": True}
+    return analytical_result(
+        148, unit="ms", definition="95th percentile request latency",
+        source="Illustrative fixture", source_captured_at=None, synthetic=True,
+    )
 
 app = analytics.attach(App(ui.page_fluid("Dashboard"), lambda input: None))
 ```
+
+The result helper includes a generation timestamp and dashboard path. Supply
+the actual source capture time as a timezone-aware datetime, or None when
+unknown. Missing values and capture timestamps remain null.
 
 The decorator preserves the original function for direct use in Shiny.
 The same application serves the MCP endpoint at `/mcp`; add

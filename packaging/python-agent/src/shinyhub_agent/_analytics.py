@@ -2,7 +2,35 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any, Callable
+import os
+
+
+def analytical_result(
+    value: Any, *, unit: str, definition: str, source: str,
+    source_captured_at: datetime | None, synthetic: bool = False,
+) -> dict[str, Any]:
+    """Describe a metric without confusing response time with source freshness."""
+    if not all(isinstance(item, str) and item.strip() for item in (unit, definition, source)):
+        raise ValueError("Unit, definition and source must be nonempty")
+    if source_captured_at is not None:
+        if source_captured_at.utcoffset() is None:
+            raise ValueError("Source capture time must include a timezone")
+        captured = source_captured_at.astimezone(timezone.utc).isoformat()
+    else:
+        captured = None
+    slug = os.environ.get("SHINYHUB_APP_SLUG")
+    return {
+        "value": value,
+        "unit": unit,
+        "definition": definition,
+        "source": source,
+        "source_captured_at": captured,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "dashboard_path": f"/app/{slug}/" if slug else None,
+        "synthetic": synthetic,
+    }
 
 
 class Analytics:
