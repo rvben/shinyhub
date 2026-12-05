@@ -10,12 +10,20 @@ BAD = {"p95_latency_ms": 164, "error_rate_pct": 0.5}
 GOOD = {"p95_latency_ms": 150, "error_rate_pct": 0.4}
 
 
-def test_daily_publication_and_notifications(tmp_path):
+def test_daily_publication_and_notifications(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHINYHUB_APP_SLUG", "operations-test")
     path = tmp_path / "reports.json"
     assert read_history(path) == []
     first, created = publish(path, START, BAD)
     assert created and first["notification"]["new_exceptions"] == sorted(BAD)
     assert first["source_captured_at"] is None
+    assert first["source"]["kind"] == "synthetic"
+    assert first["source"]["reference"] == "reports.py daily fixture"
+    assert first["dashboard_path"] == "/app/operations-test/"
+    assert first["generated_at"] == START.isoformat()
+    assert first["checks"]["p95_latency_ms"]["unit"] == "ms"
+    assert first["checks"]["error_rate_pct"]["unit"] == "%"
+    assert first["checks"]["p95_latency_ms"]["definition"]
     assert publish(path, START + timedelta(hours=1), GOOD) == (first, False)
     second, _ = publish(path, START + timedelta(days=1), BAD)
     assert second["notification"] is None

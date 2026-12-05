@@ -7,6 +7,10 @@ from pathlib import Path
 
 TARGETS = {"p95_latency_ms": 150, "error_rate_pct": 0.4}
 HISTORY_LIMIT = 30
+METADATA = {
+    "p95_latency_ms": {"unit": "ms", "definition": "95th percentile request latency"},
+    "error_rate_pct": {"unit": "%", "definition": "Percentage of requests returning an error"},
+}
 
 
 def report_path():
@@ -28,6 +32,7 @@ def publish(path, now, metrics):
     checks = {
         name: {
             "value": metrics.get(name),
+            **METADATA[name],
             "maximum": target,
             "status": "unavailable" if metrics.get(name) is None
             else "above_target" if metrics[name] > target else "within_target",
@@ -42,6 +47,11 @@ def publish(path, now, metrics):
         "report_date": day,
         "generated_at": now.astimezone(timezone.utc).isoformat(),
         "source_captured_at": None,
+        "source": {"kind": "synthetic", "reference": "reports.py daily fixture"},
+        "dashboard_path": (
+            "/app/" + os.environ["SHINYHUB_APP_SLUG"] + "/"
+            if os.environ.get("SHINYHUB_APP_SLUG") else None
+        ),
         "synthetic": True,
         "limitations": "Illustrative metrics generated locally, not live observations.",
         "checks": checks,
