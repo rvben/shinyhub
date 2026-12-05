@@ -253,7 +253,7 @@ test-py-bookmarks-browser:
 	@command -v uv >/dev/null 2>&1 || { echo "uv not found (needed for the Python bookmark browser tests)"; exit 1; }
 	cd packaging/python-bookmarks && $(BOOKMARKS_BROWSER_ENV) python -m pytest browser-tests/ -q --timeout=120 --timeout-method=thread $(BOOKMARKS_BROWSERS)
 
-.PHONY: test-py-agent-sdk test-py-agent-compat
+.PHONY: test-py-agent-sdk test-py-agent-compat test-agent-reference
 
 test-py-agent-sdk:
 	@command -v uv >/dev/null 2>&1 || { echo "uv not found (needed for the Python agent helper tests)"; exit 1; }
@@ -264,8 +264,16 @@ test-py-agent-compat:
 	$(MAKE) test-py-agent-sdk AGENT_SHINY='shiny==1.8.0'
 	$(MAKE) test-py-agent-sdk AGENT_SHINY='shiny==1.9.0'
 
+test-agent-reference:
+	uv run --no-project --python '$(PYTHON_VERSION)' --with pytest python -m pytest examples/agent-shiny-demo/test_metrics.py -q
+
+
+.PHONY: test-proactive-analytics
+test-proactive-analytics:
+	uv run --no-project --python '$(PYTHON_VERSION)' --with pytest --with-requirements examples/proactive-analytics/requirements.txt python -m pytest examples/proactive-analytics/test_reports.py -q
+
 # test-py-agent validates the session-bound adapter and browser protocol.
-test-py-agent: test-py-agent-sdk
+test-py-agent: test-py-agent-sdk test-agent-reference test-proactive-analytics
 	node packaging/python-agent/tests/bridge.test.cjs
 	@if [ ! -d node_modules/jsdom ]; then npm install --no-audit --no-fund --silent; fi
 	node --test packaging/python-agent/tests/chat.test.cjs packaging/python-agent/tests/charts.test.cjs packaging/python-agent/tests/views.test.cjs packaging/python-agent/tests/bridge-approval.test.cjs
@@ -409,12 +417,18 @@ test-browser-agent-chat-e2e:
 	@if [ ! -d loadtest/render/driver/node_modules/playwright ]; then cd loadtest/render/driver && npm install --no-audit --no-fund --silent; fi
 	SHINYHUB_E2E_BROWSER_CHANNEL="$${SHINYHUB_E2E_BROWSER_CHANNEL:-chrome}" node scripts/agent-chat-browser-e2e.mjs
 
-.PHONY: test-browser-agent-chat-e2e test-browser-agent-shiny-e2e test-browser-agent-shiny-compat
+.PHONY: test-browser-agent-chat-e2e test-browser-agent-shiny-e2e test-browser-agent-shiny-compat test-browser-agent-reference
 
 # Run the browser flow against the same wheel on both reactive schedulers.
 # Set AGENT_WHEEL_DIR to reuse a directory containing one release wheel.
 test-browser-agent-shiny-compat: AGENT_BROWSER_SHINY = 'shiny==1.8.0' 'shiny==1.9.0'
 test-browser-agent-shiny-e2e: AGENT_BROWSER_SHINY = '$(AGENT_SHINY)'
+test-browser-agent-shiny-e2e: test-browser-agent-reference
+
+test-browser-agent-reference:
+	@if [ ! -d loadtest/render/driver/node_modules/playwright ]; then npm --prefix loadtest/render/driver ci --ignore-scripts --no-audit --no-fund; fi
+	uv run --no-project --python '$(PYTHON_VERSION)' --with-requirements examples/agent-shiny-demo/requirements.txt node scripts/agent-reference-browser-e2e.mjs
+
 test-browser-agent-shiny-e2e test-browser-agent-shiny-compat:
 	@command -v uv >/dev/null 2>&1 || { echo "uv is required"; exit 1; }
 	@if [ ! -d loadtest/render/driver/node_modules/playwright ]; then npm --prefix loadtest/render/driver ci --ignore-scripts --no-audit --no-fund; fi
@@ -597,16 +611,25 @@ resolve-image-digest:
 	GITHUB_REF_NAME="$(TAG)" GITHUB_OUTPUT="$${GITHUB_OUTPUT:-/dev/stdout}" ./scripts/resolve-image-digest.sh
 
 # Documentation build checks, shared by the docs workflow.
-.PHONY: docs-check-tracked docs-verify-payload
+.PHONY: docs-build docs-check-tracked docs-verify-payload docs-theme-test
+
+docs-build:
+	./scripts/docs-build.sh
 
 # docs-check-tracked fails when internal planning or report files are tracked.
 docs-check-tracked:
 	./scripts/docs-check-tracked.sh
 
-# docs-verify-payload checks the built site/ directory (zensical build) holds
+# docs-verify-payload checks the built site/ directory (make docs-build) holds
 # the expected public files and no internal material.
 docs-verify-payload:
 	./scripts/docs-verify-payload.sh
+
+# DOCS_URL points at a local server serving the generated public site.
+docs-theme-test:
+	@test -n "$(DOCS_URL)" || { echo "usage: make docs-theme-test DOCS_URL=http://127.0.0.1:PORT" >&2; exit 2; }
+	@if [ ! -d loadtest/render/driver/node_modules/playwright ]; then npm --prefix loadtest/render/driver ci --ignore-scripts --no-audit --no-fund; fi
+	node scripts/docs-theme-browser-test.mjs "$(DOCS_URL)"
 
 # test-wait-pypi-e2e runs wait-pypi against local fixture indexes: complete,
 # missing a wheel, not JSON, and absent. Needs python3 and curl, no network.

@@ -23,7 +23,9 @@ shinyhub-agent>=0.5.4,<0.6
 ```
 
 The repository contains a [runnable example](https://github.com/rvben/shinyhub/tree/main/examples/agent-shiny-demo)
-and the [helper API and security notes](https://github.com/rvben/shinyhub/tree/main/packaging/python-agent).
+with shared domain definitions, read-only browser tools and deterministic target checks.
+See [agent-assisted deployment](../agent-assisted-deployment.md) for the review workflow
+and refer to the [helper API and security notes](https://github.com/rvben/shinyhub/tree/main/packaging/python-agent).
 
 ## Add tools to an app
 
@@ -126,7 +128,7 @@ chat = OpenAIChat(
 register(session=session, input=input, tools=tools, chat=chat)
 ```
 
-For Bedrock, install `shinyhub-agent[bedrock]==0.2.0` instead of the base
+For Bedrock, install the matching `shinyhub-agent[bedrock]` version instead of the base
 requirement. This installs `boto3` for the same package and version. Then supply
 an AWS region and a model ID that supports streaming tool use:
 
@@ -232,8 +234,9 @@ the built-in chat if configured.
 
 Browser tools are read-only by default. The server rejects write calls even
 when a client bypasses discovery and supplies a valid session nonce. The
-example explicitly enables browser writes with `allow_browser_writes=True`
-for a per-viewer display filter. This opt-in permits direct browser writes;
+first code snippet in [Add tools to an app](#add-tools-to-an-app) explicitly
+enables browser writes with `allow_browser_writes=True` for a per-viewer display
+filter. This opt-in permits direct browser writes;
 the browser confirmation is not server-side approval. Keep actions requiring
 server-side approval on the chat path, which retains write tools and its
 approval flow regardless of this setting. Earlier releases exposed browser

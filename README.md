@@ -369,6 +369,8 @@ controlled explicitly:
 | [App startup performance](docs/app-performance.md) | Why data lags the page shell, and the startup-scope and caching patterns that fix it. |
 | [Fleet reconcile](docs/fleet.md) | Declaring and converging a whole set of apps from one file. |
 | [Deploy manifest](docs/manifest.md) | The `shinyhub.toml` bundle manifest. |
+| [Agent-assisted deployment](docs/agent-assisted-deployment.md) | Prepare, review and deploy dashboards with a coding agent, using exact plans and private previews. |
+| [Proactive analytics with MCP](docs/proactive-analytics.md) | Schedule report generation and let authorized MCP clients read published reports. |
 | [Deployment progress](docs/deploy-progress.md) | Live deploy phases, rollback diagnostics, NDJSON automation, and compatibility with older servers. |
 | [Develop applications](docs/local-development.md) | One safe command for local apps, fleets, and explicit remote development. |
 | [Tracing](docs/tracing.md) | OpenTelemetry propagation, app spans, and control-plane spans. |

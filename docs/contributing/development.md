@@ -26,6 +26,19 @@ a Go edit does not compile, the last healthy server stays online while the
 error remains visible in the terminal. `make run` provides the same seeded
 login without file watching.
 
+## Build the documentation
+
+Install Zensical 0.0.31, the version used by the documentation workflow, then run:
+
+```bash
+make docs-build
+make docs-verify-payload
+```
+
+The build stages Git-visible public documentation sources and writes the
+verified result to `site/`. Local ignored planning notes and reports are
+excluded from both the generated pages and search index.
+
 ## Reset local state
 
 ```bash

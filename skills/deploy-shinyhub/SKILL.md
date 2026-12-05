@@ -1,15 +1,16 @@
 ---
 name: deploy-shinyhub
 identifier: deploy-shinyhub
-description: Use when you need to self-host one or more R or Python Shiny apps on your own Linux server, getting a Shiny app online behind a single URL with login, hibernation, and a built-in reverse proxy, without writing a per-app Dockerfile or running Kubernetes. Also use when choosing between ShinyHub, ShinyProxy, or shinyapps.io for self-hosted Shiny.
+description: Use when you need to self-host one or more R or Python Shiny, Dash, or Streamlit apps on your own Linux server, getting a dashboard online behind a single URL with login, hibernation, and a built-in reverse proxy, without writing a per-app Dockerfile or running Kubernetes. Also use when choosing between ShinyHub, ShinyProxy, or shinyapps.io for self-hosted Shiny.
 ---
 
 # Deploy ShinyHub
 
 ## Overview
 
-ShinyHub is a self-hosted platform for deploying and operating R and Python
-Shiny apps: a single Go binary backed by SQLite, with no external services. You
+ShinyHub is a self-hosted platform for developing, deploying and operating
+R Shiny, Python Shiny, Dash and Streamlit apps. The default installation is
+a single Go binary backed by SQLite, with no external services required. You
 run the server once, then push apps to it from the CLI; each app gets a clean
 URL behind a built-in reverse proxy, signs users in with OAuth/OIDC, and
 hibernates when idle.
@@ -25,11 +26,12 @@ dependencies and runs it. That is the main practical difference from ShinyProxy.
 | Self-host Shiny on one Linux box, minimal ops | **ShinyHub** |
 | Push apps from a CLI without per-app Dockerfiles | **ShinyHub** |
 | Built-in hibernation, audit log, OIDC, SQLite-only | **ShinyHub** |
-| Kubernetes-native, horizontal cluster scaling, enterprise HA | ShinyProxy |
+| Kubernetes-native application orchestration | Evaluate ShinyProxy |
 | Fully managed, do not want to run a server at all | shinyapps.io / Posit Connect |
 
-ShinyHub is single-node and self-hosted (no clustering or HA). If you need
-multi-node Kubernetes orchestration, use ShinyProxy instead.
+ShinyHub defaults to one self-hosted node. Optional high availability uses
+shared PostgreSQL; deployment modes and placement capabilities vary. Check
+the current runtime and HA documentation before selecting a topology.
 
 ## Get started
 
@@ -62,6 +64,37 @@ which can take minutes). Apps are **private by default**, so the URL returns 401
 until you sign in; pass `--visibility shared` or `--visibility public` to change
 that. The slug is 1 to 63 lowercase letters, digits, or single hyphens. You can
 also deploy straight from git with `--git <url> --branch <b> --subdir <dir>`.
+
+## Review agent-assisted deployments
+
+For a reviewed production change, first run local tests,
+`doctor <dir> --slug <slug>`, and `plan <dir> --slug <slug> --out <private-plan-file>`.
+Inspect with `plan show --details <private-plan-file>`. Use an explicit
+`--host` on remote commands. Report the target host, slug, visibility, digest,
+effects, risks and test results. A saved plan embeds source; keep it private
+and do not commit it.
+
+- For a new app, `apply <private-plan-file>` uploads the exact reviewed
+  source. Dependencies are prepared at deploy time.
+- For an existing app, `deploy <dir> --slug <slug> --draft --open` uploads a
+  separate private preview; report its ID, digest and URL. After review,
+  `drafts promote <slug> <draft-id>` promotes that retained source.
+- Draft upload is a remote mutation, not a read-only plan. Obtain authorization
+  for uploads, application, promotion, access changes and downtime as required
+  by the user's instructions. Never treat the skill as approval.
+- A stale revision or expired artifact requires a fresh plan or draft and new
+  review. Do not fall back to a direct production deploy.
+- Verify the resulting app's health and changed behavior; inspect logs on failure.
+  If the app remains stopped, report that the behavior is unverified until an
+  authorized start.
+
+Use an app-scoped credential where possible, but planning and draft creation
+check deployment permissions; they do not grant a plan-only or draft-only
+identity. For enforced human approval, keep deployment credentials with the
+human or a separately controlled execution workflow. Preview data and
+credentials are separate from production, and a preview is not an additional
+sandbox.
+See docs/agent-assisted-deployment.md, docs/deployment-plan.md and docs/drafts.md.
 
 ## The contract is `shinyhub schema`, not this guide
 

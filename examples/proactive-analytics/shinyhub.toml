@@ -1,0 +1,12 @@
+[app]
+name = "Proactive operations reports"
+description = "Synthetic daily checks, report inbox and read-only MCP."
+framework = "fastapi"
+
+[[schedule]]
+name = "daily-report"
+cron = "0 6 * * *"
+cmd = "uv run --with-requirements requirements.txt python reports.py"
+timeout_seconds = 120
+overlap = "skip"
+missed = "run_once"

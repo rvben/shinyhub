@@ -10,6 +10,10 @@ on:
       - "functions/**"
       - "wrangler.toml"
       - "scripts/docs-descriptions.py"
+      - "scripts/docs-build.sh"
+      - "scripts/docs-check-tracked.sh"
+      - "scripts/docs-verify-payload.sh"
+      - "Makefile"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
@@ -19,6 +23,10 @@ on:
       - "functions/**"
       - "wrangler.toml"
       - "scripts/docs-descriptions.py"
+      - "scripts/docs-build.sh"
+      - "scripts/docs-check-tracked.sh"
+      - "scripts/docs-verify-payload.sh"
+      - "Makefile"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -51,7 +59,7 @@ jobs:
         run: node scripts/docs_search_test.mjs
 
       - name: Build documentation
-        run: zensical build --clean
+        run: make docs-build
 
       - name: Verify public documentation payload
         run: make docs-verify-payload

@@ -12,7 +12,6 @@ repo_name = "rvben/shinyhub"
 edit_uri = "blob/main/docs/"
 
 extra_css = [
-  "https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500;600;700;800&family=Space+Mono:wght@400;700&display=swap",
   "stylesheets/extra.css",
 ]
 extra_javascript = [
@@ -36,6 +35,8 @@ nav = [
   { "Deploy applications" = [
     { "Application manifest" = "manifest.md" },
     { "Deployment plan" = "deployment-plan.md" },
+    { "Agent-assisted deployment" = "agent-assisted-deployment.md" },
+    { "Proactive analytics with MCP" = "proactive-analytics.md" },
     { "Deployment progress" = "deploy-progress.md" },
     { "Deployment drafts" = "drafts.md" },
     { "Publish APIs" = "apis.md" },
@@ -105,6 +106,8 @@ nav = [
 language = "en"
 favicon = "images/favicon.png"
 logo = "images/favicon.png"
+font.text = "Manrope"
+font.code = "Space Mono"
 features = [
   "content.action.edit",
   "content.action.view",

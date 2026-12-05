@@ -22,6 +22,9 @@ The [`agent-shiny-demo`](agent-shiny-demo/) exercises the new session-scoped
 Python Shiny agent helper. Its filter is real Shiny reactive state. The example
 installs the published `shinyhub-agent` package; see its README for setup.
 
+The [`proactive-analytics`](proactive-analytics/) example publishes scheduled
+reports and exposes read-only MCP tools through a private FastAPI app.
+
 The source remains untouched and the app is served through the same
 `/app/<slug>/` proxy shape used after deployment.
 
