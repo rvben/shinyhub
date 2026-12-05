@@ -142,6 +142,31 @@ storage:
                             assert anonymous.post(url, headers=mcp_headers,
                                                   json=rpc("latest_report", {})).status_code == 401
 
+                    def validate_catalog(data):
+                        assert data == {"apps": [{
+                            "slug": "operations-reports",
+                            "name": expected_app_name,
+                            "tools": ["latest_report", "report_history"],
+                        }], "next_offset": None}, data
+
+                    apps = read_mcp(client.post("/api/mcp", headers=native,
+                                               json=rpc("list_apps", {})).json())
+                    expected_app_name = apps["items"][0]["name"]
+                    validate_catalog(read_mcp(client.post("/api/mcp", headers=native,
+                                                          json=rpc("list_analytics", {})).json()))
+                    viewer = {"username": "benchmark-viewer", "password": "fixture-password"}
+                    client.post("/api/users", headers=auth,
+                                json={**viewer, "role": "viewer"}).raise_for_status()
+                    with httpx.Client(base_url=host, trust_env=False) as restricted:
+                        login_response = restricted.post("/api/auth/login", json=viewer)
+                        login_response.raise_for_status()
+                        restricted_headers = {**mcp_headers,
+                                              "Authorization": "Bearer " + login_response.json()["token"]}
+                        response = restricted.post("/api/mcp", headers=restricted_headers,
+                                                   json=rpc("list_analytics", {}))
+                        response.raise_for_status()
+                        assert read_mcp(response.json()) == {"apps": [], "next_offset": None}
+
                     cases = [
                         ("report_rest", "GET", "/app/operations-reports/", {}, None, validate_report),
                         ("report_mcp", "POST", "/app/operations-reports/mcp", mcp_headers,
@@ -149,6 +174,8 @@ storage:
                         ("discovery_rest", "GET", "/api/apps?limit=25", auth, None, validate_app_list),
                         ("discovery_mcp", "POST", "/api/mcp", native, rpc("list_apps", {"limit": 25}),
                          lambda v: validate_app_list(read_mcp(v))),
+                        ("catalog_mcp", "POST", "/api/mcp", native,
+                         rpc("list_analytics", {}), lambda v: validate_catalog(read_mcp(v))),
                         ("schedule_mcp", "POST", "/api/mcp", native,
                          rpc("schedule_status", {"slug": "operations-reports"}),
                          lambda v: validate_schedules(read_mcp(v))),
