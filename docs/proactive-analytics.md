@@ -108,7 +108,10 @@ App authors can advertise their own MCP endpoint by declaring:
 [app]
 framework = "fastapi"
 mcp = true
+mcp_tools = ["latest_report", "report_history"]
 ```
+
+The optional `mcp_tools` list explicitly publishes up to 32 read-only analytical tool names, visible to callers with explicit app access. It is read from the serving bundle and does not wake the app. Declaring a name does not yet enable invocation through the platform endpoint.
 
 This is an explicit declaration of a Streamable HTTP endpoint at `/mcp`,
 not a platform tool registration or an assertion that the endpoint is healthy.

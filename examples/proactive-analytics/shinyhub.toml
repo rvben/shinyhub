@@ -3,6 +3,7 @@ name = "Proactive operations reports"
 description = "Synthetic daily checks, report inbox and read-only MCP."
 framework = "fastapi"
 mcp = true
+mcp_tools = ["latest_report", "report_history"]
 
 [[schedule]]
 name = "daily-report"

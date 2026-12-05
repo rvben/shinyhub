@@ -50,7 +50,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bundle, "shinyhub.toml"), []byte("[app]\nmcp = true\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(bundle, "shinyhub.toml"), []byte("[app]\nmcp = true\nmcp_tools = [\"latest_report\"]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CreateDeployment(db.CreateDeploymentParams{AppID: private.ID, Version: "live", BundleDir: bundle}); err != nil {
@@ -106,7 +106,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	}
 	endpoint := call(own, "app_mcp_endpoint", map[string]any{"slug": private.Slug})
 	raw, _ = json.Marshal(endpoint.StructuredContent)
-	if endpoint.IsError || !bytes.Contains(raw, []byte(`"endpoint":"/app/private-report/mcp"`)) {
+	if endpoint.IsError || !bytes.Contains(raw, []byte(`"endpoint":"/app/private-report/mcp"`)) || !bytes.Contains(raw, []byte(`"tools":["latest_report"]`)) {
 		t.Fatalf("published endpoint: %s", raw)
 	}
 	other := connect(otherToken)
@@ -122,6 +122,18 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	raw, _ = json.Marshal(endpoint.StructuredContent)
 	if endpoint.IsError || !bytes.Contains(raw, []byte(`"status":"unavailable"`)) {
 		t.Fatalf("unpublished endpoint: %s", raw)
+	}
+	publicApp, err := store.GetAppBySlug("public-report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateDeployment(db.CreateDeploymentParams{AppID: publicApp.ID, Version: "live", BundleDir: bundle}); err != nil {
+		t.Fatal(err)
+	}
+	endpoint = call(other, "app_mcp_endpoint", map[string]any{"slug": "public-report"})
+	raw, _ = json.Marshal(endpoint.StructuredContent)
+	if endpoint.IsError || !bytes.Contains(raw, []byte(`"status":"declared"`)) || !bytes.Contains(raw, []byte(`"tools":null`)) {
+		t.Fatalf("public endpoint disclosed explicit-only tools: %s", raw)
 	}
 	for _, slug := range []string{"private-report", "public-report", "not-found"} {
 		if !call(other, "schedule_status", map[string]any{"slug": slug}).IsError {

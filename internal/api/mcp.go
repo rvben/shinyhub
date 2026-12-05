@@ -51,8 +51,9 @@ type mcpSchedulePage struct {
 }
 
 type mcpEndpoint struct {
-	Status   string  `json:"status"`
-	Endpoint *string `json:"endpoint"`
+	Status   string   `json:"status"`
+	Endpoint *string  `json:"endpoint"`
+	Tools    []string `json:"tools"`
 }
 
 // Read the published bundle only. A missing or unreadable bundle cannot
@@ -98,7 +99,7 @@ func (s *Server) appMCPEndpoint(app *db.App) (mcpEndpoint, error) {
 		return mcpEndpoint{Status: "not_declared"}, nil
 	}
 	endpoint := s.cfg.Server.AppOrigin + "/app/" + app.Slug + "/mcp"
-	return mcpEndpoint{Status: "declared", Endpoint: &endpoint}, nil
+	return mcpEndpoint{Status: "declared", Endpoint: &endpoint, Tools: append([]string{}, manifest.App.MCPTools...)}, nil
 }
 
 func (s *Server) mcpHandler() http.Handler {
@@ -178,6 +179,13 @@ func (s *Server) mcpHandler() http.Handler {
 				out, err := s.appMCPEndpoint(app)
 				if err != nil {
 					return nil, mcpEndpoint{}, errors.New("could not inspect serving bundle")
+				}
+				explicit, err := s.hasExplicitAccess(u, app)
+				if err != nil {
+					return nil, mcpEndpoint{}, errors.New("could not check analytical tool access")
+				}
+				if !explicit {
+					out.Tools = nil
 				}
 				return nil, out, nil
 			})

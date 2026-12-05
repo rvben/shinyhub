@@ -1289,3 +1289,26 @@ func TestSparseManifestRestrictsDeclarations(t *testing.T) {
 		t.Fatalf("sparse settings not accepted: %+v %v", parsed, err)
 	}
 }
+
+func TestManifestMCPTools(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		valid       bool
+	}{
+		{"explicit", "[app]\nmcp=true\nmcp_tools=['latest_report','report_history']", true},
+		{"legacy", "[app]\nmcp=true", true},
+		{"disabled", "[app]\nmcp_tools=['latest_report']", false},
+		{"duplicate", "[app]\nmcp=true\nmcp_tools=['latest_report','latest_report']", false},
+		{"invalid", "[app]\nmcp=true\nmcp_tools=['../report']", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := ParseManifest([]byte(tc.input))
+			if (err == nil) != tc.valid {
+				t.Fatalf("manifest=%v error=%v", m, err)
+			}
+			if tc.name == "explicit" && (len(m.App.MCPTools) != 2 || m.App.MCPTools[0] != "latest_report") {
+				t.Fatalf("tools: %v", m.App.MCPTools)
+			}
+		})
+	}
+}
