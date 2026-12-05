@@ -35,9 +35,10 @@ type mcpAppQuery struct {
 }
 
 type mcpAnalyticsApp struct {
-	Slug  string   `json:"slug"`
-	Name  string   `json:"name"`
-	Tools []string `json:"tools"`
+	Slug         string            `json:"slug"`
+	Name         string            `json:"name"`
+	Tools        []string          `json:"tools"`
+	Descriptions map[string]string `json:"descriptions,omitempty"`
 }
 
 type mcpAnalyticsPage struct {
@@ -62,9 +63,10 @@ type mcpSchedulePage struct {
 }
 
 type mcpEndpoint struct {
-	Status   string   `json:"status"`
-	Endpoint *string  `json:"endpoint"`
-	Tools    []string `json:"tools"`
+	Status       string            `json:"status"`
+	Endpoint     *string           `json:"endpoint"`
+	Tools        []string          `json:"tools"`
+	Descriptions map[string]string `json:"descriptions,omitempty"`
 }
 
 // Read the published bundle only. A missing or unreadable bundle cannot
@@ -110,7 +112,7 @@ func (s *Server) appMCPEndpoint(app *db.App) (mcpEndpoint, error) {
 		return mcpEndpoint{Status: "not_declared"}, nil
 	}
 	endpoint := s.cfg.Server.AppOrigin + "/app/" + app.Slug + "/mcp"
-	return mcpEndpoint{Status: "declared", Endpoint: &endpoint, Tools: append([]string{}, manifest.App.MCPTools...)}, nil
+	return mcpEndpoint{Status: "declared", Endpoint: &endpoint, Tools: append([]string{}, manifest.App.MCPTools...), Descriptions: manifest.App.MCPToolDescriptions}, nil
 }
 
 func (s *Server) mcpHandler() http.Handler {
@@ -170,7 +172,7 @@ func (s *Server) mcpHandler() http.Handler {
 					if len(entry.Tools) == 0 {
 						continue
 					}
-					page.Apps = append(page.Apps, mcpAnalyticsApp{Slug: app.Slug, Name: app.Name, Tools: entry.Tools})
+					page.Apps = append(page.Apps, mcpAnalyticsApp{Slug: app.Slug, Name: app.Name, Tools: entry.Tools, Descriptions: entry.Descriptions})
 				}
 				if len(apps) > 0 && in.Offset < total-len(apps) {
 					next := in.Offset + len(apps)
@@ -234,6 +236,7 @@ func (s *Server) mcpHandler() http.Handler {
 				}
 				if !explicit {
 					out.Tools = nil
+					out.Descriptions = nil
 				}
 				return nil, out, nil
 			})

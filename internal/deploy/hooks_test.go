@@ -1297,6 +1297,8 @@ func TestManifestMCPTools(t *testing.T) {
 	}{
 		{"explicit", "[app]\nmcp=true\nmcp_tools=['latest_report','report_history']", true},
 		{"legacy", "[app]\nmcp=true", true},
+		{"described", "[app]\nmcp=true\nmcp_tools=['latest_report']\n[app.mcp_tool_descriptions]\nlatest_report='Latest latency'", true},
+		{"undeclared description", "[app]\nmcp=true\n[app.mcp_tool_descriptions]\nlatest_report='Latest latency'", false},
 		{"disabled", "[app]\nmcp_tools=['latest_report']", false},
 		{"duplicate", "[app]\nmcp=true\nmcp_tools=['latest_report','latest_report']", false},
 		{"invalid", "[app]\nmcp=true\nmcp_tools=['../report']", false},

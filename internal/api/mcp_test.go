@@ -50,7 +50,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bundle, "shinyhub.toml"), []byte("[app]\nmcp = true\nmcp_tools = [\"latest_report\"]\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(bundle, "shinyhub.toml"), []byte("[app]\nmcp = true\nmcp_tools = [\"latest_report\"]\n[app.mcp_tool_descriptions]\nlatest_report = \"Latest latency report\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CreateDeployment(db.CreateDeploymentParams{AppID: private.ID, Version: "live", BundleDir: bundle}); err != nil {
@@ -111,7 +111,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	}
 	catalog := call(own, "list_analytics", map[string]any{})
 	raw, _ = json.Marshal(catalog.StructuredContent)
-	if catalog.IsError || !bytes.Contains(raw, []byte(`"tools":["latest_report"]`)) || !bytes.Contains(raw, []byte(`"next_offset":null`)) {
+	if catalog.IsError || !bytes.Contains(raw, []byte(`"descriptions":{"latest_report":"Latest latency report"}`)) || !bytes.Contains(raw, []byte(`"tools":["latest_report"]`)) || !bytes.Contains(raw, []byte(`"next_offset":null`)) {
 		t.Fatalf("analytics catalog: %s", raw)
 	}
 	pageOne := call(own, "list_analytics", map[string]any{"limit": 1})
@@ -155,7 +155,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	}
 	endpoint = call(other, "app_mcp_endpoint", map[string]any{"slug": "public-report"})
 	raw, _ = json.Marshal(endpoint.StructuredContent)
-	if endpoint.IsError || !bytes.Contains(raw, []byte(`"status":"declared"`)) || !bytes.Contains(raw, []byte(`"tools":null`)) {
+	if endpoint.IsError || !bytes.Contains(raw, []byte(`"status":"declared"`)) || !bytes.Contains(raw, []byte(`"tools":null`)) || bytes.Contains(raw, []byte("Latest latency report")) {
 		t.Fatalf("public endpoint disclosed explicit-only tools: %s", raw)
 	}
 	for _, slug := range []string{"private-report", "public-report", "not-found"} {

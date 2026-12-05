@@ -126,7 +126,11 @@ analytics <- function(name = "Shiny analytics") {
     attached <<- TRUE
     app
   }
-  manifest_settings <- function() list(mcp = TRUE, mcp_tools = sort(ls(tools)))
+  manifest_settings <- function() {
+    names <- sort(ls(tools))
+    descriptions <- setNames(lapply(names, function(n) tools[[n]]$descriptor$description), names)
+    list(mcp = TRUE, mcp_tools = names, mcp_tool_descriptions = descriptions)
+  }
   list(tool = tool, attach = attach, manifest_settings = manifest_settings)
 }
 

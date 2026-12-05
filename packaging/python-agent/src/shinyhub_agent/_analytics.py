@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable
 import os
+from inspect import getdoc
 
 
 def analytical_result(
@@ -48,6 +49,7 @@ class Analytics:
         self._server = FastMCP(name, stateless_http=True, json_response=True,
                                max_request_body_size=16384)
         self._names: set[str] = set()
+        self._descriptions: dict[str, str] = {}
         self._attached = False
 
     def tool(self, function: Callable[..., Any]) -> Callable[..., Any]:
@@ -59,17 +61,20 @@ class Analytics:
             raise RuntimeError("Register analytical tools before attaching the app")
         if not NAME.fullmatch(function.__name__) or function.__name__ in self._names:
             raise ValueError("Analytical tools need unique lower-case names")
-        if not function.__doc__ or not function.__doc__.strip():
+        description = getdoc(function)
+        if not description or len(description.encode("utf-8")) > 2000:
             raise ValueError("Analytical tools need a description")
         self._server.tool(annotations=ToolAnnotations(
             readOnlyHint=True, destructiveHint=False, idempotentHint=True,
             openWorldHint=False), structured_output=True)(function)
         self._names.add(function.__name__)
+        self._descriptions[function.__name__] = description
         return function
 
     def manifest_settings(self) -> dict[str, Any]:
         """Return the app manifest settings for the explicitly registered tools."""
-        return {"mcp": True, "mcp_tools": sorted(self._names)}
+        return {"mcp": True, "mcp_tools": sorted(self._names),
+                "mcp_tool_descriptions": dict(sorted(self._descriptions.items()))}
 
     def attach(self, app: Any) -> Any:
         """Attach /mcp to a Shiny App while preserving its lifecycle."""
