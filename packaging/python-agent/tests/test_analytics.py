@@ -20,6 +20,9 @@ def test_publication_preserves_shiny_app_and_uses_real_mcp_protocol():
     def not_registered():
         raise AssertionError("Unregistered functions must not execute")
 
+    assert analytics.manifest_settings() == {
+        "mcp": True, "mcp_tools": ["current_latency"]
+    }
     app = analytics.attach(App(ui.page_fluid("Dashboard"), lambda input: None))
     assert current_latency()["value"] == 148
 

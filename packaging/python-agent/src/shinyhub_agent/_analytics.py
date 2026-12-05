@@ -67,6 +67,10 @@ class Analytics:
         self._names.add(function.__name__)
         return function
 
+    def manifest_settings(self) -> dict[str, Any]:
+        """Return the app manifest settings for the explicitly registered tools."""
+        return {"mcp": True, "mcp_tools": sorted(self._names)}
+
     def attach(self, app: Any) -> Any:
         """Attach /mcp to a Shiny App while preserving its lifecycle."""
         from starlette.routing import Route

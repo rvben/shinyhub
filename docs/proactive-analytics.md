@@ -112,6 +112,10 @@ mcp = true
 mcp_tools = ["latest_report", "report_history"]
 ```
 
+The Python registry offers `analytics.manifest_settings()` and the R registry
+offers `registry$manifest_settings()` to obtain the corresponding manifest values
+from registered functions. Use these values when preparing the deployment manifest.
+
 The optional `mcp_tools` list explicitly publishes up to 32 read-only analytical tool names, visible to callers with explicit app access. It is read from the serving bundle and does not wake the app. Declaring a name does not yet enable invocation through the platform endpoint.
 
 This is an explicit declaration of a Streamable HTTP endpoint at `/mcp`,

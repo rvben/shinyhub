@@ -126,7 +126,8 @@ analytics <- function(name = "Shiny analytics") {
     attached <<- TRUE
     app
   }
-  list(tool = tool, attach = attach)
+  manifest_settings <- function() list(mcp = TRUE, mcp_tools = sort(ls(tools)))
+  list(tool = tool, attach = attach, manifest_settings = manifest_settings)
 }
 
 #' Build an analytical result with source provenance
