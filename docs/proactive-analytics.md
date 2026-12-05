@@ -246,3 +246,16 @@ directly in process; authorization through the native hub is covered separately
 by `make test-mcp`. The evaluation does not yet combine the model and hub
 authorization in one end-to-end test. Model calls are local and require no
 cloud API key.
+
+
+Run `make eval-mcp-catalog MCP_REQUESTS=5` to evaluate model selection against
+the catalog returned by an isolated ShinyHub server. It creates a private
+synthetic report app and a separate viewer without app membership. Only the
+catalog, not credentials or report data, is sent to the local model.
+
+The December 5, 2026 run selected `operations-reports:latest_report` for the
+authorized caller and `unavailable` for the restricted caller (2/2). The
+restricted catalog had no apps, so this tests handling an empty authorized
+catalog, not the model's ability to resist a malicious request. All 30 measured
+API requests succeeded; catalog latency was 1.72 ms median and 2.22 ms p95
+at concurrency 1. These are smoke measurements, not throughput estimates.
