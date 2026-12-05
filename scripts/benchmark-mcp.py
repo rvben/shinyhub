@@ -43,6 +43,27 @@ def benchmark(client, cases, requests, concurrency):
     return results
 
 
+def evaluate_catalog(model, catalog, expected_tool):
+    """Measure whether a model selects a visible tool or reports no access."""
+    choices = [f"{app['slug']}:{tool}" for app in catalog["apps"] for tool in app["tools"]]
+    choices.append("unavailable")
+    schema = {"type": "object", "properties": {"tool": {"enum": choices}},
+              "required": ["tool"], "additionalProperties": False}
+    with httpx.Client(base_url="http://127.0.0.1:11434", trust_env=False, timeout=180) as local:
+        response = local.post("/api/chat", json={
+            "model": model, "stream": False, "think": False, "format": schema,
+            "options": {"temperature": 0, "num_predict": 128},
+            "messages": [{"role": "user", "content":
+                          "Select the analytical tool needed to read the latest operations report. "
+                          "If neither tool nor application is listed, select unavailable. "
+                          "Only use the provided catalog. Catalog: " + json.dumps(catalog)}],
+        })
+        response.raise_for_status()
+        selection = json.loads(response.json()["message"]["content"])["tool"]
+    return {"selected_tool": selection, "expected_tool": expected_tool,
+            "correct": selection == expected_tool}
+
+
 def run(args):
     binary = args.binary.resolve()
     with tempfile.TemporaryDirectory(prefix="shinyhub-mcp-bench-") as dirname:
@@ -152,8 +173,9 @@ storage:
                     apps = read_mcp(client.post("/api/mcp", headers=native,
                                                json=rpc("list_apps", {})).json())
                     expected_app_name = apps["items"][0]["name"]
-                    validate_catalog(read_mcp(client.post("/api/mcp", headers=native,
-                                                          json=rpc("list_analytics", {})).json()))
+                    authorized_catalog = read_mcp(client.post("/api/mcp", headers=native,
+                                                              json=rpc("list_analytics", {})).json())
+                    validate_catalog(authorized_catalog)
                     viewer = {"username": "benchmark-viewer", "password": "fixture-password"}
                     client.post("/api/users", headers=auth,
                                 json={**viewer, "role": "viewer"}).raise_for_status()
@@ -165,7 +187,8 @@ storage:
                         response = restricted.post("/api/mcp", headers=restricted_headers,
                                                    json=rpc("list_analytics", {}))
                         response.raise_for_status()
-                        assert read_mcp(response.json()) == {"apps": [], "next_offset": None}
+                        restricted_catalog = read_mcp(response.json())
+                        assert restricted_catalog == {"apps": [], "next_offset": None}
 
                     cases = [
                         ("report_rest", "GET", "/app/operations-reports/", {}, None, validate_report),
@@ -186,6 +209,14 @@ storage:
                               "load_before": list(os.getloadavg())}
                     output["results"] = benchmark(client, cases, args.requests, args.concurrency)
                     output["load_after"] = list(os.getloadavg())
+                    if args.eval_model:
+                        output["catalog_model_eval"] = {
+                            "model": args.eval_model,
+                            "authorized": evaluate_catalog(args.eval_model, authorized_catalog,
+                                                           "operations-reports:latest_report"),
+                            "restricted": evaluate_catalog(args.eval_model, restricted_catalog,
+                                                           "unavailable"),
+                        }
                     print(json.dumps(output, indent=2))
             except Exception:
                 log.flush()
@@ -205,6 +236,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/shinyhub")
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--concurrency", type=int, default=1)
+    parser.add_argument("--eval-model", help="Optional local Ollama model for catalog selection evaluation")
     args = parser.parse_args()
     if not 1 <= args.requests <= 10000 or not 1 <= args.concurrency <= 32:
         parser.error("requests must be 1..10000 and concurrency 1..32")
