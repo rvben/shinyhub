@@ -44,7 +44,7 @@ def benchmark(client, cases, requests, concurrency):
 
 
 def run(args):
-    binary = ROOT / "bin/shinyhub"
+    binary = args.binary.resolve()
     with tempfile.TemporaryDirectory(prefix="shinyhub-mcp-bench-") as dirname:
         work = Path(dirname)
         with socket.socket() as sock:
@@ -174,6 +174,7 @@ storage:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=ROOT / "bin/shinyhub")
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--concurrency", type=int, default=1)
     args = parser.parse_args()

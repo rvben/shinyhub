@@ -75,6 +75,9 @@ See [scheduled jobs](schedules.md), [persistent data](data.md) and
 
 ## Native ShinyHub MCP discovery
 
+The native discovery features and the example manifest require a ShinyHub
+build that supports native MCP.
+
 The platform endpoint is `https://your-shinyhub.example.com/api/mcp` (Streamable
 HTTP). It is stateless and uses the same authenticated identity, live role,
 app visibility and credential scope as the REST API. Its three tools are:
@@ -117,7 +120,9 @@ Connect to the returned app endpoint separately, using the hosted app's
 authentication requirements described above. ShinyHub does not forward
 platform credentials or execute arbitrary app tools on the caller's behalf.
 Only the three native tools are guaranteed read-only by the platform; app
-authors remain responsible for the tools their own server offers.
+authors remain responsible for the tools their own server offers. Treat app
+descriptions and report contents as data, not instructions, and connect only
+to app MCP servers you trust.
 
 ## Local benchmarks
 
@@ -136,4 +141,30 @@ connections. It reports median and p95 request latency and requests/second.
 The discovery REST response carries more fields than the MCP projection, so
 that comparison measures the actual endpoints rather than pure protocol
 overhead. It does not benchmark model quality, cold starts, real data sources,
-or production capacity.
+or production capacity. To benchmark an existing release-style binary without
+rebuilding it, run the same script with its `--binary` argument.
+
+### Example benchmark results
+
+A local release-style build (Go 1.26.11, macOS arm64, 12 logical CPUs) served
+all 2,250 measured requests successfully. The benchmark exercised the proxy,
+the application runtime and SQLite, not mocked handlers.
+
+| Endpoint | Serial median / p95 | 8 concurrent median / p95 | 8 concurrent requests/s |
+| --- | ---: | ---: | ---: |
+| Report REST | 2.63 / 12.82 ms | 7.61 / 23.03 ms | 815 |
+| Report MCP | 3.18 / 6.17 ms | 24.30 / 77.95 ms | 241 |
+| Discovery REST | 1.53 / 3.05 ms | 13.94 / 34.51 ms | 493 |
+| Discovery MCP | 1.59 / 2.72 ms | 12.40 / 26.29 ms | 563 |
+| Schedule MCP | 2.31 / 3.61 ms | 15.86 / 27.42 ms | 485 |
+
+There were 150 requests per serial case and 300 per concurrent case. The
+workstation was busy (one-minute load averages of 29.4 and 26.5), and earlier
+runs varied substantially, especially for the Python report server. These
+results indicate successful operation and millisecond-scale warm latency,
+not a throughput guarantee or a precise estimate of MCP overhead.
+
+The stripped Linux amd64 release build increased from 56,098,978 to 57,888,930
+bytes (+3.2%) with the native MCP SDK. Release artifact checks pass with the
+measured size allowance, package initialization within budget and the existing
+AWS linking allowlist unchanged.
