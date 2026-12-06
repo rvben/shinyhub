@@ -303,9 +303,7 @@ func TestServeHTTP_GateBindsNothing(t *testing.T) {
 	p.SetSpawnFunc(func(slug string, slotID int) { spawns.Add(1) })
 
 	// A long park TTL makes any accidental parking observable as elapsed time.
-	saveTTL := renderParkTTL
-	defer func() { renderParkTTL = saveTTL }()
-	renderParkTTL = 10 * time.Second
+	p.SetRenderParkTTL(10 * time.Second)
 
 	runtime.GC()
 	before := runtime.NumGoroutine()

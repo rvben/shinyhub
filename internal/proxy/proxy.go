@@ -690,6 +690,12 @@ type Proxy struct {
 	// serving via SetRenderLimiterFactory; read under appLimitersMu.
 	renderLimiterFactory func(renderSeconds float64) *admission.AppLimiter
 
+	// renderParkTTL is the configured park TTL; nil selects the package
+	// default, and a configured zero sheds without parking (see parkTTL).
+	renderParkTTL atomic.Pointer[time.Duration]
+	// renderParkInterval is a duration in nanoseconds; zero selects the
+	// package default (see parkInterval).
+	renderParkInterval atomic.Int64
 	// renderPark bounds parked render-paced upgrades; nil means unlimited (and
 	// is the default until wired). Guarded internally.
 	renderPark     atomic.Pointer[parkBudget]

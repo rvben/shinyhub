@@ -61,13 +61,14 @@ const (
 
 // overlaySnippet renders the <script> tag for slug. Only attributes vary per
 // app; the body between the tags is always overlayScript verbatim, which is
-// what keeps one CSP hash valid everywhere.
-func overlaySnippet(slug string) string {
+// what keeps one CSP hash valid everywhere. retrySeconds is the Retry-After
+// advice the overlay shows while the app is at capacity.
+func overlaySnippet(slug, retrySeconds string) string {
 	readyURL := "/app/" + slug + readySuffix
 	return `<script id="shinyhub-status-overlay-loader"` +
 		` data-ready-url="` + html.EscapeString(readyURL) + `"` +
 		` data-poll-ms="` + strconv.Itoa(overlayPollMS) + `"` +
-		` data-retry-seconds="` + renderRetryAfter() + `"` +
+		` data-retry-seconds="` + html.EscapeString(retrySeconds) + `"` +
 		` data-max-polls="` + strconv.Itoa(overlayMaxPolls) + `">` +
 		overlayScript +
 		`</script>`
@@ -88,8 +89,8 @@ type pageScript struct {
 }
 
 // overlayPageScript is the status overlay as an injectable script.
-func overlayPageScript(slug string) pageScript {
-	return pageScript{render: func() string { return overlaySnippet(slug) }, cspHash: overlayCSPHash}
+func overlayPageScript(slug, retrySeconds string) pageScript {
+	return pageScript{render: func() string { return overlaySnippet(slug, retrySeconds) }, cspHash: overlayCSPHash}
 }
 
 // navPageScript is the app switcher as an injectable script.
@@ -489,7 +490,7 @@ func (p *Proxy) pageScriptsFor(r *http.Request, slug string, deploymentID int64)
 		scripts = append(scripts, *support)
 	}
 	if p.statusOverlay.Load() {
-		scripts = append(scripts, overlayPageScript(slug))
+		scripts = append(scripts, overlayPageScript(slug, p.renderRetryAfter()))
 	}
 	if nav := p.appNav.Load(); nav != nil && support == nil {
 		cacheOrigin, _ := r.Context().Value(appNavCacheOriginKey{}).(string)

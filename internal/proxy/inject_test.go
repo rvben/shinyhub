@@ -78,7 +78,7 @@ func TestInjectedVersionSwitchPolicyUsesTheServedGeneration(t *testing.T) {
 // overlayOnly is the injection set for a proxy with just the status overlay
 // enabled, which is what most of these tests exercise.
 func overlayOnly(slug string) func(*http.Request) []pageScript {
-	return func(*http.Request) []pageScript { return []pageScript{overlayPageScript(slug)} }
+	return func(*http.Request) []pageScript { return []pageScript{overlayPageScript(slug, "2")} }
 }
 
 // appPageLoad is the request shape ServeHTTP forwards for a top-level browser
@@ -130,7 +130,7 @@ func TestOverlayCSPHash_MatchesEmbeddedScript(t *testing.T) {
 
 	// And the hash covers the script body exactly: the snippet must place the
 	// hashed bytes between the tags, with nothing appended inside them.
-	snippet := overlaySnippet("demo")
+	snippet := overlaySnippet("demo", "2")
 	openEnd := strings.Index(snippet, ">")
 	if openEnd < 0 {
 		t.Fatalf("snippet has no opening tag: %q", snippet)
@@ -167,8 +167,8 @@ func TestInjectedScripts_StayWithinInlineBudget(t *testing.T) {
 func TestOverlaySnippet_PerAppValuesRideOnAttributes(t *testing.T) {
 	// One CSP hash admits the overlay fleet-wide only while the script text is
 	// byte-identical for every app. Anything per-app must be an attribute.
-	a := overlaySnippet("alpha")
-	b := overlaySnippet("beta")
+	a := overlaySnippet("alpha", "2")
+	b := overlaySnippet("beta", "2")
 	if strings.Contains(overlayScript, "alpha") || strings.Contains(overlayScript, "/app/") {
 		t.Fatal("overlay script embeds a per-app value; it must read one from data-*")
 	}
@@ -189,7 +189,7 @@ func TestOverlaySnippet_EscapesSlugIntoTheAttribute(t *testing.T) {
 	// Slugs are validated elsewhere, so this is defence in depth rather than a
 	// live hole: a slug that could close the attribute would let an app author
 	// inject markup into every page ShinyHub serves for it.
-	got := overlaySnippet(`x" onload="evil()`)
+	got := overlaySnippet(`x" onload="evil()`, "2")
 	if strings.Contains(got, `onload="evil()`) {
 		t.Fatalf("slug escaped its attribute: %s", got[:min(200, len(got))])
 	}

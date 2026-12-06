@@ -87,18 +87,38 @@ func (b *parkBudget) release(slug string) {
 	}
 }
 
-// renderParkTTL bounds how long a render-paced upgrade parks before it is shed.
-// It must stay well below the client heartbeat timeout: parking past it would
-// manufacture the disconnect this feature prevents. renderParkInterval is the
-// re-check cadence. Vars so tests can shorten them.
-var (
-	renderParkTTL      = 2 * time.Second
-	renderParkInterval = 100 * time.Millisecond
+// defaultRenderParkTTL bounds how long a render-paced upgrade parks before it
+// is shed when no TTL is configured. It must stay well below the client
+// heartbeat timeout: parking past it would manufacture the disconnect this
+// feature prevents. defaultRenderParkInterval is the re-check cadence.
+const (
+	defaultRenderParkTTL      = 2 * time.Second
+	defaultRenderParkInterval = 100 * time.Millisecond
 )
 
-// SetRenderParkTTL sets how long a render-paced upgrade parks before it is
-// shed. Safe to call at startup before serving.
-func (p *Proxy) SetRenderParkTTL(d time.Duration) { renderParkTTL = d }
+// SetRenderParkTTL sets how long a render-paced upgrade parks on this proxy
+// before it is shed. Zero or a negative value is kept as zero, not replaced by
+// the default: such an upgrade is shed at its first capacity re-check.
+func (p *Proxy) SetRenderParkTTL(d time.Duration) {
+	d = max(0, d)
+	p.renderParkTTL.Store(&d)
+}
+
+// parkTTL is the configured park TTL, or the default when none was ever set.
+func (p *Proxy) parkTTL() time.Duration {
+	if d := p.renderParkTTL.Load(); d != nil {
+		return *d
+	}
+	return defaultRenderParkTTL
+}
+
+// parkInterval is the cadence at which a parked request re-checks capacity.
+func (p *Proxy) parkInterval() time.Duration {
+	if d := time.Duration(p.renderParkInterval.Load()); d > 0 {
+		return d
+	}
+	return defaultRenderParkInterval
+}
 
 // chargeRenderAdmission charges one token for a WebSocket upgrade about to be
 // forwarded to slug's backend. It returns true when the upgrade may proceed
@@ -177,8 +197,8 @@ func (p *Proxy) chargeRenderAdmission(rec http.ResponseWriter, r *http.Request, 
 		}
 		defer budget.release(slug)
 	}
-	deadline := time.Now().Add(renderParkTTL)
-	ticker := time.NewTicker(renderParkInterval)
+	deadline := time.Now().Add(p.parkTTL())
+	ticker := time.NewTicker(p.parkInterval())
 	defer ticker.Stop()
 	for {
 		select {
@@ -214,8 +234,8 @@ func (p *Proxy) watermarkAdmits() bool {
 // render-admission rejection. It tracks the configured park TTL rather than a
 // magic constant, rounded up with a floor of 1 because Retry-After has no
 // sub-second form and 0 would advise an immediate retry that is certain to fail.
-func renderRetryAfter() string {
-	retry := int((renderParkTTL + time.Second - 1) / time.Second)
+func (p *Proxy) renderRetryAfter() string {
+	retry := int((p.parkTTL() + time.Second - 1) / time.Second)
 	if retry < 1 {
 		retry = 1
 	}
@@ -226,7 +246,7 @@ func renderRetryAfter() string {
 // caller does not forward. It records the reject for the access log and metrics.
 func (p *Proxy) shedRender(rec http.ResponseWriter, slug string, reason RejectReason) bool {
 	p.recordReject(rec, slug, reason, true)
-	rec.Header().Set("Retry-After", renderRetryAfter())
+	rec.Header().Set("Retry-After", p.renderRetryAfter())
 	http.Error(rec, MsgPoolSaturated, http.StatusServiceUnavailable)
 	return false
 }
@@ -299,7 +319,7 @@ func (p *Proxy) renderGateBlocks(r *http.Request, slug string) bool {
 // mutex and may call an injected recorder.
 func (p *Proxy) serveRenderWaitPage(rec http.ResponseWriter, r *http.Request, slug string) {
 	p.recordReject(rec, slug, ReasonRenderDeferred, true)
-	rec.Header().Set("Retry-After", renderRetryAfter())
+	rec.Header().Set("Retry-After", p.renderRetryAfter())
 	writeWaitPage(rec, http.StatusServiceUnavailable, p.decorateAppPage(waitingPage, slug, r))
 }
 
@@ -320,7 +340,7 @@ func (p *Proxy) waitForRenderPage(r *http.Request, slug string) bool {
 	defer budget.release(slug)
 	deadline := time.NewTimer(ttl)
 	defer deadline.Stop()
-	tick := time.NewTicker(max(time.Millisecond, min(renderParkInterval, ttl/10)))
+	tick := time.NewTicker(max(time.Millisecond, min(p.parkInterval(), ttl/10)))
 	defer tick.Stop()
 	for {
 		if r.Context().Err() != nil || p.Draining() {
