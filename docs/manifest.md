@@ -216,7 +216,11 @@ at `/mcp`. The native discovery tool reads this declaration from the serving
 bundle and returns the app's endpoint to callers who can view it. Omission
 means the app does not declare an endpoint. The declaration does not start a
 new server, change app visibility, or grant credentials to the hosted app.
-See [proactive analytics with MCP](proactive-analytics.md#native-shinyhub-mcp-discovery).
+List explicitly published read-only functions in `mcp_tools`. To offer a
+one-call report export, set `mcp_snapshot_tool` to one of those names. The
+function must accept an empty arguments object and return structured JSON.
+ShinyHub reads the designation from the serving deployment and calls the
+function with the viewer's app identity. See [the instance MCP endpoint](proactive-analytics.md#instance-mcp-endpoint).
 
 ### `[app] command`
 

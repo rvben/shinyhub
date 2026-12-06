@@ -35,10 +35,11 @@ type mcpAppQuery struct {
 }
 
 type mcpAnalyticsApp struct {
-	Slug         string            `json:"slug"`
-	Name         string            `json:"name"`
-	Tools        []string          `json:"tools"`
-	Descriptions map[string]string `json:"descriptions,omitempty"`
+	HasReportSnapshot bool              `json:"has_report_snapshot,omitempty"`
+	Slug              string            `json:"slug"`
+	Name              string            `json:"name"`
+	Tools             []string          `json:"tools"`
+	Descriptions      map[string]string `json:"descriptions,omitempty"`
 }
 
 type mcpAnalyticsPage struct {
@@ -64,6 +65,7 @@ type mcpSchedulePage struct {
 
 type mcpEndpoint struct {
 	deploymentID int64
+	snapshotTool string
 	Status       string            `json:"status"`
 	Endpoint     *string           `json:"endpoint"`
 	Tools        []string          `json:"tools"`
@@ -113,7 +115,14 @@ func (s *Server) appMCPEndpoint(app *db.App) (mcpEndpoint, error) {
 		return mcpEndpoint{Status: "not_declared"}, nil
 	}
 	endpoint := s.cfg.Server.AppOrigin + "/app/" + app.Slug + "/mcp"
-	return mcpEndpoint{deploymentID: dep.ID, Status: "declared", Endpoint: &endpoint, Tools: append([]string{}, manifest.App.MCPTools...), Descriptions: manifest.App.MCPToolDescriptions}, nil
+	return mcpEndpoint{
+		deploymentID: dep.ID,
+		snapshotTool: manifest.App.MCPSnapshotTool,
+		Status:       "declared",
+		Endpoint:     &endpoint,
+		Tools:        append([]string{}, manifest.App.MCPTools...),
+		Descriptions: manifest.App.MCPToolDescriptions,
+	}, nil
 }
 
 func (s *Server) mcpHandler() http.Handler {
@@ -173,7 +182,11 @@ func (s *Server) mcpHandler() http.Handler {
 					if len(entry.Tools) == 0 {
 						continue
 					}
-					page.Apps = append(page.Apps, mcpAnalyticsApp{Slug: app.Slug, Name: app.Name, Tools: entry.Tools, Descriptions: entry.Descriptions})
+					page.Apps = append(page.Apps, mcpAnalyticsApp{
+						Slug: app.Slug, Name: app.Name,
+						Tools: entry.Tools, Descriptions: entry.Descriptions,
+						HasReportSnapshot: entry.snapshotTool != "",
+					})
 				}
 				if len(apps) > 0 && in.Offset < total-len(apps) {
 					next := in.Offset + len(apps)

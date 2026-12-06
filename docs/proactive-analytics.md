@@ -48,19 +48,20 @@ draft bundles cannot declare schedules.
 
 The Streamable HTTP endpoint is
 `https://your-shinyhub.example.com/app/operations-reports/mcp`.
-It supports two read-only tools:
+It publishes these read-only tools.
 
 | Tool | Result |
 | --- | --- |
 | `latest_report` | Latest report or explicit unavailable status |
 | `report_history` | Bounded history, including new exception notifications |
+| `compare_report_dates` | Two dated metric values, their units and provenance, and the difference between them |
 
 The reports and the HTTP API read exactly the same published data. There are no
 tools to edit reports, launch schedules, execute code, or read arbitrary files.
 The MCP server does not store client sessions.
 
 Keep the example private. Use the instance endpoint below to discover and call
-both tools with one connection. Clients connecting directly to the hosted
+the tools with one connection. Clients connecting directly to the hosted
 app endpoint need an authorized ShinyHub browser session.
 
 For real data, replace the synthetic producer with an authorized data source,
@@ -85,6 +86,7 @@ app visibility and credential scope as the REST API. Its tools are:
 | `list_analytics` | optional `limit` (1 to 100), `offset` | Apps with explicitly published analytical tools, filtered to explicit access; follow `next_offset` even when the current page has no tools |
 | `describe_analytics` | `slug`, `tool` | The published function's input schema |
 | `call_analytics` | `slug`, `tool`, optional `arguments` object | The published function's structured result, including any source metadata it supplies |
+| `get_report_snapshot` | `slug` | The app's designated structured report export |
 | `schedule_status` | `slug` | Schedule names, enabled flags and the last run and success timestamps |
 | `app_mcp_endpoint` | `slug` | The declared MCP URL for the serving bundle, or an explicit unavailable/not-declared result |
 
@@ -116,7 +118,8 @@ App authors can advertise their own MCP endpoint by declaring:
 [app]
 framework = "fastapi"
 mcp = true
-mcp_tools = ["latest_report", "report_history"]
+mcp_tools = ["latest_report", "report_history", "compare_report_dates"]
+mcp_snapshot_tool = "report_history"
 ```
 
 The Python registry offers `analytics.manifest_settings()` and the R registry
@@ -127,6 +130,21 @@ List up to 32 read-only analytical functions in `mcp_tools`. The optional
 `[app.mcp_tool_descriptions]` table maps names to descriptions. ShinyHub reads
 the serving bundle for discovery without waking the app. A pending deployment
 does not change the catalog.
+
+For a question about a known dashboard, pass the slug from its
+`/app/<slug>/` link to `get_report_snapshot`. For example, a client opened
+from `/app/operations-reports/` can call the instance tool with
+`{"slug":"operations-reports"}`. One request returns the same report object
+as the example's authorized `/reports` export. The app author designates
+the zero-required-argument function with `mcp_snapshot_tool`.
+`list_analytics` advertises `has_report_snapshot: true` for eligible apps.
+
+If the snapshot result has `isError: true` and its `structuredContent` is
+`{"status":"unavailable","retryable":false}`, stop this lookup and tell the
+user the report is unavailable. The same result covers a missing app, denied
+access, and a serving bundle without a snapshot designation. An upstream
+failure has its own error. Check `isError` first because a successful export
+can contain app-defined fields named `status` or `retryable`.
 
 For example, after finding the `operations-reports` app with `list_analytics`,
 call `call_analytics` with the following arguments on the same connection.

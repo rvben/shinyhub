@@ -59,7 +59,12 @@ func TestMCPAnalyticsRejectsIncompleteUpstreamResponses(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
 			})}
-			_, err := s.analyticsRPC(context.Background(), &auth.ContextUser{ID: owner.ID, Role: "developer"}, analyticsTool{"metrics", "summary"}, "tools/call", nil)
+			u := &auth.ContextUser{ID: owner.ID, Role: "developer"}
+			target, err := s.authorizedAnalyticsTarget(u, "metrics")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = target.call(context.Background(), u, "summary", nil)
 			if (err == nil) != tc.wantOK {
 				t.Fatalf("expected success %v, got %v", tc.wantOK, err)
 			}

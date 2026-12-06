@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/rvben/shinyhub/internal/auth"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/db"
 )
 
@@ -52,7 +52,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bundle, "shinyhub.toml"), []byte("[app]\nmcp = true\nmcp_tools = [\"latest_report\"]\n[app.mcp_tool_descriptions]\nlatest_report = \"Latest latency report\"\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(bundle, "shinyhub.toml"), []byte("[app]\nmcp = true\nmcp_tools = [\"latest_report\"]\nmcp_snapshot_tool = \"latest_report\"\n[app.mcp_tool_descriptions]\nlatest_report = \"Latest latency report\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CreateDeployment(db.CreateDeploymentParams{AppID: private.ID, Version: "live", BundleDir: bundle}); err != nil {
@@ -88,7 +88,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 			io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"latest_report","inputSchema":{"type":"object","properties":{"region":{"type":"string"}}}}]}}`)
 			return
 		}
-		if rpc.Method != "tools/call" || rpc.Params.Name != "latest_report" || string(rpc.Params.Arguments["region"]) != `"west"` {
+		if rpc.Method != "tools/call" || rpc.Params.Name != "latest_report" || rpc.Params.Arguments == nil || (len(rpc.Params.Arguments) > 0 && string(rpc.Params.Arguments["region"]) != `"west"`) {
 			t.Error("wrong upstream call")
 		}
 		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"value":null,"source":"daily"}}}`)
@@ -113,7 +113,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	}
 	own := connect(token)
 	tools, err := own.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 6 {
+	if err != nil || len(tools.Tools) != 7 {
 		t.Fatalf("tools: %v %v", tools, err)
 	}
 	for _, tool := range tools.Tools {
@@ -155,7 +155,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	}
 	catalog := call(own, "list_analytics", map[string]any{})
 	raw, _ = json.Marshal(catalog.StructuredContent)
-	if catalog.IsError || !bytes.Contains(raw, []byte(`"descriptions":{"latest_report":"Latest latency report"}`)) || !bytes.Contains(raw, []byte(`"tools":["latest_report"]`)) || !bytes.Contains(raw, []byte(`"next_offset":null`)) {
+	if catalog.IsError || !bytes.Contains(raw, []byte(`"has_report_snapshot":true`)) || !bytes.Contains(raw, []byte(`"descriptions":{"latest_report":"Latest latency report"}`)) || !bytes.Contains(raw, []byte(`"tools":["latest_report"]`)) || !bytes.Contains(raw, []byte(`"next_offset":null`)) {
 		t.Fatalf("analytics catalog: %s", raw)
 	}
 	pageOne := call(own, "list_analytics", map[string]any{"limit": 1})
@@ -267,6 +267,28 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	if !call(scopedApp, "app_mcp_endpoint", map[string]any{"slug": "public-report"}).IsError {
 		t.Fatal("out-of-scope endpoint disclosed")
 	}
+	snapshot := func(session *mcp.ClientSession, slug string) *mcp.CallToolResult {
+		return call(session, "get_report_snapshot", map[string]any{"slug": slug})
+	}
+	unavailable := func(session *mcp.ClientSession, slug string) {
+		t.Helper()
+		before := appCalls.Load()
+		result := snapshot(session, slug)
+		body, _ := json.Marshal(result.StructuredContent)
+		if !result.IsError || string(body) != `{"retryable":false,"status":"unavailable"}` || appCalls.Load() != before {
+			t.Fatalf("expected terminal result without an upstream call, got %s", body)
+		}
+	}
+	before := appCalls.Load()
+	snap := snapshot(own, private.Slug)
+	body, _ := json.Marshal(snap.StructuredContent)
+	if snap.IsError || string(body) != `{"source":"daily","value":null}` || appCalls.Load() != before+1 {
+		t.Fatalf("expected a single snapshot call, got %s", body)
+	}
+	unavailable(other, private.Slug)
+	unavailable(other, "missing")
+	unavailable(other, "public-report")
+	unavailable(scopedApp, "public-report")
 	if _, err := store.CreateDeployment(db.CreateDeploymentParams{AppID: private.ID, Version: "next", BundleDir: pending}); err != nil {
 		t.Fatal(err)
 	}
@@ -275,6 +297,7 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	if endpoint.IsError || !bytes.Contains(raw, []byte(`"status":"not_declared"`)) {
 		t.Fatalf("new declaration: %s", raw)
 	}
+	unavailable(own, private.Slug)
 	// Use a scoped deployment credential with an explicitly empty allowlist.
 	scoped := connect(restrictedEmptyScopeToken(t, srv, store, "admin"))
 	list = call(scoped, "list_apps", map[string]any{})

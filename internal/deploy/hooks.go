@@ -74,6 +74,7 @@ type AppSettings struct {
 	MCP bool `toml:"mcp,omitempty"`
 	// MCPTools explicitly publishes read-only analytical tool names from this bundle.
 	MCPTools            []string          `toml:"mcp_tools,omitempty"`
+	MCPSnapshotTool     string            `toml:"mcp_snapshot_tool,omitempty"`
 	MCPToolDescriptions map[string]string `toml:"mcp_tool_descriptions,omitempty"`
 
 	// VersionSwitch is a per-bundle declaration that registered filters are
@@ -473,6 +474,9 @@ func normalizeAndValidateApp(a *AppSettings) error {
 			return fmt.Errorf("invalid or duplicate mcp_tools name %q", name)
 		}
 		seenTools[name] = true
+	}
+	if a.MCPSnapshotTool != "" && !seenTools[a.MCPSnapshotTool] {
+		return errors.New("mcp_snapshot_tool must name a registered mcp_tools entry")
 	}
 	for name, description := range a.MCPToolDescriptions {
 		if !seenTools[name] || strings.TrimSpace(description) == "" || len(description) > 2000 {
