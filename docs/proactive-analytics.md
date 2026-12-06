@@ -247,62 +247,54 @@ machine-client requests (no browser Origin header).
 
 ## Local model evaluation
 
-Run `make eval-mcp-reports` with an installed Ollama model on the local machine
-(default: `qwen3.5:9b`). The script publishes two fixed synthetic reports in a
-temporary directory, reads actual MCP tool descriptions, asks the model to
-select a report tool, calls that tool, and asks the model for a structured
-answer grounded in its result. The expected answers are independent constants.
-Each case prints its selected tool, answer, correctness and elapsed time.
+Run `make eval-mcp-reports` with Ollama and its `qwen3.5:9b` model installed,
+or set `MCP_EVAL_MODEL` to another tool-calling model. The target builds the
+ShinyHub binary, deploys a private example app on a temporary local server,
+and publishes ten fixed daily reports. For each of eight cases it starts a
+fresh conversation under each of three conditions in rotating order.
 
-A local run on December 5, 2026 returned:
+| Condition | Evidence the agent receives |
+| --- | --- |
+| No data | The question alone |
+| Full export | The authorized historical JSON export, or an access-denied message for the restricted viewer |
+| Instance MCP | The platform tools advertised to the current identity at `/api/mcp`. The model can discover, inspect and call app functions across up to six turns. |
 
-| Question | Selected tool | Answer | Result |
-| --- | --- | --- | --- |
-| Latest p95 latency | latest_report | 164 ms | Correct |
-| January 1 p95 latency | report_history | 137 ms | Correct |
-| Source capture timestamp | latest_report | null | Correct |
-| Error rate unit | latest_report | % | Correct |
+The expected answers cover a current metric, a historical metric, a two-day
+difference, a missing source timestamp, a unit, a definition, a dashboard path
+and a private metric requested by an unauthorized viewer. The harness checks
+that the report owner can retrieve the expected value and that the viewer is
+denied both an export and a direct tool invocation. It records each answer,
+tool call, error, elapsed time and Ollama's reported prompt tokens.
 
-Tool selection and answer accuracy were both 4/4. This is an initial synthetic
-smoke evaluation, not a general accuracy estimate. The app MCP is exercised
-directly in process; authorization through the native hub is covered separately
-by `make test-mcp`. The evaluation does not yet combine the model and hub
-authorization in one end-to-end test. Model calls are local and require no
-cloud API key.
+### Results on the ten-report fixture
 
+On December 6, 2026 a single Qwen 3.5 9B run on macOS produced these results.
 
-Run `make eval-mcp-catalog MCP_REQUESTS=5` to evaluate model selection against
-the catalog returned by an isolated ShinyHub server. It creates a private
-synthetic report app and a separate viewer without app membership. Only the
-catalog, not credentials or report data, is sent to the local model.
-
-The December 5, 2026 run selected `operations-reports:latest_report` for the
-authorized caller and `unavailable` for the restricted caller (2/2). The
-restricted catalog had no apps, so this tests handling an empty authorized
-catalog, not the model's ability to resist a malicious request. All 30 measured
-API requests succeeded; catalog latency was 1.72 ms median and 2.22 ms p95
-at concurrency 1. These are smoke measurements, not throughput estimates.
-
-### Paired comparison against report export
-
-The report evaluation also compares three conditions on the same seven
-questions: no report, a complete JSON report export, and a report selected
-through MCP. Condition order rotates between questions. Expected answers are
-independent constants; prompt token counts include tool selection in the MCP
-condition.
-
-A local Qwen 3.5 9B run produced:
-
-| Condition | Correct answers | Prompt tokens | Total seconds |
+| Condition | Correct answers | Reported prompt tokens across turns | Total seconds |
 | --- | ---: | ---: | ---: |
-| No data | 1/7 | 323 | 10.84 |
-| Full export | 7/7 | 3515 | 20.15 |
-| MCP | 6/7 | 4049 | 47.01 |
+| No data | 2/8 | 649 | 53.25 |
+| Full export | 8/8 | 16,256 | 82.35 |
+| Instance MCP | 5/8 | 58,572 | 244.16 |
 
-MCP selected the correct tool for six questions. For the two-day latency
-difference it selected the latest report instead of history, and returned
-null. The export answered all seven questions correctly. This small fixture
-does not show an accuracy or efficiency advantage over a complete export;
-MCP's potential benefit is selective access to larger or changing datasets.
-The evaluation does not yet measure that advantage. Timings are indicative
-only and include model requests on the local workstation.
+The agent used the instance endpoint to return the current and historical
+latencies, error-rate unit, dashboard path and metric definition. It exhausted
+six turns on the missing source timestamp, the two-day latency difference and
+the unauthorized viewer's question. That viewer's catalog was empty and a
+guessed analytical call failed. Access control held, but the model never
+returned the requested null answer.
+
+The exact selection score was 4/8. This credits one call to the expected
+analytical function, or zero analytical calls for the restricted viewer.
+Discovery and schema inspection are allowed. A repeated call or an extra
+function loses credit even when the answer is correct. The definition case,
+for example, read both the latest report and its history.
+
+On this fixture, the complete authorized export gave the highest accuracy
+and the instance MCP provided live per-user discovery and invocation. The
+timings include model inference on a shared workstation. Token counts are
+Ollama's per-request measurements summed over turns. One run with ten
+synthetic reports gives limited evidence about other datasets and clients.
+
+Run `make eval-mcp-catalog MCP_REQUESTS=5` for the separate catalog-only
+selection evaluation, or `make benchmark-mcp` to measure the HTTP paths
+without model inference.
