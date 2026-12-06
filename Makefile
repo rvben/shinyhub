@@ -290,8 +290,8 @@ MCP_EVAL_MODEL ?= qwen3.5:9b
 eval-mcp-catalog: build
 	uv run --no-project --python '$(PYTHON_VERSION)' --with httpx python scripts/benchmark-mcp.py --requests $(MCP_REQUESTS) --concurrency $(MCP_CONCURRENCY) --eval-model $(MCP_EVAL_MODEL)
 
-eval-mcp-reports:
-	uv run --no-project --python '$(PYTHON_VERSION)' --with-requirements examples/proactive-analytics/requirements.txt --with httpx python scripts/eval-mcp-reports.py --model $(MCP_EVAL_MODEL)
+eval-mcp-reports: build
+	uv run --no-project --python '$(PYTHON_VERSION)' --with httpx python scripts/benchmark-mcp.py --report-eval $(MCP_EVAL_MODEL)
 
 # test-py-agent validates the session-bound adapter and browser protocol.
 test-py-agent: test-py-agent-sdk test-agent-reference test-proactive-analytics

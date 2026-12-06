@@ -108,7 +108,11 @@ storage:
                 cli("login", "--username", "admin", "--password", "admin")
                 cli("deploy", ROOT / "examples/proactive-analytics", "--slug", "operations-reports",
                     "--visibility", "private")
-                cli("schedule", "run", "operations-reports", "daily-report")
+                if args.report_eval:
+                    from mcp_report_eval import seed_reports
+                    seed_reports(work / "data/operations-reports/operations-reports.json")
+                else:
+                    cli("schedule", "run", "operations-reports", "daily-report")
                 deadline = time.monotonic() + 30
                 path = work / "data/operations-reports/operations-reports.json"
                 while not path.is_file() and time.monotonic() < deadline:
@@ -195,10 +199,18 @@ storage:
                         restricted_catalog = read_mcp(response.json())
                         assert restricted_catalog == {"apps": [], "next_offset": None}
 
+                    if args.report_eval:
+                        from mcp_report_eval import evaluate
+                        evaluate(args.report_eval, client, native, restricted_headers)
+                        return
+
                     cases = [
                         ("report_rest", "GET", "/app/operations-reports/", {}, None, validate_report),
                         ("report_mcp", "POST", "/app/operations-reports/mcp", mcp_headers,
                          rpc("latest_report", {}), lambda v: validate_report(read_mcp(v))),
+                        ("report_instance_mcp", "POST", "/api/mcp", native,
+                         rpc("call_analytics", {"slug": "operations-reports", "tool": "latest_report"}),
+                         lambda v: validate_report(read_mcp(v))),
                         ("discovery_rest", "GET", "/api/apps?limit=25", auth, None, validate_app_list),
                         ("discovery_mcp", "POST", "/api/mcp", native, rpc("list_apps", {"limit": 25}),
                          lambda v: validate_app_list(read_mcp(v))),
@@ -251,6 +263,7 @@ if __name__ == "__main__":
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--eval-model", help="Optional local Ollama model for catalog selection evaluation")
+    parser.add_argument("--report-eval", metavar="MODEL", help="Run the paired local agent evaluation")
     args = parser.parse_args()
     if not 1 <= args.requests <= 10000 or not 1 <= args.concurrency <= 32:
         parser.error("requests must be 1..10000 and concurrency 1..32")
