@@ -21,7 +21,7 @@ func TestDesktopCallbackRejectsUnboundRequests(t *testing.T) {
 	const authority = "127.0.0.1:49152"
 	state, code := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	replies := make(chan loopbackReply, 1)
-	handler := loopbackCallback(authority, state, replies)
+	handler := loopbackCallback(authority, state, "https://hub.example", replies)
 	for _, tc := range []struct{ method, host, path, query string }{
 		{"GET", "untrusted.example", "/callback", "state=" + state + "&code=" + code},
 		{"POST", authority, "/callback", "state=" + state + "&code=" + code},
@@ -42,11 +42,11 @@ func TestDesktopCallbackRejectsUnboundRequests(t *testing.T) {
 	for _, query := range []string{"state=" + state + "&error=access_denied", "state=" + state + "&code=" + code} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", "http://"+authority+"/callback?"+query, nil))
-		if w.Code != http.StatusOK || len(replies) != 1 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "https://hub.example/tokens" || len(replies) != 1 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
 			t.Fatalf("valid callback status=%d headers=%v", w.Code, w.Header())
 		}
 		r := <-replies
-		if r.denied != strings.Contains(query, "access_denied") || (!r.denied && r.code != code) || strings.Contains(w.Body.String(), "declined") != r.denied {
+		if r.denied != strings.Contains(query, "access_denied") || (!r.denied && r.code != code) {
 			t.Fatalf("incorrect callback result: %+v", r)
 		}
 	}
@@ -77,6 +77,10 @@ func TestConnectDesktopAuthorization(t *testing.T) {
 			code := strings.Repeat("f", 64)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
+				case "/tokens":
+					if r.URL.RawQuery != "" {
+						t.Error("callback parameters reached the instance")
+					}
 				case "/api/server-info":
 					fmt.Fprint(w, `{"version":"1.7.0","capabilities":{"cli_connect":true,"cli_connect_loopback":true,"cli_connect_device_code":true}}`)
 				case "/api/auth/cli-connect/register":

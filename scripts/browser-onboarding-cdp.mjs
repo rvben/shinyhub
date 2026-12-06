@@ -506,7 +506,7 @@ try {
     if (await evaluate(client, `document.querySelector('#cli-connect-code-input')?.getClientRects().length > 0`)) throw new Error('Desktop sign-in asks for a code');
     await screenshot(client, arg4);
     await click(client, arg3 === 'deny' ? '#cli-desktop-deny' : '#cli-desktop-allow');
-    await waitFor(client, `location.hostname === '127.0.0.1' && location.pathname === '/callback'`, 'the waiting terminal');
+    await waitFor(client, `location.href === ${JSON.stringify(new URL(value).href.split('?')[0])}`, 'the instance token page');
   }
   else if (action === 'revoke') await revoke(client, value, arg1, arg2, arg3);
   else await verifyLogs(client, value, arg1, arg2);

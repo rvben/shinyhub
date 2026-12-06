@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -71,7 +70,7 @@ func desktopAuthorizeCLI(cmd *cobra.Command, host string, timeout time.Duration)
 	}
 	replies := make(chan loopbackReply, 1)
 	server := &http.Server{
-		Handler:           loopbackCallback(addr.String(), state, replies),
+		Handler:           loopbackCallback(addr.String(), state, host, replies),
 		ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
 		IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8 << 10,
 	}
@@ -116,7 +115,7 @@ type loopbackReply struct {
 	denied bool
 }
 
-func loopbackCallback(authority, state string, replies chan<- loopbackReply) http.Handler {
+func loopbackCallback(authority, state, host string, replies chan<- loopbackReply) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -147,12 +146,7 @@ func loopbackCallback(authority, state string, replies chan<- loopbackReply) htt
 				return
 			}
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		message := "Approval received. Return to your terminal to finish connecting to ShinyHub."
-		if denied {
-			message = "Connection declined. You can close this tab and return to your terminal."
-		}
-		_, _ = io.WriteString(w, message)
+		http.Redirect(w, r, host+"/tokens", http.StatusSeeOther)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
