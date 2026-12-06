@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/rvben/shinyhub/internal/auth"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -63,6 +65,34 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	if _, err := store.BeginDeployment(private.ID, "pending", pending); err != nil {
 		t.Fatal(err)
 	}
+	var appCalls atomic.Int32
+	srv.SetAnalyticsHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		appCalls.Add(1)
+		user := auth.UserFromContext(r.Context())
+		if user == nil || (user.ID != owner && user.ID != otherID) || r.Method != "POST" || r.URL.Path != "/app/private-report/mcp" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("wrong app route, identity or credentials")
+		}
+		var rpc struct {
+			Method string
+			Params struct {
+				Name      string
+				Arguments map[string]json.RawMessage
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if rpc.Method == "tools/list" {
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"latest_report","inputSchema":{"type":"object","properties":{"region":{"type":"string"}}}}]}}`)
+			return
+		}
+		if rpc.Method != "tools/call" || rpc.Params.Name != "latest_report" || string(rpc.Params.Arguments["region"]) != `"west"` {
+			t.Error("wrong upstream call")
+		}
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"value":null,"source":"daily"}}}`)
+	}))
 	host := httptest.NewServer(srv.Router())
 	defer host.Close()
 	connect := func(token string) *mcp.ClientSession {
@@ -83,13 +113,27 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	}
 	own := connect(token)
 	tools, err := own.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 4 {
+	if err != nil || len(tools.Tools) != 6 {
 		t.Fatalf("tools: %v %v", tools, err)
 	}
 	for _, tool := range tools.Tools {
 		if !tool.Annotations.ReadOnlyHint {
 			t.Fatalf("not read only: %s", tool.Name)
 		}
+	}
+	args := map[string]any{"slug": private.Slug, "tool": "latest_report", "arguments": map[string]string{"region": "west"}}
+	report := call(own, "call_analytics", args)
+	payload, _ := json.Marshal(report.StructuredContent)
+	if report.IsError || string(payload) != `{"source":"daily","value":null}` {
+		t.Fatalf("analytical result: %s %v", payload, report.Content)
+	}
+	schema := call(own, "describe_analytics", map[string]any{"slug": private.Slug, "tool": "latest_report"})
+	payload, _ = json.Marshal(schema.StructuredContent)
+	if schema.IsError || !bytes.Contains(payload, []byte(`"region"`)) {
+		t.Fatalf("input schema: %s", payload)
+	}
+	if !call(own, "call_analytics", map[string]any{"slug": private.Slug, "tool": "unregistered"}).IsError {
+		t.Fatal("unregistered tool accepted")
 	}
 	list := call(own, "list_apps", map[string]any{"limit": 1})
 	if list.IsError {
@@ -128,6 +172,9 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 		t.Fatal("invalid catalog page size accepted")
 	}
 	other := connect(otherToken)
+	if !call(other, "call_analytics", args).IsError || appCalls.Load() != 2 {
+		t.Fatal("denied or undeclared call reached app")
+	}
 	catalog = call(other, "list_analytics", map[string]any{})
 	raw, _ = json.Marshal(catalog.StructuredContent)
 	if catalog.IsError || !bytes.Contains(raw, []byte(`"apps":[]`)) {
@@ -199,11 +246,17 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 	if call(other, "app_mcp_endpoint", map[string]any{"slug": private.Slug}).IsError {
 		t.Fatal("explicit viewer denied endpoint")
 	}
+	if call(other, "call_analytics", args).IsError {
+		t.Fatal("granted viewer denied analytical call")
+	}
 	if err := store.RevokeAppAccess(private.Slug, otherID); err != nil {
 		t.Fatal(err)
 	}
 	if !call(other, "schedule_status", map[string]any{"slug": private.Slug}).IsError {
 		t.Fatal("revoked membership still authorized")
+	}
+	if !call(other, "call_analytics", args).IsError || appCalls.Load() != 3 {
+		t.Fatal("revoked viewer reached app")
 	}
 	scopedApp := connect(scopedDeployToken(t, srv, store, "viewer", []string{private.Slug}))
 	list = call(scopedApp, "list_apps", map[string]any{})

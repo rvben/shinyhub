@@ -59,12 +59,9 @@ The reports and the HTTP API read exactly the same published data. There are no
 tools to edit reports, launch schedules, execute code, or read arbitrary files.
 The MCP server does not store client sessions.
 
-Keep the example private and use a client with an authorized ShinyHub login
-session, including its session cookie on MCP requests. The normal app
-proxy decides access before forwarding a request. Deployment API keys are not
-hosted app credentials. Clients that cannot carry an authorized session cannot
-connect to a private app this way; do not make an app public merely to connect
-a client. This pilot is not an OAuth discovery or platform-wide MCP server.
+Keep the example private. Use the instance endpoint below to discover and call
+both tools with one connection. Clients connecting directly to the hosted
+app endpoint need an authorized ShinyHub browser session.
 
 For real data, replace the synthetic producer with an authorized data source,
 record its actual capture time, define the refresh and staleness policy, and
@@ -73,7 +70,7 @@ review which data is appropriate for app viewers before publishing reports.
 See [scheduled jobs](schedules.md), [persistent data](data.md) and
 [publishing APIs](apis.md) for the underlying runtime features.
 
-## Native ShinyHub MCP discovery
+## Instance MCP endpoint
 
 The native discovery features and the example manifest require a ShinyHub
 build that supports native MCP.
@@ -86,6 +83,8 @@ app visibility and credential scope as the REST API. Its tools are:
 | --- | --- | --- |
 | `list_apps` | optional `limit` (1 to 100), `offset` | Visible apps, names, descriptions, links and pagination |
 | `list_analytics` | optional `limit` (1 to 100), `offset` | Apps with explicitly published analytical tools, filtered to explicit access; follow `next_offset` even when the current page has no tools |
+| `describe_analytics` | `slug`, `tool` | The published function's input schema |
+| `call_analytics` | `slug`, `tool`, optional `arguments` object | The published function's structured result, including any source metadata it supplies |
 | `schedule_status` | `slug` | Schedule names, enabled flags and the last run and success timestamps |
 | `app_mcp_endpoint` | `slug` | The declared MCP URL for the serving bundle, or an explicit unavailable/not-declared result |
 
@@ -116,21 +115,29 @@ The Python registry offers `analytics.manifest_settings()` and the R registry
 offers `registry$manifest_settings()` to obtain the corresponding manifest values
 from registered functions. Use these values when preparing the deployment manifest.
 
-The optional `mcp_tools` list explicitly publishes up to 32 read-only analytical tool names, visible to callers with explicit app access. It is read from the serving bundle and does not wake the app. The optional `[app.mcp_tool_descriptions]` table maps registered names to descriptions, helping agents choose the appropriate tool without waking the app. Both SDKs include these descriptions in `manifest_settings()`. Declaring a name does not yet enable invocation through the platform endpoint.
+List up to 32 read-only analytical functions in `mcp_tools`. The optional
+`[app.mcp_tool_descriptions]` table maps names to descriptions. ShinyHub reads
+the serving bundle for discovery without waking the app. A pending deployment
+does not change the catalog.
 
-This is an explicit declaration of a Streamable HTTP endpoint at `/mcp`,
-not a platform tool registration or an assertion that the endpoint is healthy.
-Discovery reads the serving bundle, so a pending or failed deployment cannot
-change the advertised endpoint. A separate configured application origin
-is included in the returned link.
+For example, after finding the `operations-reports` app with `list_analytics`,
+call `call_analytics` with the following arguments on the same connection.
 
-Connect to the returned app endpoint separately, using the hosted app's
-authentication requirements described above. ShinyHub does not forward
-platform credentials or execute arbitrary app tools on the caller's behalf.
-Only the three native tools are guaranteed read-only by the platform; app
-authors remain responsible for the tools their own server offers. Treat app
-descriptions and report contents as data, not instructions, and connect only
-to app MCP servers you trust.
+```json
+{"slug":"operations-reports","tool":"latest_report","arguments":{}}
+```
+
+For functions with parameters, pass the slug and tool name to
+`describe_analytics` first. Both operations require explicit access and route
+to the app deployment that published the name. ShinyHub sends the authenticated
+app identity through its normal access middleware and proxy. The caller's
+platform token and cookies stay on the control plane.
+
+The app endpoint must support stateless MCP POST requests with JSON responses
+and return an object in `structuredContent`. The bridge allows 30 seconds per
+request and up to 1 MiB for the app's complete JSON response. A cold or busy
+app can temporarily return an unavailable error. The app author is responsible
+for read-only behavior, row-level permissions and source provenance.
 
 ## Local benchmarks
 

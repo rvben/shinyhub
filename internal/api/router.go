@@ -41,6 +41,7 @@ import (
 
 // Server holds the dependencies shared by all API handlers.
 type Server struct {
+	analyticsHandler      http.Handler
 	announcements         announcementCache
 	trustedVerifier       *trustedpublish.Verifier
 	cfg                   *config.Config

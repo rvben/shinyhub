@@ -57,6 +57,7 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 	}
 	proxyEmptyState := access.NeverDeployedMiddleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, cfg.TrustedProxyNets, navOpts...)(prx)
 	appHandler := access.Middleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, navOpts...)(proxyEmptyState)
+	srv.SetAnalyticsHandler(appHandler)
 	var parsedAppOrigin *url.URL
 	// With no dedicated app_origin, every deployed app runs same-origin with the
 	// dashboard, so ShinyHub trusts every deployed app with dashboard users'

@@ -63,6 +63,7 @@ type mcpSchedulePage struct {
 }
 
 type mcpEndpoint struct {
+	deploymentID int64
 	Status       string            `json:"status"`
 	Endpoint     *string           `json:"endpoint"`
 	Tools        []string          `json:"tools"`
@@ -112,7 +113,7 @@ func (s *Server) appMCPEndpoint(app *db.App) (mcpEndpoint, error) {
 		return mcpEndpoint{Status: "not_declared"}, nil
 	}
 	endpoint := s.cfg.Server.AppOrigin + "/app/" + app.Slug + "/mcp"
-	return mcpEndpoint{Status: "declared", Endpoint: &endpoint, Tools: append([]string{}, manifest.App.MCPTools...), Descriptions: manifest.App.MCPToolDescriptions}, nil
+	return mcpEndpoint{deploymentID: dep.ID, Status: "declared", Endpoint: &endpoint, Tools: append([]string{}, manifest.App.MCPTools...), Descriptions: manifest.App.MCPToolDescriptions}, nil
 }
 
 func (s *Server) mcpHandler() http.Handler {
@@ -240,6 +241,7 @@ func (s *Server) mcpHandler() http.Handler {
 				}
 				return nil, out, nil
 			})
+		s.registerAnalyticsCalls(server, u, annotations)
 		return server
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	protected := http.NewCrossOriginProtection().Handler(h)
