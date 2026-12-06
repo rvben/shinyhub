@@ -108,7 +108,7 @@ storage:
                 cli("login", "--username", "admin", "--password", "admin")
                 cli("deploy", ROOT / "examples/proactive-analytics", "--slug", "operations-reports",
                     "--visibility", "private")
-                if args.report_eval:
+                if args.report_eval or args.snapshot_eval:
                     from mcp_report_eval import seed_reports
                     seed_reports(work / "data/operations-reports/operations-reports.json")
                 else:
@@ -159,13 +159,14 @@ storage:
                     descriptions = {
                         "latest_report": "Read the latest published synthetic operations report, or unavailable.",
                         "report_history": "Read up to 30 published daily reports, oldest first, with notification history.",
+                        "compare_report_dates": "Compare a metric on two UTC report dates, returning both values and the end minus start difference.",
                     }
                     endpoint = client.post("/api/mcp", headers=native,
                                            json=rpc("app_mcp_endpoint", {"slug": "operations-reports"}))
                     endpoint.raise_for_status()
                     assert read_mcp(endpoint.json()) == {
                         "status": "declared", "endpoint": "/app/operations-reports/mcp",
-                        "tools": ["latest_report", "report_history"], "descriptions": descriptions}
+                        "tools": list(descriptions), "descriptions": descriptions}
                     with httpx.Client(base_url=host, trust_env=False) as anonymous:
                         for url in ("/api/mcp", "/app/operations-reports/mcp"):
                             assert anonymous.post(url, headers=mcp_headers,
@@ -175,8 +176,9 @@ storage:
                         assert data == {"apps": [{
                             "slug": "operations-reports",
                             "name": expected_app_name,
-                            "tools": ["latest_report", "report_history"],
+                            "tools": list(descriptions),
                             "descriptions": descriptions,
+                            "has_report_snapshot": True,
                         }], "next_offset": None}, data
 
                     apps = read_mcp(client.post("/api/mcp", headers=native,
@@ -198,6 +200,11 @@ storage:
                         response.raise_for_status()
                         restricted_catalog = read_mcp(response.json())
                         assert restricted_catalog == {"apps": [], "next_offset": None}
+
+                    if args.snapshot_eval:
+                        from mcp_snapshot_eval import evaluate
+                        evaluate(args.snapshot_eval, client, native, restricted_headers, path)
+                        return
 
                     if args.report_eval:
                         from mcp_report_eval import evaluate
@@ -263,7 +270,9 @@ if __name__ == "__main__":
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--eval-model", help="Optional local Ollama model for catalog selection evaluation")
-    parser.add_argument("--report-eval", metavar="MODEL", help="Run the paired local agent evaluation")
+    evaluations = parser.add_mutually_exclusive_group()
+    evaluations.add_argument("--snapshot-eval", metavar="MODEL", help="Compare snapshot and export evidence delivery")
+    evaluations.add_argument("--report-eval", metavar="MODEL", help="Run the paired local agent evaluation")
     args = parser.parse_args()
     if not 1 <= args.requests <= 10000 or not 1 <= args.concurrency <= 32:
         parser.error("requests must be 1..10000 and concurrency 1..32")
