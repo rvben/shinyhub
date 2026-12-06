@@ -174,7 +174,7 @@ app runtimes. If a saved credential still authenticates, it returns `current`
 without opening a browser or rotating the key, so it is safe to run at the top
 of an entrypoint or Make target. Otherwise it opens a browser authorization
 page. On a desktop, sign in with your usual method (including SSO) and select
-**Connect this terminal**. The browser returns approval to the waiting CLI. The CLI creates its
+**Connect CLI**. The browser returns approval to the waiting CLI. The CLI creates its
 credential locally, so the
 secret never appears in browser history or server logs. The resulting personal
 token expires after 90 days and is saved in the owner-readable client

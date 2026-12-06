@@ -99,10 +99,10 @@ func newConnectCmd() *cobra.Command {
 saved server becomes current; later connects preserve the current server unless
 --use is supplied. A saved credential that still authenticates is reused without opening a browser
 or rotating the key, so this command is safe to run unconditionally. When no
-valid credential exists, a terminal opens the server in your browser, where you
+valid credential exists, the CLI opens the server in your browser, where you
 can use any configured sign-in method (including SSO) and approve a private
 90-day CLI credential. A supported desktop browser returns approval directly
-to this CLI. Over SSH or with an older server, enter the terminal code in the
+to this CLI. Over SSH or with an older server, enter the verification code in the
 browser. The credential itself never passes through the browser.
 
 For a headless machine or CI, pass --token-file or set SHINYHUB_HOST and

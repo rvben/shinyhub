@@ -27,7 +27,7 @@ export function validCLIUserCode(code) {
 // recognizes (e.g. "rubens-macbook") to confirm once approval succeeds.
 export function cliConnectDeviceLabel(name) {
   const label = String(name || '').replace(/^cli-/, '').replace(/-[a-f0-9]{6}$/, '');
-  return label || 'terminal';
+  return label || 'the ShinyHub CLI';
 }
 
 // legacyCLIConnectLinkDetected reports whether the current URL carries any of
@@ -56,7 +56,7 @@ export function desktopCallback(raw, state, denied) {
       url.username || url.password || url.hash || url.pathname !== '/callback' ||
       url.searchParams.size !== 2 || url.searchParams.get('state') !== state ||
       (denied ? url.searchParams.get('error') !== 'access_denied' : !/^[a-f0-9]{64}$/.test(url.searchParams.get('code') || ''))) {
-    throw new Error('Invalid terminal callback');
+    throw new Error('Invalid CLI callback');
   }
   return url.href;
 }

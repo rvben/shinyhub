@@ -510,11 +510,11 @@
 
     <section id="tokens-view" hidden aria-labelledby="tokens-heading">
       <section id="cli-desktop-consent" class="connection-consent login-box" hidden aria-labelledby="cli-desktop-heading">
-        <h1 id="cli-desktop-heading" tabindex="-1">Connect your terminal</h1>
-        <p>Allow the terminal on this computer to use ShinyHub as <strong id="cli-desktop-user"></strong> for 90 days?</p>
-        <p>Approve only if you started this sign-in from a terminal on this computer.</p>
+        <h1 id="cli-desktop-heading" tabindex="-1">Connect the ShinyHub CLI</h1>
+        <p>Allow the ShinyHub CLI on this computer to access your account as <strong id="cli-desktop-user"></strong> for 90 days?</p>
+        <p>Approve only if you started this sign-in with the ShinyHub CLI on this computer.</p>
         <div class="toolbar-actions">
-          <button type="button" class="btn-primary" id="cli-desktop-allow">Connect this terminal</button>
+          <button type="button" class="btn-primary" id="cli-desktop-allow">Connect CLI</button>
           <button type="button" class="btn-row" id="cli-desktop-deny">Cancel</button>
         </div>
         <p id="cli-desktop-feedback" role="status" hidden></p>
@@ -557,9 +557,9 @@
         </div>
       </details>
       <details id="cli-connect-panel" class="cli-connect-panel">
-        <summary id="cli-connect-heading">Connect a CLI<span>Use a verification code from your terminal</span></summary>
+        <summary id="cli-connect-heading">Connect the ShinyHub CLI<span>Use a verification code</span></summary>
         <div class="cli-connect-content">
-          <p>For a terminal that displays a verification code, enter that code below. Approving creates a personal token that expires in 90 days; the credential itself stays private in your terminal.</p>
+          <p>Enter the verification code shown by the ShinyHub CLI. Approval gives that CLI access to your account for 90 days.</p>
           <p id="cli-connect-legacy-notice" class="cli-connect-legacy-notice" role="status" hidden>This link came from an older shinyhub CLI; upgrade it and run <code>shinyhub connect</code> again.</p>
           <form id="cli-connect-form" class="cli-connect-form">
             <label for="cli-connect-code-input">Verification code</label>

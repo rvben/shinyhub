@@ -1007,7 +1007,7 @@ func (s *Server) handleApproveCLIConnect(w http.ResponseWriter, r *http.Request)
 	}
 	code := normalizeCLIUserCode(req.UserCode)
 	if !validCLIUserCode(code) {
-		writeError(w, http.StatusBadRequest, "enter the code exactly as shown in your terminal")
+		writeError(w, http.StatusBadRequest, "enter the code exactly as shown by the ShinyHub CLI")
 		return
 	}
 

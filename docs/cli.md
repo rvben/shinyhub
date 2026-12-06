@@ -276,10 +276,10 @@ network, rate-limit, and server failures remain errors. `--refresh` is the
 explicit exception and always rotates through browser approval.
 
 On a workstation, run `shinyhub connect <url>` or
-`shinyhub login --browser --host <url>`. Select **Connect this terminal** in the browser to finish
+`shinyhub login --browser --host <url>`. Select **Connect CLI** in the browser to finish
 sign-in. The browser sends the approval to a temporary listener on your own
 computer. For SSH, another device, or a headless terminal, use
-`shinyhub connect <url> --no-browser` and enter the terminal code on the
+`shinyhub connect <url> --no-browser` and enter the verification code shown by the CLI on the
 server's tokens page. Servers that only support device pairing also use that
 code flow.
 

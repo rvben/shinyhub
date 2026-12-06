@@ -218,7 +218,7 @@ async function approve(client, pairingURL, userCode, username, password, screens
   await click(client, '#cli-connect-approve');
   await waitFor(client, visibleExpression('#cli-connect-success'), 'the connected confirmation');
   const success = await evaluate(client, `document.querySelector('#cli-connect-success')?.textContent.trim()`);
-  if (!success?.toLowerCase().includes('return to your terminal')) throw new Error(`unclear success copy: ${JSON.stringify(success)}`);
+  if (!success?.toLowerCase().includes('return to the shinyhub cli')) throw new Error(`unclear success copy: ${JSON.stringify(success)}`);
 
   await waitFor(
     client,

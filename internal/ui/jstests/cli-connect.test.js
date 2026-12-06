@@ -32,7 +32,7 @@ test('only the exact XXXX-XXXX shape validates', () => {
 
 test('the generated token suffix is removed from the device label', () => {
   assert.equal(cliConnectDeviceLabel('cli-rubens-macbook-a1b2c3'), 'rubens-macbook');
-  assert.equal(cliConnectDeviceLabel(''), 'terminal');
+  assert.equal(cliConnectDeviceLabel(''), 'the ShinyHub CLI');
 });
 
 test('a legacy CLI authorization link is detected by its old query parameters', () => {

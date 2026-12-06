@@ -267,7 +267,7 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
     const cliError = get('cli-connect-error'), success = get('cli-connect-success');
     setFeedback(cliError,'',{error:true}); setFeedback(success,'');
     if (!validCLIUserCode(userCode)) {
-      code.setAttribute('aria-invalid','true'); setFeedback(cliError,'Enter the eight-character code shown in your terminal.',{error:true}); code.focus(); return;
+      code.setAttribute('aria-invalid','true'); setFeedback(cliError,'Enter the eight-character code shown by the ShinyHub CLI.',{error:true}); code.focus(); return;
     }
     code.value = userCode; code.removeAttribute('aria-invalid');
     const version = generation; begin('cli'); controls();
@@ -286,9 +286,9 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
       if (!current(version)) return;
       if (typeof body?.name !== 'string' || !tokenDate(body.expires_at)) throw new Error();
       code.value = '';
-      setFeedback(success,`Connected ${cliConnectDeviceLabel(body.name)}. Expires ${tokenDate(body.expires_at)}. Return to your terminal to finish.`);
+      setFeedback(success,`Connected ${cliConnectDeviceLabel(body.name)}. Expires ${tokenDate(body.expires_at)}. Return to the ShinyHub CLI to finish.`);
     } catch {
-      if (current(version)) setFeedback(cliError,'Connection could not be confirmed. Check your terminal and refresh tokens before trying again.',{error:true});
+      if (current(version)) setFeedback(cliError,'Connection could not be confirmed. Check the ShinyHub CLI output and refresh tokens before trying again.',{error:true});
     } finally {
       if (current(version)) {
         pending = ''; code.disabled = cliButton.disabled = false; cliButton.textContent = 'Connect CLI'; cliForm.removeAttribute('aria-busy'); controls();
@@ -301,7 +301,7 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
     const version = generation;
     begin('desktop');
     allowCLI.disabled = denyCLI.disabled = true;
-    setFeedback(consentFeedback, 'Returning to your terminal…');
+    setFeedback(consentFeedback, 'Sending your decision to the ShinyHub CLI…');
     try {
       const response = await request('/api/auth/cli-connect/desktop-approve', {
         method:'POST', body:JSON.stringify({token_hash:desktopHash, deny}),
@@ -311,7 +311,7 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
         const expired = [400,404,409,410].includes(response.status);
         if (expired || response.status === 403) desktopHash = null;
         setFeedback(consentFeedback, expired ? 'This request is no longer available. Run shinyhub connect again.' :
-          response.status === 403 ? 'This account cannot connect a terminal.' : 'Could not reach your terminal. Try again.', {error:true});
+          response.status === 403 ? 'This account cannot authorize the ShinyHub CLI.' : 'Could not reach the ShinyHub CLI. Try again.', {error:true});
         return;
       }
       const body = await response.json();
@@ -320,7 +320,7 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
       desktopHash = null;
       returnToCLI(callback);
     } catch {
-      if (current(version)) setFeedback(consentFeedback,'Could not return to your terminal. Run shinyhub connect again.',{error:true});
+      if (current(version)) setFeedback(consentFeedback,'Could not reach the ShinyHub CLI. Run shinyhub connect again.',{error:true});
     } finally {
       if (current(version)) { pending = ''; allowCLI.disabled = denyCLI.disabled = !desktopHash; }
     }
@@ -396,7 +396,7 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
       get('cli-desktop-user').textContent = state.user.username;
       allowCLI.disabled = denyCLI.disabled = !desktopHash || !mutable;
       if (!desktopHash) setFeedback(consentFeedback,'Invalid connection link. Run shinyhub connect again.',{error:true});
-      else if (!mutable) setFeedback(consentFeedback,'This account cannot connect a terminal.',{error:true});
+      else if (!mutable) setFeedback(consentFeedback,'This account cannot authorize the ShinyHub CLI.',{error:true});
       get('cli-desktop-heading').focus();
       document.addEventListener('session-capabilities-change',capabilitiesChanged);
       return;

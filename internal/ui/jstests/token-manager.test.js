@@ -282,5 +282,5 @@ test('desktop consent rejects an external callback and malformed request',async 
   await f.manager.start(); assert.equal(f.get('cli-desktop-allow').disabled,true);
   search='?desktop_connect='+'c'.repeat(64); await f.manager.start();
   f.get('cli-desktop-allow').click(); await settle(()=>!f.manager.isPending());
-  assert.deepEqual(redirects,[]); assert.match(f.get('cli-desktop-feedback').textContent,/Could not return/);
+  assert.deepEqual(redirects,[]); assert.match(f.get('cli-desktop-feedback').textContent,/Could not reach the ShinyHub CLI/);
 });
