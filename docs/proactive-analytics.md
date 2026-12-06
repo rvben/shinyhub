@@ -324,3 +324,65 @@ synthetic reports gives limited evidence about other datasets and clients.
 Run `make eval-mcp-catalog MCP_REQUESTS=5` for the separate catalog-only
 selection evaluation, or `make benchmark-mcp` to measure the HTTP paths
 without model inference.
+
+### Snapshot delivery and report size
+
+`make eval-mcp-snapshots` compares three ways of answering a question about a
+known dashboard. Each path gets the same slug, question and model settings.
+For an authorized user the harness verifies that the private HTTP export and
+the MCP snapshot serialize to identical compact JSON. The attached path puts
+that JSON in the user message. The two MCP paths let the model request it as a
+tool result. One offers the snapshot immediately. The other offers the catalog
+first and, after discovery, offers the snapshot. After either path retrieves
+the snapshot, the client asks for the answer with tool use disabled.
+
+In a local run on December 6, 2026, Qwen 3.5 9B answered four fresh questions
+against ten synthetic daily reports. Time includes inference and any MCP calls.
+The attached export was already available when timing started.
+
+| Delivery | Correct outcomes | Correct model answers | Tool calls | Total seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Attached export | 3/4 | 3 | 0 | 25.5 |
+| Known snapshot | 3/4 | 2 | 4 | 38.6 |
+| Catalog then snapshot | 2/4 | 2 | 4 | 38.1 |
+
+The known snapshot and export both yielded the correct dated value (171 ms)
+and the correct unknown source timestamp. All three paths gave the same wrong
+signed change, -9 ms for an actual -15 ms. The catalog-first agent also
+abstained on the dated value before making any calls. The restricted viewer
+received no private data. The known snapshot produced a terminal server
+response and the client ended the lookup. The other two paths returned a
+model-generated null, including one abstention before any lookup.
+
+A dashboard-aware client can instead fetch the snapshot itself. In a separate
+paired run, `make eval-mcp-snapshots MCP_SNAPSHOT_PROFILE=prefetch` checked
+that the three authorized requests to Ollama were byte-equivalent after
+canonical JSON serialization, including the messages, settings and absence of
+tools. All three model answers matched their attached-export counterparts,
+including the wrong arithmetic. Both clients delivered 3/4 correct outcomes.
+The prefetched path performed one live MCP call per question and ended the
+denied lookup without sending anything to the model. Repeated identical
+requests on a warmed local model make timing in this control a poor predictor
+of production latency.
+
+With `MCP_SNAPSHOT_PROFILE=menu`, the full platform menu stays available for
+up to six turns. Qwen chose
+the snapshot first on all three follow-up cases. It requested the same report
+twice for both the signed change and the source timestamp, exceeding the
+4,096-token context both times. On the restricted case, the client stopped
+after one denied call. That produced one correct user outcome from seven
+calls across the three cases.
+
+Thirty daily reports occupied 21,776 bytes. Two further paired questions
+required 5,815 to 6,006 input tokens across the three paths. Ollama rejected
+all six oversized requests with truncation disabled. A client-selected
+`compare_report_dates` call returned the January 3 and January 22 values (119
+and 195 ms) and their computed difference (+76 ms), verified against the
+export. Its answer prompt fit in 342 tokens, but the model reversed the sign.
+A dashboard can display the structured `difference` and `difference_unit`
+fields directly when presenting a computed change.
+
+These are single-run results from a shared workstation. The staged catalog
+arm measures an extra discovery step for an already-known dashboard. Each
+condition was evaluated with the same 4,096-token budget. The preceding
+eight-case benchmark used a different question set and an 8,192-token budget.
