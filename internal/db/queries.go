@@ -1253,8 +1253,13 @@ func (a App) PlacementMap() map[string]int {
 	return m
 }
 
+// MarkElasticOrphanRisk and ClearElasticOrphanRisk maintain the server's own
+// record of whether an elastic worker may outlive its knowledge of it. They
+// leave updated_at alone: the marker is not part of the app a deploy plan
+// describes, and a worker spawn must not invalidate the revision such a plan
+// is pinned to.
 func (s *Store) MarkElasticOrphanRisk(appID int64) error {
-	res, err := s.db.Exec(`UPDATE apps SET elastic_orphan_risk = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, appID)
+	res, err := s.db.Exec(`UPDATE apps SET elastic_orphan_risk = 1 WHERE id = ?`, appID)
 	if err != nil {
 		return fmt.Errorf("mark elastic orphan risk: %w", err)
 	}
@@ -1265,7 +1270,7 @@ func (s *Store) MarkElasticOrphanRisk(appID int64) error {
 }
 
 func (s *Store) ClearElasticOrphanRisk(appID int64) error {
-	_, err := s.db.Exec(`UPDATE apps SET elastic_orphan_risk = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, appID)
+	_, err := s.db.Exec(`UPDATE apps SET elastic_orphan_risk = 0 WHERE id = ?`, appID)
 	if err != nil {
 		return fmt.Errorf("clear elastic orphan risk: %w", err)
 	}
