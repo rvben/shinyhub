@@ -1,11 +1,13 @@
 """A report API and read-only MCP endpoint behind ShinyHub's app access gate."""
 from contextlib import asynccontextmanager
+from datetime import date
+from typing import Literal
 
 from fastapi import FastAPI
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from reports import read_history, report_path
+from reports import compare_dates, read_history, report_path
 
 
 def create_app():
@@ -25,6 +27,12 @@ def create_app():
     def report_history() -> dict[str, object]:
         """Read up to 30 published daily reports, oldest first, with notification history."""
         return {"reports": read_history(report_path())}
+
+    @mcp.tool(annotations=read_only, structured_output=True)
+    def compare_report_dates(metric: Literal["p95_latency_ms", "error_rate_pct"],
+                             start_date: date, end_date: date) -> dict[str, object]:
+        """Compare a metric on two UTC report dates, returning both values and the end minus start difference."""
+        return compare_dates(read_history(report_path()), metric, start_date, end_date)
 
     @asynccontextmanager
     async def lifespan(_app):

@@ -3,11 +3,13 @@ name = "Proactive operations reports"
 description = "Synthetic daily checks, report inbox and read-only MCP."
 framework = "fastapi"
 mcp = true
-mcp_tools = ["latest_report", "report_history"]
+mcp_tools = ["latest_report", "report_history", "compare_report_dates"]
+mcp_snapshot_tool = "report_history"
 
 [app.mcp_tool_descriptions]
 latest_report = "Read the latest published synthetic operations report, or unavailable."
 report_history = "Read up to 30 published daily reports, oldest first, with notification history."
+compare_report_dates = "Compare a metric on two UTC report dates, returning both values and the end minus start difference."
 
 [[schedule]]
 name = "daily-report"
