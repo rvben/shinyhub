@@ -11,8 +11,9 @@ import (
 )
 
 func TestOAuthReturnPathBoundToLoginState(t *testing.T) {
+	const mcpNext = "/api/mcp/oauth/authorize?client_id=client&scope=mcp%3Aanalytics&state=state"
 	for _, provider := range []string{"github", "google", "oidc"} {
-		for _, next := range []string{"/app/demo/?_inputs_&q=a%20b&x=%2f#plot", "/apps/demo?tab=logs", "", "https://evil.example/", "//evil.example/", "/%2fevil.example/", "/%5cevil.example/", "/login?next=/app/demo/", "/bad\npath"} {
+		for _, next := range []string{mcpNext, "/app/demo/?_inputs_&q=a%20b&x=%2f#plot", "/apps/demo?tab=logs", "", "https://evil.example/", "//evil.example/", "/%2fevil.example/", "/%5cevil.example/", "/login?next=/app/demo/", "/bad\npath"} {
 			t.Run(provider+"/"+next, func(t *testing.T) {
 				srv, _ := e2eTestServer(t)
 				var claims map[string]any
@@ -46,7 +47,7 @@ func TestOAuthReturnPathBoundToLoginState(t *testing.T) {
 				callback := httptest.NewRecorder()
 				srv.Router().ServeHTTP(callback, req)
 				want := "/"
-				if next == "/apps/demo?tab=logs" || next == "/app/demo/?_inputs_&q=a%20b&x=%2f#plot" {
+				if next == mcpNext || next == "/apps/demo?tab=logs" || next == "/app/demo/?_inputs_&q=a%20b&x=%2f#plot" {
 					want = next
 				}
 				if callback.Code != http.StatusFound || callback.Header().Get("Location") != want || sessionCookie(callback) == nil {

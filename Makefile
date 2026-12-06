@@ -272,10 +272,14 @@ test-agent-reference:
 test-proactive-analytics:
 	uv run --no-project --python '$(PYTHON_VERSION)' --with pytest --with-requirements examples/proactive-analytics/requirements.txt python -m pytest examples/proactive-analytics/test_reports.py -q
 
-.PHONY: test-mcp benchmark-mcp eval-mcp-reports eval-mcp-catalog
+.PHONY: test-mcp test-mcp-oauth-browser benchmark-mcp eval-mcp-reports eval-mcp-catalog
 test-mcp:
 	go test ./internal/api -run 'TestMCP' -count=1
 	$(MAKE) test-proactive-analytics
+
+test-mcp-oauth-browser:
+	@if [ ! -d loadtest/render/driver/node_modules/playwright ]; then cd loadtest/render/driver && npm ci --no-audit --no-fund --silent; fi
+	SHINYHUB_MCP_BROWSER_E2E=1 go test ./internal/api -run '^TestMCPOAuthClient$$' -count=1
 
 .PHONY: test-r-agent
 test-r-agent:

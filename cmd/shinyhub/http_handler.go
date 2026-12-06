@@ -45,7 +45,10 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 	readyCh, ownerAndReady, bundleTokenKey, appUserLookup := d.readyCh, d.ownerAndReady, d.bundleTokenKey, d.appUserLookup
 
 	mux := http.NewServeMux()
-	mux.Handle("/api/", apiHandler(srv))
+	apiRoutes := apiHandler(srv)
+	mux.Handle("/api/", apiRoutes)
+	mux.Handle("/.well-known/oauth-protected-resource/api/mcp", apiRoutes)
+	mux.Handle("/.well-known/oauth-authorization-server", apiRoutes)
 	// The pages these two middlewares answer with instead of the app - denied,
 	// and awaiting a first deploy - are dead ends for the same reason app pages
 	// are, so they carry the same switcher. Nothing but the switcher varies:

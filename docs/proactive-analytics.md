@@ -99,8 +99,16 @@ dedicated least-privilege viewer account and configure
 `Authorization: Bearer YOUR_JWT`. Tokens retain their existing platform
 permissions outside MCP; do not hand a privileged deployment credential to
 an MCP client. Revocation is checked on every request. Browser sessions use
-the normal CSRF requirements. There is no new OAuth authorization server or
-automatic OAuth consent flow in this implementation.
+the normal CSRF requirements.
+
+For desktop or server-side OAuth clients that support public dynamic client
+registration, enter only the platform endpoint. ShinyHub advertises OAuth when `server.base_url` is a bare
+HTTPS origin (HTTP loopback also works for development). Sign in with your
+ShinyHub browser account, verify the callback address, then choose Allow access.
+After a PKCE code exchange, the client can use published analytical tools
+through this instance's MCP endpoint. This token expires after one hour or when the authorizing
+session expires, whichever comes first. Session revocation takes effect on the
+next request. Reconnect for fresh consent when the token expires.
 
 App authors can advertise their own MCP endpoint by declaring:
 

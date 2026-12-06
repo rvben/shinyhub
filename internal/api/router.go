@@ -980,6 +980,7 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(compressJSON)
 
 	// Public endpoints
+	s.registerMCPOAuth(r)
 	r.Post("/api/auth/login", s.handleLogin)
 	r.With(s.rateLimitByIP(s.tokenLimiter)).Post("/api/auth/trusted-publishing", s.handleTrustedPublishing)
 	r.Post("/api/auth/session", s.handleSessionLogin)
@@ -1014,7 +1015,7 @@ func (s *Server) buildRouter() chi.Router {
 	// but under the same authentication and CSRF rules as the REST API.
 	r.Group(func(r chi.Router) {
 		r.Use(s.rateLimitAuthFailures)
-		r.Use(bearer)
+		r.Use(s.mcpOAuth(bearer))
 		r.Use(csrf)
 		r.Handle("/api/mcp", s.mcpHandler())
 	})
