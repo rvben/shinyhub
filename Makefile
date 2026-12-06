@@ -297,8 +297,9 @@ eval-mcp-catalog: build
 eval-mcp-reports: build
 	uv run --no-project --python '$(PYTHON_VERSION)' --with httpx python scripts/benchmark-mcp.py --report-eval $(MCP_EVAL_MODEL)
 
+MCP_SNAPSHOT_PROFILE ?= paired
 eval-mcp-snapshots: build
-	uv run --no-project --python '$(PYTHON_VERSION)' --with httpx python scripts/benchmark-mcp.py --snapshot-eval $(MCP_EVAL_MODEL)
+	uv run --no-project --python '$(PYTHON_VERSION)' --with httpx python scripts/benchmark-mcp.py --snapshot-eval $(MCP_EVAL_MODEL) --snapshot-profile $(MCP_SNAPSHOT_PROFILE)
 
 # test-py-agent validates the session-bound adapter and browser protocol.
 test-py-agent: test-py-agent-sdk test-agent-reference test-proactive-analytics

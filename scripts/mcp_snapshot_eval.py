@@ -47,7 +47,9 @@ def request_model(local, model, messages, functions):
         if match:
             return {"overflow": {"request_tokens": int(match[1]), "available_tokens": int(match[2])}}
     res.raise_for_status()
-    return res.json()
+    completion = res.json()
+    completion["request_sha256"] = hashlib.sha256(encode(body).encode()).hexdigest()
+    return completion
 
 
 def call(instance, headers, name, args):
@@ -69,8 +71,8 @@ def run_case(model, local, instance, headers, schemas, condition, question, evid
     }.get(condition)
     full_menu = condition == "full_menu"
     assert full_menu or expected_route is not None
-    trace, usage = [], []
-    result = {"answer": None, "outcome": "turn_limit", "trace": trace, "evidence_read": False}
+    trace, usage, hashes = [], [], []
+    result = {"answer": None, "outcome": "turn_limit", "trace": trace, "evidence_read": False, "model_requests": hashes}
     if expected_route == []:
         messages[-1]["content"] += "\nEvidence: " + evidence
         result["evidence_read"] = not restricted
@@ -81,6 +83,7 @@ def run_case(model, local, instance, headers, schemas, condition, question, evid
         if "overflow" in completion:
             result.update(outcome="context_limit", **completion["overflow"])
             break
+        hashes.append(completion["request_sha256"])
         usage.append(completion.get("prompt_eval_count"))
         msg = completion["message"]
         messages.append(msg)
@@ -139,7 +142,42 @@ def run_case(model, local, instance, headers, schemas, condition, question, evid
     return result
 
 
-def evaluate(model, owner, headers, viewer_headers, path, *, menu_only=False):
+def prefetched_control(model, local, instance, headers, viewer_headers, evidence, rows):
+    for index, (label, question, expected) in enumerate(SMALL_CASES):
+        denied = label == "restricted"
+        paired = {}
+        order = ["attached_export", "dashboard_prefetch"]
+        for condition in (order if index % 2 == 0 else reversed(order)):
+            start = time.monotonic()
+            trace = []
+            text = encode({"status": "unavailable", "retryable": False}) if denied else evidence
+            stopped = False
+            if condition == "dashboard_prefetch":
+                result = call(instance, viewer_headers if denied else headers, TOOLS["snapshot"], {"slug": SLUG})
+                trace.append({"name": TOOLS["snapshot"], "arguments": {"slug": SLUG}, "client_selected": True,
+                              "error": bool(result.get("isError"))})
+                stopped = terminal(result)
+                if stopped != denied:
+                    raise AssertionError("snapshot permission mismatch")
+                if not stopped:
+                    assert not result.get("isError")
+                    text = encode(result["structuredContent"])
+                    assert text == evidence
+            if stopped:
+                row = {"answer": None, "outcome": "client_unavailable", "model_requests": [],
+                       "evidence_read": False, "trace": [], "evaluated_prompt_tokens": None}
+            else:
+                row = run_case(model, local, instance, headers, {}, "attached_export", question, text, denied)
+            row["trace"] = trace + row["trace"]
+            row["seconds"] = round(time.monotonic() - start, 3)
+            paired[condition] = row["model_requests"]
+            publish_row(rows, row, 10, condition, label, expected, denied)
+        if not denied:
+            assert len(paired["attached_export"]) == 1
+            assert paired["dashboard_prefetch"] == paired["attached_export"]
+
+
+def evaluate(model, owner, headers, viewer_headers, path, *, profile="paired"):
     with httpx.Client(base_url=owner.base_url, timeout=30, trust_env=False) as instance, \
             httpx.Client(base_url="http://127.0.0.1:11434", timeout=180, trust_env=False) as local:
         schemas = {}
@@ -156,8 +194,10 @@ def evaluate(model, owner, headers, viewer_headers, path, *, menu_only=False):
         request_model(local, model, [{"role": "user", "content": "Reply OK."}], [])
         rows = []
         fixtures = [(10, SMALL_CASES), (30, LARGE_CASES)]
-        if menu_only:
+        if profile == "menu":
             fixtures = [(10, [c for c in SMALL_CASES if c[0] in ("change", "source_time", "restricted")])]
+        if profile == "prefetch":
+            fixtures = [(10, SMALL_CASES)]
         for size, cases in fixtures:
             if size == 30:
                 start = datetime(2026, 1, 3, tzinfo=timezone.utc)
@@ -173,26 +213,33 @@ def evaluate(model, owner, headers, viewer_headers, path, *, menu_only=False):
             assert not positive.get("isError") and encode(positive["structuredContent"]) == evidence
             print(encode({"fixture_size": size, "model": model, "num_ctx": CONTEXT,
                           "evidence_bytes": len(evidence.encode()), "sha256": hashlib.sha256(evidence.encode()).hexdigest()}), flush=True)
+            if profile == "prefetch":
+                prefetched_control(model, local, instance, headers, viewer_headers, evidence, rows)
+                continue
             for index, (label, question, expected) in enumerate(cases):
                 denied = label == "restricted"
                 order = CONDITIONS[index % 3:] + CONDITIONS[:index % 3]
-                if menu_only:
+                if profile == "menu":
                     order = ["full_menu"]
                 for condition in order:
                     row = run_case(model, local, instance, viewer_headers if denied else headers,
                                    schemas["viewer" if denied else "owner"], condition, question,
                                    encode({"retryable": False, "status": "unavailable"}) if denied else evidence, denied)
                     publish_row(rows, row, size, condition, label, expected, denied)
-        if not menu_only:
+        if profile == "paired":
             # A dashboard that knows its selected dates and metric can request a bounded comparison.
             label, question, expected = LARGE_CASES[-1]
             start = time.monotonic()
-            compared = call(instance, headers, "call_analytics", {"slug": SLUG, "tool": "compare_report_dates",
-                            "arguments": {"metric": "p95_latency_ms", "start_date": "2026-01-03", "end_date": "2026-01-22"}})
+            arguments = {"metric": "p95_latency_ms", "start_date": "2026-01-03", "end_date": "2026-01-22"}
+            compared = call(instance, headers, "call_analytics",
+                            {"slug": SLUG, "tool": "compare_report_dates", "arguments": arguments})
             assert not compared.get("isError"), compared
-            row = run_case(model, local, instance, headers, {}, "bounded_comparison", question,
-                           encode(compared["structuredContent"]), False)
-            row["trace"].append({"name": "call_analytics", "tool": "compare_report_dates", "client_selected": True})
+            value = compared["structuredContent"]
+            assert (value["start"]["value"], value["end"]["value"], value["difference"]) == (119, 195, expected)
+            row = run_case(model, local, instance, headers, {}, "bounded_comparison", question, encode(value), False)
+            row["trace"].append({"name": "call_analytics", "tool": "compare_report_dates", "client_selected": True,
+                                 "arguments": arguments, "start": value["start"]["value"],
+                                 "end": value["end"]["value"], "difference": value["difference"]})
             row["seconds"] = round(time.monotonic() - start, 3)
             publish_row(rows, row, 30, "bounded_comparison", label, expected, False)
         for size, condition in sorted({(r["fixture_size"], r["condition"]) for r in rows}):

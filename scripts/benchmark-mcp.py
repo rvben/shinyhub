@@ -203,7 +203,7 @@ storage:
 
                     if args.snapshot_eval:
                         from mcp_snapshot_eval import evaluate
-                        evaluate(args.snapshot_eval, client, native, restricted_headers, path, menu_only=args.snapshot_menu_only)
+                        evaluate(args.snapshot_eval, client, native, restricted_headers, path, profile=args.snapshot_profile)
                         return
 
                     if args.report_eval:
@@ -273,10 +273,11 @@ if __name__ == "__main__":
     evaluations = parser.add_mutually_exclusive_group()
     evaluations.add_argument("--snapshot-eval", metavar="MODEL", help="Compare snapshot and export evidence delivery")
     evaluations.add_argument("--report-eval", metavar="MODEL", help="Run the paired local agent evaluation")
-    parser.add_argument("--snapshot-menu-only", action="store_true", help="Run the full-tool-menu snapshot control")
+    parser.add_argument("--snapshot-profile", choices=("paired", "menu", "prefetch"), default="paired",
+                        help="Delivery comparison, full-menu control, or dashboard-prefetch control")
     args = parser.parse_args()
-    if args.snapshot_menu_only and not args.snapshot_eval:
-        parser.error("--snapshot-menu-only requires --snapshot-eval MODEL")
+    if args.snapshot_profile != "paired" and not args.snapshot_eval:
+        parser.error("--snapshot-profile requires --snapshot-eval MODEL")
     if not 1 <= args.requests <= 10000 or not 1 <= args.concurrency <= 32:
         parser.error("requests must be 1..10000 and concurrency 1..32")
     run(args)
