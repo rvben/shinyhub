@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.0](https://github.com/rvben/shinyhub/compare/v0.25.18...v0.26.0) - 2026-12-06
+
+### Added
+
+- **auth**: return desktop CLI approval directly to the waiting terminal ([3c3aed8](https://github.com/rvben/shinyhub/commit/3c3aed80103b0b7f13b41201f3fe05e56f91ce3d))
+- **agent**: fetch an authorized dashboard snapshot before model inference ([6aa3e5c](https://github.com/rvben/shinyhub/commit/6aa3e5c7ae194aeb6a959ff3e7cf67c9c46b0b5d))
+- **mcp**: return a registered dashboard snapshot in one call ([62c14ae](https://github.com/rvben/shinyhub/commit/62c14aeaf01d4f108cf00bc52ae6ef94718863d3))
+- **analytics**: publish report snapshots and dated metric comparisons ([8f15bb8](https://github.com/rvben/shinyhub/commit/8f15bb844149e7e1d0a189b5a4dab58229438df7))
+- **mcp**: authorize analytics clients through browser consent and PKCE ([1f20321](https://github.com/rvben/shinyhub/commit/1f20321cf8fd7bf6c2eb071cbfd040cc2af9cc41))
+- **mcp**: call registered analytical functions through the instance endpoint ([1d58351](https://github.com/rvben/shinyhub/commit/1d583513dac94221fbf32e4a39199d7962e1aa89))
+- **proxy**: bind internal requests to the authorized deployment ([22a6d95](https://github.com/rvben/shinyhub/commit/22a6d95187023e2995eb1f9e44f2d76a3136e690))
+- **mcp**: publish analytical tool descriptions in authorized catalogs ([3863a53](https://github.com/rvben/shinyhub/commit/3863a53cab50674efe72e7be1144945debd75c0c))
+- **agent**: derive manifest settings from analytical registries ([7e7025a](https://github.com/rvben/shinyhub/commit/7e7025a2a603d4a2b143a082ee66a83c95478acf))
+- **agent**: add analytical provenance helper for R Shiny ([d790529](https://github.com/rvben/shinyhub/commit/d7905290dd6507ccbd94dd0da1e29559753de076))
+- **agent**: add analytical result provenance helper ([6203b40](https://github.com/rvben/shinyhub/commit/6203b402c4ae47700840d734ed160764ca2ce7a4))
+- **mcp**: add instance-wide analytical tool catalog ([3044ff2](https://github.com/rvben/shinyhub/commit/3044ff2745a7491a8c44f8fd2db91a19da298df7))
+- **mcp**: discover explicitly published analytical tool names ([9dcc1b2](https://github.com/rvben/shinyhub/commit/9dcc1b299d8e5a2dbf4a87f748316a1fbb8b8296))
+- **agent**: publish explicit analytical functions from R Shiny ([8d053af](https://github.com/rvben/shinyhub/commit/8d053aff300fad15433e9573dbbaf3bc8ff945c1))
+- **agent**: publish read-only analytical functions from Python Shiny ([e5092eb](https://github.com/rvben/shinyhub/commit/e5092eb8605e05686efb485dbe84edb1bf93a092))
+- attach source provenance and units to analytical reports ([2ad9ff5](https://github.com/rvben/shinyhub/commit/2ad9ff5d6f21ff9bac8d8c8640267937089f4e6c))
+- expose authenticated read-only native MCP discovery and status ([8aa5264](https://github.com/rvben/shinyhub/commit/8aa5264ad8a9853db5ed4c9f84b0239077eff65c))
+- add agent analytics examples and read-only report MCP pilot ([f9a0312](https://github.com/rvben/shinyhub/commit/f9a0312831e27f02bcd7acf4e1336d22f66b5757))
+
+### Fixed
+
+- **audit**: include MCP authorizations in the action filter ([981ae47](https://github.com/rvben/shinyhub/commit/981ae47a4182e98973c1801adf8b54e559e4a6d2))
+- **proxy**: retain the selected elastic transport during registration ([07f098b](https://github.com/rvben/shinyhub/commit/07f098b232c37a1a70f9869576510b1bf5d3fe95))
+- **proxy**: route analytical calls through cold isolated workers ([2a103aa](https://github.com/rvben/shinyhub/commit/2a103aa37c31dee97632181059754bb90bffcb2d))
+- **agent**: accept delegated analytics on remote workers ([bf2a35a](https://github.com/rvben/shinyhub/commit/bf2a35a5fd88f31fc2feba30c32396e7d9332d43))
+- **scaling**: reserve memory for in-flight worker starts ([a085223](https://github.com/rvben/shinyhub/commit/a0852239df4fb199c774d262ce108eda954cbd7e))
+
+### Performance
+
+- **deploy**: back off readiness probes from 20 ms instead of a flat 200 ms ([8fc34e5](https://github.com/rvben/shinyhub/commit/8fc34e5c05aeb182a50b9d43da00e1808ebf18ac))
+
 ## [0.25.18](https://github.com/rvben/shinyhub/compare/v0.25.17...v0.25.18) - 2026-12-01
 
 ### Added
