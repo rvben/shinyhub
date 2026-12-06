@@ -55,6 +55,20 @@ its own registry, nonce, concurrency lock, request budget, timeouts, and bounded
 messages. Errors do not reveal handler exceptions or tool arguments. A handler
 must perform its own permission checks for sensitive data or actions.
 
+## Publish an analytical function through ShinyHub MCP
+
+Install `shinyhub-agent[mcp]` in the dashboard and create an `Analytics`
+registry. Decorate each app-wide, read-only function with `@analytics.tool`.
+Its docstring tells clients when to call it. Use `analytics.attach(app)` to
+serve the registry and copy `analytics.manifest_settings()` into the
+manifest's `[app]` section. Registered functions must only return data every
+authorized viewer of that dashboard may access.
+
+Use `analytical_result` to include units, a metric definition, the source and
+its capture time. A client with an authenticated ShinyHub MCP session can use
+`await read_report_snapshot(session, slug)` to retrieve a designated dashboard
+report before asking a model to analyze it. [Python example and manifest settings](https://github.com/rvben/shinyhub/blob/main/docs/proactive-analytics.md)
+
 ## Built-in chat or a hoster-owned agent
 
 Add `chat_dependency()` to the UI and pass one chat backend to `register()`:
@@ -165,8 +179,10 @@ policy. The synchronous callback receives an isolated copy of the complete
 ConverseStream request, including the prompt, history, tool schemas and any
 tool results. The adapter checks the request before each provider call,
 including follow-up recovery and adapter retries. Only `True` authorizes a
-request. Other results and exceptions block it before sending or emitting a
-provider usage record. The AWS SDK may also retry an already approved request.
+request. Other results and exceptions block the request and raise
+`ProviderError` with the code `model_request_blocked`. The adapter emits no
+`UsageRecord` for the blocked call.
+The AWS SDK may also retry an already approved request.
 Apply field and value restrictions when constructing
 model-visible data, and use the callback to check the assembled request.
 Enforcement against app code requires a trusted provider route that owns the
@@ -590,13 +606,26 @@ requests (`model="external"`); its protocol does not supply model token usage.
 Account for its internal model calls on the endpoint.
 
 ```python
-from dataclasses import asdict
 import logging
+import os
 
 usage_log = logging.getLogger("app.assistant_usage")
 
 def record_usage(record):
-    usage_log.info("assistant_usage", extra={"usage": asdict(record)})
+    usage_log.info(
+        "assistant_usage",
+        extra={
+            "usage": {
+                "app": record.app,
+                "provider": record.provider,
+                "model": record.model,
+                "call_id": record.call_id,
+                "input_tokens": record.input_tokens,
+                "output_tokens": record.output_tokens,
+                "outcome": record.outcome,
+            }
+        },
+    )
 
 chat = BedrockChat(
     model_id=os.environ["SHINYHUB_AGENT_BEDROCK_MODEL_ID"],
@@ -604,20 +633,20 @@ chat = BedrockChat(
     on_usage=record_usage,
 )
 
-# Inside server(), after resolving viewer from verified session identity:
-register(session=session, input=input, tools=tools, chat=chat,
-         usage_metadata={"username": viewer.username if viewer else None})
+# Inside server():
+register(session=session, input=input, tools=tools, chat=chat)
 ```
 
 App slug defaults from `SHINYHUB_APP_SLUG`. `usage_metadata` may set `app` and
-`username` (up to 256 characters each). Usage callbacks receive the configured
-username. If an app logs the full record in its callback, that log contains
-personal data. The built-in logs and model-call spans omit the username. With
-`ResponsesChat(send_end_user=True)` (or `OpenAIChat` with the same flag), the
-username also leaves the app in the
-Responses API JSON `user` field, as described above. Other usage metadata is
-not forwarded. Resolve "me" in session-scoped tools.
-Shared adapters keep usage context separate for each viewer and turn.
+`username` (up to 256 characters each). Set `username` only from verified session
+identity. Usage callbacks receive the configured username, which is personal
+data. Select the fields your usage logs need, as in the example above, which
+omits `username`. The built-in logs and model-call spans omit it as well.
+With `ResponsesChat(send_end_user=True)` (or `OpenAIChat` with the same flag),
+the username also leaves the app in the Responses API JSON `user` field, as
+described above. Other usage metadata is not forwarded. Resolve "me" in
+session-scoped tools. Shared adapters keep usage context separate for each
+viewer and turn.
 
 `shinyhub_agent._usage` also emits single-line JSON at INFO level with structured
 `agent_usage` logging metadata. Where OpenTelemetry is installed, model-call
