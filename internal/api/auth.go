@@ -781,19 +781,16 @@ type createTokenResponse struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 }
 
-// cliConnectRegisterRequest is submitted by the CLI itself, before any
-// browser page is involved, and registers the SHA-256 hash of a credential
-// the CLI generated locally. The raw credential never appears in a URL,
-// browser history, server response, or log; the only thing the registering
-// CLI gets back is a short code, which it prints for a human to read and type
-// in by hand on the tokens page.
+// A CLI registers only the hash of its local credential. A callback port
+// selects browser handoff; otherwise the CLI receives a human pairing code.
 type cliConnectRegisterRequest struct {
-	TokenHash string `json:"token_hash"`
-	Name      string `json:"name"`
+	TokenHash    string `json:"token_hash"`
+	Name         string `json:"name"`
+	CallbackPort *int   `json:"callback_port"`
 }
 
 type cliConnectRegisterResponse struct {
-	UserCode  string    `json:"user_code"`
+	UserCode  string    `json:"user_code,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
@@ -915,15 +912,9 @@ func registerCLIConnectRequest(store *db.Store, tokenHash, name string, generate
 	return "", fmt.Errorf("%w: %v", ErrCLIUserCodeGenerationFailed, lastErr)
 }
 
-// handleCLIConnectRegister lets a CLI register the hash of a credential it
-// generated locally, before any browser page is involved, in exchange for a
-// short code that only reaches a person by them reading it off their own
-// terminal. This replaces a design where the browser trusted a hash and code
-// carried entirely as URL query parameters: a phishing link could pre-fill
-// both and get a signed-in victim to approve an attacker's credential with
-// one click. Requiring the code to be retyped by hand removes the URL as a
-// channel for choosing what gets approved. Public and IP rate-limited, like
-// the status endpoint below: the caller has no credential yet.
+// handleCLIConnectRegister reserves a CLI key hash before browser sign-in.
+// Headless clients receive a code to type; desktop clients receive their
+// second proof through a browser redirect to the registered loopback port.
 func (s *Server) handleCLIConnectRegister(w http.ResponseWriter, r *http.Request) {
 	var req cliConnectRegisterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -937,6 +928,20 @@ func (s *Server) handleCLIConnectRegister(w http.ResponseWriter, r *http.Request
 	}
 	if !validSHA256Hex(req.TokenHash) {
 		writeError(w, http.StatusBadRequest, "token_hash must be a SHA-256 hex digest")
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	if req.CallbackPort != nil {
+		if *req.CallbackPort < 1024 || *req.CallbackPort > 65535 {
+			writeError(w, http.StatusBadRequest, "callback_port must be between 1024 and 65535")
+			return
+		}
+		if err := s.store.RegisterDesktopCLI(strings.ToLower(req.TokenHash), req.Name, *req.CallbackPort); err != nil {
+			writeInternal(w, r, "register desktop CLI", err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, cliConnectRegisterResponse{ExpiresAt: time.Now().UTC().Add(db.CLIConnectRequestTTL)})
 		return
 	}
 

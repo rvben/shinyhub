@@ -4454,12 +4454,7 @@ func TestFirstAppOnboardingAdvancesDirectlyToDeploy(t *testing.T) {
 	}
 }
 
-// Remote CLI onboarding is initiated in the terminal, which registers its
-// credential hash with the server first, and is approved in the signed-in
-// dashboard by typing the short code the terminal printed. The authorization
-// page carries no pairing state of its own: nothing about which credential to
-// approve can be supplied by a link, only by a person reading their own
-// terminal and typing what it shows.
+// The remote-device path requires a manually entered terminal code.
 func TestRemoteCLIConnectionOnboardingContract(t *testing.T) {
 	html := readStatic(t, "index.html")
 	for _, want := range []string{
@@ -4500,20 +4495,10 @@ func TestRemoteCLIConnectionOnboardingContract(t *testing.T) {
 		}
 	}
 	js := app + controller
-	// The browser must never hold, transmit, or derive from anything that
-	// identifies which credential to approve other than the code a person
-	// typed: no hash, no pre-approved request carried on the URL or in
-	// storage, and no endpoint that mints a key straight from a hash. The
-	// legacy-link detector itself lives only in cli-connect.js, which reads
-	// query PARAMETER NAMES to decide whether to show a static notice, never
-	// a value; the controller calling it by name (asserted above) without ever
-	// spelling out connect_hash/connect_name/connect_code itself is exactly
-	// what keeps this list meaningful here.
-	for _, forbidden := range []string{
-		"token_hash", "connect_hash", "connect_token", "/api/tokens/connect",
-	} {
+	// A legacy link cannot approve a credential through the typed-code path.
+	for _, forbidden := range []string{"connect_hash", "connect_token", "/api/tokens/connect"} {
 		if strings.Contains(js, forbidden) {
-			t.Fatalf("browser pairing must not reference %q; approval must be by typed code alone", forbidden)
+			t.Fatalf("legacy pairing parameter or endpoint %q must stay inert", forbidden)
 		}
 	}
 }

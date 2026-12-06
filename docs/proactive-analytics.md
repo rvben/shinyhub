@@ -95,6 +95,19 @@ operator/service identity, just like the schedules REST API. Public visibility
 alone is not enough. A successful job is not proof that its underlying source
 data is fresh.
 
+In an OAuth-capable AI client that supports public dynamic client registration,
+enter the instance's `/api/mcp` URL and choose **Connect**. ShinyHub opens in
+your browser. Sign in if prompted, check the requesting client and return
+address, then choose **Allow access**. The browser returns to the client
+automatically. Choosing **Deny** returns to the client without granting access.
+
+ShinyHub advertises OAuth when `server.base_url` is a bare HTTPS origin
+(HTTP loopback also works for development). After a PKCE code exchange, the
+client can use published analytical tools through this instance's MCP
+endpoint. Its token expires after one hour or when the authorizing session
+expires, whichever comes first. Session revocation takes effect on the next
+request. Reconnect for fresh consent when the token expires.
+
 For clients that accept custom HTTP headers, create a personal token from a
 dedicated least-privilege viewer account and configure
 `Authorization: Token YOUR_TOKEN`. A valid login JWT can also be sent as
@@ -102,15 +115,6 @@ dedicated least-privilege viewer account and configure
 permissions outside MCP; do not hand a privileged deployment credential to
 an MCP client. Revocation is checked on every request. Browser sessions use
 the normal CSRF requirements.
-
-For desktop or server-side OAuth clients that support public dynamic client
-registration, enter only the platform endpoint. ShinyHub advertises OAuth when `server.base_url` is a bare
-HTTPS origin (HTTP loopback also works for development). Sign in with your
-ShinyHub browser account, verify the callback address, then choose Allow access.
-After a PKCE code exchange, the client can use published analytical tools
-through this instance's MCP endpoint. This token expires after one hour or when the authorizing
-session expires, whichever comes first. Session revocation takes effect on the
-next request. Reconnect for fresh consent when the token expires.
 
 App authors can advertise their own MCP endpoint by declaring:
 

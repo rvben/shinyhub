@@ -7,9 +7,7 @@ import (
 	"strings"
 )
 
-// openBrowserURL opens target in the operating system's default browser. It is
-// a seam so command tests can prove the exact URL without launching a real app.
-var openBrowserURL = func(target string) error {
+func browserCommand(target string) *exec.Cmd {
 	var command string
 	var args []string
 	switch runtime.GOOS {
@@ -20,7 +18,17 @@ var openBrowserURL = func(target string) error {
 	default:
 		command, args = "xdg-open", []string{target}
 	}
-	out, err := exec.Command(command, args...).CombinedOutput()
+	return exec.Command(command, args...)
+}
+
+// A desktop authorization launcher may run for the lifetime of a new browser.
+// The callback listener can finish independently, without killing that browser.
+var launchBrowser = func(target string) error { return browserCommand(target).Run() }
+
+// openBrowserURL opens target in the operating system's default browser. It is
+// a seam so command tests can prove the exact URL without launching a real app.
+var openBrowserURL = func(target string) error {
+	out, err := browserCommand(target).CombinedOutput()
 	if err == nil {
 		return nil
 	}

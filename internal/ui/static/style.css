@@ -870,6 +870,23 @@ body[data-auth="out"] {
   overflow: hidden;
 }
 
+.connection-consent.login-box:not([hidden]) {
+  width: min(34rem, calc(100% - 2rem));
+  max-width: none;
+  padding: clamp(1.25rem, 5vw, 2.25rem);
+  display: grid;
+  gap: 1rem;
+  font-size: 1rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.connection-consent h1 { font-size: var(--fs-title); }
+.connection-consent ul { padding-inline-start: 1.4rem; }
+.connection-consent li + li { margin-block-start: 0.4rem; }
+.connection-consent code { color: var(--text-soft); }
+.connection-consent.login-box form { display: flex; flex-wrap: wrap; }
+.connection-consent button { min-height: 44px; font-size: var(--fs-body); }
+
 #login-heading { margin: 0 0 1.5rem; font-size: var(--fs-title); text-align: center; }
 .password-control { position: relative; min-width: 0; }
 .password-control input { padding-inline-end: 4.75rem; }

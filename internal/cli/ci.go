@@ -143,11 +143,6 @@ func ciEnvironment(base []string, host, credential string) []string {
 	return append(result, "SHINYHUB_HOST="+host, "SHINYHUB_TOKEN="+credential, "CI=1")
 }
 
-// Never follow redirects: a 307/308 must not replay the assertion POST body.
-func ciHTTPClient() *http.Client {
-	return &http.Client{Transport: httpClient.Transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-}
-
 func githubCIIdentity(ctx context.Context, audience string) (string, error) {
 	rawURL, requestToken := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL"), os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 	u, err := url.Parse(rawURL)
@@ -162,7 +157,7 @@ func githubCIIdentity(ctx context.Context, audience string) (string, error) {
 		return "", errors.New("could not create CI identity request")
 	}
 	req.Header.Set("Authorization", "Bearer "+requestToken)
-	resp, err := ciHTTPClient().Do(req)
+	resp, err := noRedirectHTTPClient().Do(req)
 	if err != nil {
 		return "", errors.New("could not request GitHub Actions identity token")
 	}
@@ -186,7 +181,7 @@ func exchangeCIIdentity(ctx context.Context, host, policy, assertion string) (st
 		return "", errors.New("invalid trusted publishing URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := ciHTTPClient().Do(req)
+	resp, err := noRedirectHTTPClient().Do(req)
 	if err != nil {
 		return "", errors.New("could not exchange CI identity; request a fresh identity token before retrying")
 	}

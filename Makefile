@@ -279,7 +279,7 @@ test-mcp:
 
 test-mcp-oauth-browser:
 	@if [ ! -d loadtest/render/driver/node_modules/playwright ]; then cd loadtest/render/driver && npm ci --no-audit --no-fund --silent; fi
-	SHINYHUB_MCP_BROWSER_E2E=1 go test ./internal/api -run '^TestMCPOAuthClient$$' -count=1
+	MCP_BROWSER_E2E=1 go test ./internal/api -run '^TestMCPOAuthClient$$' -count=1
 
 .PHONY: test-r-agent
 test-r-agent:

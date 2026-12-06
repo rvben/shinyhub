@@ -8,9 +8,10 @@ import fs from 'node:fs/promises';
 
 const [action, debuggerURL, value, arg1, arg2, arg3, arg4, arg5] = process.argv.slice(2);
 
-if (!['approve', 'revoke', 'logs'].includes(action) || !debuggerURL || !value) {
+if (!['approve', 'desktop', 'revoke', 'logs'].includes(action) || !debuggerURL || !value) {
   console.error(`usage:
   browser-onboarding-cdp.mjs approve <debugger-url> <pairing-url> <user-code> [username] [password] [screenshot] [check-wrong-code]
+  browser-onboarding-cdp.mjs desktop <debugger-url> <consent-url> <username> <password> <allow|deny> [screenshot]
   browser-onboarding-cdp.mjs revoke  <debugger-url> <token-name> [username] [password] [screenshot]
   browser-onboarding-cdp.mjs logs    <debugger-url> <logs-url> <expected-log-line> <live|reconnected|history> [screenshot]`);
   process.exit(2);
@@ -493,6 +494,20 @@ try {
   await client.call('Page.enable');
   await client.call('Runtime.enable');
   if (action === 'approve') await approve(client, value, arg1, arg2, arg3, arg4, arg5 === 'check-wrong-code');
+  else if (action === 'desktop') {
+    await client.call('Page.navigate', {url:value});
+    await waitFor(client, `['in', 'out'].includes(document.body.dataset.auth)`, 'the session check');
+    if (await evaluate(client, `document.body.dataset.auth === 'out'`)) {
+      await setInput(client, '#login-username', arg1);
+      await setInput(client, '#login-password', arg2);
+      await click(client, '#login-form button[type="submit"]');
+    }
+    await waitFor(client, `document.querySelector('#cli-desktop-allow')?.getClientRects().length > 0`, 'desktop consent');
+    if (await evaluate(client, `document.querySelector('#cli-connect-code-input')?.getClientRects().length > 0`)) throw new Error('Desktop sign-in asks for a code');
+    await screenshot(client, arg4);
+    await click(client, arg3 === 'deny' ? '#cli-desktop-deny' : '#cli-desktop-allow');
+    await waitFor(client, `location.hostname === '127.0.0.1' && location.pathname === '/callback'`, 'the waiting terminal');
+  }
   else if (action === 'revoke') await revoke(client, value, arg1, arg2, arg3);
   else await verifyLogs(client, value, arg1, arg2);
 } catch (error) {

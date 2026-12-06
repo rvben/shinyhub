@@ -173,8 +173,9 @@ shinyhub deploy . --open
 app runtimes. If a saved credential still authenticates, it returns `current`
 without opening a browser or rotating the key, so it is safe to run at the top
 of an entrypoint or Make target. Otherwise it opens a browser authorization
-page. Sign in with whatever the server supports, including SSO, and confirm the
-matching verification code. The CLI creates its credential locally, so the
+page. On a desktop, sign in with your usual method (including SSO) and select
+**Connect this terminal**. The browser returns approval to the waiting CLI. The CLI creates its
+credential locally, so the
 secret never appears in browser history or server logs. The resulting personal
 token expires after 90 days and is saved in the owner-readable client
 credentials file.
@@ -195,10 +196,10 @@ to start this flow in place. Automation never prompts: use a valid saved
 credential, `SHINYHUB_HOST`/`SHINYHUB_TOKEN`, or
 `shinyhub connect <url> --token-file <path>`.
 On an SSH session or a terminal without a local browser, add `--no-browser`;
-ShinyHub prints a safe pairing URL that you can open on any signed-in device.
-Use `shinyhub login` when you specifically want a short-lived password session
-or need to refresh one; `connect` is the recommended first-time workstation
-flow.
+ShinyHub prints a pairing URL and a short code. Open the URL on your other
+device and enter the code from your terminal.
+Use `shinyhub login --browser` for the same workstation flow. Plain
+`shinyhub login` starts or refreshes a short-lived password session.
 
 `shinyhub doctor .` checks the complete path before a deploy: bundle and
 manifest, local launcher, credential-file safety, server connectivity,

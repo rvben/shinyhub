@@ -25,6 +25,11 @@ import (
 // hint the error renderer prints under it.
 type apiClient struct{ *http.Client }
 
+// Credential-bearing requests must not replay POST bodies at a redirect target.
+func noRedirectHTTPClient() *http.Client {
+	return &http.Client{Transport: httpClient.Transport, Timeout: httpClient.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
 // Do sends req, translating a failure to reach the server. A response is
 // returned untouched, including an error status: a server that answered 500 is
 // reachable, and httpError already speaks for it.

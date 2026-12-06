@@ -1,5 +1,5 @@
 import {tokenListModels, renderTokenList, tokenDate, updateTokenTimes} from './tokens.js';
-import {normalizeCLIUserCode, validCLIUserCode, cliConnectDeviceLabel, legacyCLIConnectLinkDetected} from './cli-connect.js';
+import {normalizeCLIUserCode, validCLIUserCode, cliConnectDeviceLabel, desktopCLIRequest, desktopCallback, legacyCLIConnectLinkDetected} from './cli-connect.js';
 import {tokenUsageCommand} from './deploy-commands.js';
 import {requestJSON} from './json-request.js';
 import {createListState, setFeedback} from './page-components.js';
@@ -8,7 +8,7 @@ import {focusedKey, restoreFocus} from './focus-restore.js';
 // Requests and revealed credentials belong to one route and one session.
 // Only metadata survives a successful creation; closing always clears the value.
 export function createTokenManager({document, state, api, onUnauthorized, activate, release, copy,
-  search = () => '', origin = document.defaultView?.location.origin || '', clock = {}, requestOptions = {}}) {
+  search = () => '', returnToCLI = url => document.defaultView.location.replace(url), origin = document.defaultView?.location.origin || '', clock = {}, requestOptions = {}}) {
   const get = id => document.getElementById(id);
   const view = get('tokens-view'), content = get('tokens-list'), refresh = get('tokens-refresh');
   const error = get('tokens-error'), status = get('tokens-status'), count = get('tokens-count');
@@ -17,6 +17,9 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
   const reveal = get('token-reveal'), value = get('token-reveal-value'), copyButton = get('token-reveal-copy');
   const cliPanel = get('cli-connect-panel'), cliForm = get('cli-connect-form'), code = get('cli-connect-code-input');
   const cliButton = get('cli-connect-approve');
+  const consent = get('cli-desktop-consent'), allowCLI = get('cli-desktop-allow'), denyCLI = get('cli-desktop-deny');
+  const consentFeedback = get('cli-desktop-feedback');
+  let desktopHash = null;
   const dismiss = get('token-reveal-dismiss'), keep = get('token-reveal-keep');
   const usageExamples = [
     {button:get('token-usage-copy'),code:get('token-usage-command'),status:get('token-usage-status'),label:'Copy command',copied:'Command copied.',pending:false},
@@ -293,6 +296,35 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
       }
     }
   }
+  async function finishDesktop(deny) {
+    if (!desktopHash || !canMutate()) return;
+    const version = generation;
+    begin('desktop');
+    allowCLI.disabled = denyCLI.disabled = true;
+    setFeedback(consentFeedback, 'Returning to your terminal…');
+    try {
+      const response = await request('/api/auth/cli-connect/desktop-approve', {
+        method:'POST', body:JSON.stringify({token_hash:desktopHash, deny}),
+      });
+      if (!current(version) || !await authorized(response)) return;
+      if (!response.ok) {
+        const expired = [400,404,409,410].includes(response.status);
+        if (expired || response.status === 403) desktopHash = null;
+        setFeedback(consentFeedback, expired ? 'This request is no longer available. Run shinyhub connect again.' :
+          response.status === 403 ? 'This account cannot connect a terminal.' : 'Could not reach your terminal. Try again.', {error:true});
+        return;
+      }
+      const body = await response.json();
+      if (!current(version)) return;
+      const callback = desktopCallback(body.callback_url, desktopHash, deny);
+      desktopHash = null;
+      returnToCLI(callback);
+    } catch {
+      if (current(version)) setFeedback(consentFeedback,'Could not return to your terminal. Run shinyhub connect again.',{error:true});
+    } finally {
+      if (current(version)) { pending = ''; allowCLI.disabled = denyCLI.disabled = !desktopHash; }
+    }
+  }
   async function revoke() {
     if (!canMutate() || !confirming) return;
     const version = generation, target = confirming;
@@ -339,6 +371,8 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
     active = false; generation++; reads++; clearClock();
     for (const controller of requests) controller.abort(); requests.clear();
     pending = ''; reading = false; inventory = null; uncertain = null; confirming = null;
+    desktopHash = null; consent.hidden = true; get('tokens-inventory').hidden = false;
+    view.setAttribute('aria-labelledby','tokens-heading'); setFeedback(consentFeedback,'');
     close(true); formState(); list.clear(); content.replaceChildren(); count.hidden = true; announce('');
     code.value = ''; code.disabled = cliButton.disabled = false; cliButton.textContent = 'Connect CLI'; cliForm.removeAttribute('aria-busy'); code.removeAttribute('aria-invalid');
     setFeedback(get('cli-connect-error'),''); setFeedback(get('cli-connect-success'),''); cliPanel.open = false;
@@ -355,12 +389,26 @@ export function createTokenManager({document, state, api, onUnauthorized, activa
     stop(); active = true; owner = state.user?.id; session = state.sessionIdentity ?? state.user;
     mutable = state.user?.can_manage_self !== false; controls();
     get('token-usage-command').textContent = tokenUsageCommand(origin);
+    desktopHash = desktopCLIRequest(search());
+    if (desktopHash !== null) {
+      consent.hidden = false; get('tokens-inventory').hidden = true;
+      view.setAttribute('aria-labelledby','cli-desktop-heading');
+      get('cli-desktop-user').textContent = state.user.username;
+      allowCLI.disabled = denyCLI.disabled = !desktopHash || !mutable;
+      if (!desktopHash) setFeedback(consentFeedback,'Invalid connection link. Run shinyhub connect again.',{error:true});
+      else if (!mutable) setFeedback(consentFeedback,'This account cannot connect a terminal.',{error:true});
+      get('cli-desktop-heading').focus();
+      document.addEventListener('session-capabilities-change',capabilitiesChanged);
+      return;
+    }
     const legacy = legacyCLIConnectLinkDetected(search()); get('cli-connect-legacy-notice').hidden = !legacy; cliPanel.open = legacy;
     document.addEventListener('session-capabilities-change',capabilitiesChanged);
     document.addEventListener('visibilitychange',refreshTimes);
     document.defaultView?.addEventListener('pageshow',refreshTimes);
     return load();
   }
+  allowCLI.addEventListener('click',() => finishDesktop(false));
+  denyCLI.addEventListener('click',() => finishDesktop(true));
   get('new-token-button').addEventListener('click',open);
   for (const id of ['new-token-close','new-token-cancel']) get(id).addEventListener('click',() => close());
   get('token-reveal-done').addEventListener('click',() => { if (needsSave()) close(true); });

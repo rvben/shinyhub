@@ -88,7 +88,19 @@ func TestMCPOAuthClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessionID := claims.ID
-	callback := "http://127.0.0.1:8089/callback"
+	callbacks := make(chan url.Values, 2)
+	callbackMux := http.NewServeMux()
+	callbackMux.HandleFunc("GET /callback", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case callbacks <- r.URL.Query():
+			_, _ = io.WriteString(w, "Returned to the client")
+		default:
+			http.Error(w, "Unexpected callback", http.StatusBadRequest)
+		}
+	})
+	listener := httptest.NewServer(callbackMux)
+	t.Cleanup(listener.Close)
+	callback := listener.URL + "/callback"
 	request := func(method, path, body, origin string, cookie bool) (int, string, http.Header) {
 		t.Helper()
 		req, err := http.NewRequest(method, path, strings.NewReader(body))
@@ -179,7 +191,7 @@ func TestMCPOAuthClient(t *testing.T) {
 		if status, _, _ := request("POST", host.URL+"/api/mcp/oauth/token", wrong.Encode(), "", false); status != 400 {
 			t.Fatalf("wrong verifier: %d", status)
 		}
-		if os.Getenv("SHINYHUB_MCP_BROWSER_E2E") == "1" {
+		if os.Getenv("MCP_BROWSER_E2E") == "1" {
 			cmd := exec.CommandContext(ctx, "node", "../../scripts/mcp-consent-e2e.mjs", args.URL, callback)
 			output, err := cmd.Output()
 			if err != nil {
@@ -189,17 +201,31 @@ func TestMCPOAuthClient(t *testing.T) {
 				return nil, err
 			}
 			var result struct {
-				Location  string
 				SessionID string
 			}
 			if err := json.Unmarshal(output, &result); err != nil || result.SessionID == "" {
 				t.Fatalf("invalid browser result: %v", err)
 			}
 			sessionID = result.SessionID
-			loc, err = url.Parse(result.Location)
-			if err != nil {
-				return nil, err
+			receive := func() url.Values {
+				t.Helper()
+				select {
+				case values := <-callbacks:
+					return values
+				case <-ctx.Done():
+					t.Fatal("browser did not reach the client callback")
+					return nil
+				}
 			}
+			denied := receive()
+			if denied.Get("error") != "access_denied" || denied.Has("code") || denied.Get("state") != p.Get("state") {
+				t.Fatal("unexpected browser denial response")
+			}
+			allowed := receive()
+			if allowed.Get("code") == "" || allowed.Has("error") {
+				t.Fatal("unexpected browser approval response")
+			}
+			loc.RawQuery = allowed.Encode()
 		}
 		return &mcpauth.AuthorizationResult{Code: loc.Query().Get("code"), State: loc.Query().Get("state"), Iss: loc.Query().Get("iss")}, nil
 	}

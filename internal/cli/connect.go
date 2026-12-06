@@ -101,7 +101,9 @@ saved server becomes current; later connects preserve the current server unless
 or rotating the key, so this command is safe to run unconditionally. When no
 valid credential exists, a terminal opens the server in your browser, where you
 can use any configured sign-in method (including SSO) and approve a private
-90-day CLI credential. The credential itself never passes through the browser.
+90-day CLI credential. A supported desktop browser returns approval directly
+to this CLI. Over SSH or with an older server, enter the terminal code in the
+browser. The credential itself never passes through the browser.
 
 For a headless machine or CI, pass --token-file or set SHINYHUB_HOST and
 SHINYHUB_TOKEN. Username/password is available with --username; a missing
@@ -113,13 +115,9 @@ Use --refresh to rotate the current saved credential through browser approval.
 The existing credential remains untouched unless the replacement authenticates
 successfully; ShinyHub then revokes the previous API key.
 
-connect or login? Prefer connect. It does everything login does (it takes the
-same --username/--password, and a token via --token-file) and adds browser
-authorization, which is the only way in when a server's sign-in is SSO. It is
-also safe to re-run: a saved credential that still works is reused untouched.
-Reach for login when you already hold a username, password or token and want
-the credential saved without any of that: it never opens a browser and always
-authenticates afresh.`,
+connect or login? Prefer connect for SSO, device approval and credential
+rotation. login --browser uses this same connection flow. Use login with a
+username/password or token to authenticate afresh and save that credential.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runConnect(cmd, args, f)
@@ -269,7 +267,7 @@ func runConnect(cmd *cobra.Command, args []string, f *connectFlags) error {
 			return authErr("this ShinyHub uses an older browser authorization flow than this CLI",
 				"upgrade the server to v0.17.4 or later, or create an API token in the dashboard and rerun with --token-file <path>")
 		}
-		token, err = browserAuthorizeCLI(cmd, host, f)
+		token, err = authorizeCLI(cmd, host, f, info.Capabilities.CLIConnectLoopback)
 		if err != nil {
 			return err
 		}
@@ -343,6 +341,10 @@ func connectTargetHost(cmd *cobra.Command, args []string, st *credentialStore) (
 		argumentHost = strings.TrimSpace(args[0])
 	}
 	flagHost := strings.TrimSpace(hostFlagOverride)
+	// login --browser declares its own --host; connect inherits the root flag.
+	if flag := cmd.Flags().Lookup("host"); flag != nil && flag.Changed {
+		flagHost = strings.TrimSpace(flag.Value.String())
+	}
 	if argumentHost != "" && flagHost != "" {
 		return "", validationErr("the URL argument cannot be combined with --host", "use either `shinyhub connect <url>` or `shinyhub connect --host <name|url>`")
 	}

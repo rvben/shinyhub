@@ -257,3 +257,30 @@ test('the manual CLI example copies only a public placeholder and recovers from 
   f.manager.stop();assert.equal(f.get('token-usage-status').textContent,'');
   assert.equal(f.get('token-api-status').textContent,'');assert.equal(f.get('token-usage-copy').textContent,'Copy command');assert.equal(f.get('token-api-copy').textContent,'Copy header');
 });
+
+for (const deny of [false,true]) test('desktop consent requires an explicit '+(deny?'cancellation':'approval'),async t=>{
+  const hash='b'.repeat(64), redirects=[], callback='http://127.0.0.1:49160/callback?state='+hash+(deny?'&error=access_denied':'&code='+'a'.repeat(64));
+  const heldResponse=held();
+  const f=fixture(t,()=>heldResponse.promise,{search:()=>'?desktop_connect='+hash,returnToCLI:u=>redirects.push(u)});
+  f.state.user.username='river';
+  await f.manager.start();
+  assert.equal(f.requests.length,0);
+  assert.equal(f.get('tokens-inventory').hidden,true);
+  assert.equal(f.get('cli-desktop-user').textContent,'river');
+  const button=f.get(deny?'cli-desktop-deny':'cli-desktop-allow');
+  button.click(); button.click();
+  assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].path,'/api/auth/cli-connect/desktop-approve');
+  assert.deepEqual(JSON.parse(f.requests[0].body),{token_hash:hash,deny});
+  heldResponse.resolve(response({callback_url:callback}));
+  await settle(()=>redirects.length>0);
+  assert.deepEqual(redirects,[callback]);
+});
+test('desktop consent rejects an external callback and malformed request',async t=>{
+  let search='?desktop_connect=invalid'; const redirects=[];
+  const f=fixture(t,()=>response({callback_url:'https://example.com/callback'}),{search:()=>search,returnToCLI:u=>redirects.push(u)});
+  await f.manager.start(); assert.equal(f.get('cli-desktop-allow').disabled,true);
+  search='?desktop_connect='+'c'.repeat(64); await f.manager.start();
+  f.get('cli-desktop-allow').click(); await settle(()=>!f.manager.isPending());
+  assert.deepEqual(redirects,[]); assert.match(f.get('cli-desktop-feedback').textContent,/Could not return/);
+});

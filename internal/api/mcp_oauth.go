@@ -176,17 +176,22 @@ func (s *Server) registerMCPClient(w http.ResponseWriter, r *http.Request) {
 
 var mcpConsent = template.Must(template.New("consent").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Connect to ShinyHub</title></head>
-<body><main>
-<h1>Connect to ShinyHub</h1>
-<p>Signed in as <strong>{{.Username}}</strong>.</p>
-<p>Allow {{if .Client}}<strong>{{.Client}}</strong>{{else}}this client{{end}} to list your visible apps, read schedule status, and run their published analytical tools?</p>
-<p>The client will receive the results. Only approve if you recognize this callback address.</p>
-<p><code>{{.Redirect}}</code></p>
+<title>Connect to ShinyHub</title>
+<link rel="stylesheet" href="/static/style.css" referrerpolicy="no-referrer"></head>
+<body><main class="connection-consent login-box" aria-labelledby="consent-title">
+<h1 id="consent-title">Connect to ShinyHub</h1>
+<p>Signed in as <strong><bdi>{{.Username}}</bdi></strong>.</p>
+<p>{{if .Client}}<strong><bdi>{{.Client}}</bdi></strong>{{else}}This client{{end}} requests access to your dashboards.</p>
+<ul>
+<li>List the apps you can access and read their schedule status.</li>
+<li>Read published dashboard reports and run published analytical tools. The client receives the results.</li>
+</ul>
+<p>Your browser will return to the client automatically. Only allow access if you recognize the client and its return address.</p>
+<code dir="ltr">{{.Redirect}}</code>
 <form method="post">
 <input type="hidden" name="confirmation" value="{{.Confirmation}}">
-<button name="choice" value="allow">Allow access</button>
-<button name="choice" value="deny">Deny</button>
+<button class="btn-primary" name="choice" value="allow">Allow access</button>
+<button class="btn-row" name="choice" value="deny">Deny</button>
 </form>
 </main></body></html>`))
 
@@ -200,7 +205,7 @@ type mcpGrant struct {
 func (s *Server) authorizeMCPClient(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	var client mcpClientRegistration
 	if err != nil || len(r.URL.RawQuery) > 16384 || !s.readMCPValue("client", params.Get("client_id"), &client) || !slices.Contains(client.Redirects, params.Get("redirect_uri")) {

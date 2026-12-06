@@ -23,6 +23,7 @@ func TestServerInfoAdvertisesFleetCapabilities(t *testing.T) {
 			FleetPreconditions        bool `json:"fleet_preconditions"`
 			ContentDigest             bool `json:"content_digest"`
 			CLIConnect                bool `json:"cli_connect"`
+			CLIConnectLoopback        bool `json:"cli_connect_loopback"`
 			CLIConnectDeviceCode      bool `json:"cli_connect_device_code"`
 			DeployEvents              bool `json:"deploy_events"`
 			FleetProvenance           bool `json:"fleet_provenance"`
@@ -51,6 +52,9 @@ func TestServerInfoAdvertisesFleetCapabilities(t *testing.T) {
 	}
 	if !got.Capabilities.CLIConnect {
 		t.Errorf("cli_connect not advertised")
+	}
+	if !got.Capabilities.CLIConnectLoopback {
+		t.Error("cli_connect_loopback not advertised")
 	}
 	if !got.Capabilities.CLIConnectDeviceCode {
 		t.Errorf("cli_connect_device_code not advertised")

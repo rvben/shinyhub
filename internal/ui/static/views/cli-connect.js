@@ -1,4 +1,4 @@
-// Approving a CLI connection requires typing the short code the CLI printed
+// Approving a remote-device CLI connection requires typing the short code the CLI printed
 // in its own terminal. The browser learns nothing about which credential to
 // approve until a person enters this code themselves: an authorization link
 // carries no pairing state, so a phishing page has nothing to hand a victim
@@ -35,9 +35,28 @@ export function cliConnectDeviceLabel(name) {
 // authorization link it opened (connect_hash, connect_name, connect_code).
 // This only decides whether to show a static "upgrade your CLI" notice: the
 // parameter VALUES are never read, stored, or sent anywhere, so there is
-// nothing here for a crafted query string to make the page do. The typed-code
-// form above is the only way anything ever gets approved.
+// nothing here for a crafted query string to make the page do. These legacy
+// parameters are unrelated to a registered desktop handoff.
 export function legacyCLIConnectLinkDetected(search) {
   const params = new URLSearchParams(search || '');
   return params.has('connect_hash') || params.has('connect_name') || params.has('connect_code');
+}
+
+// A desktop request identifies a pending terminal. Its short-lived grant
+// must return to the registered loopback listener before the CLI can use it.
+export function desktopCLIRequest(search) {
+  const values = new URLSearchParams(search).getAll('desktop_connect');
+  if (!values.length) return null;
+  return values.length === 1 && /^[a-f0-9]{64}$/.test(values[0]) ? values[0] : '';
+}
+
+export function desktopCallback(raw, state, denied) {
+  const url = new URL(raw);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port ||
+      url.username || url.password || url.hash || url.pathname !== '/callback' ||
+      url.searchParams.size !== 2 || url.searchParams.get('state') !== state ||
+      (denied ? url.searchParams.get('error') !== 'access_denied' : !/^[a-f0-9]{64}$/.test(url.searchParams.get('code') || ''))) {
+    throw new Error('Invalid terminal callback');
+  }
+  return url.href;
 }

@@ -55,6 +55,7 @@ type serverCapabilities struct {
 	ContentDigest             bool `json:"content_digest"`
 	CLIConnect                bool `json:"cli_connect"`
 	CLIConnectDeviceCode      bool `json:"cli_connect_device_code"`
+	CLIConnectLoopback        bool `json:"cli_connect_loopback"`
 	DeployEvents              bool `json:"deploy_events"`
 	PlanApply                 bool `json:"plan_apply"`
 	FleetProvenance           bool `json:"fleet_provenance"`
@@ -101,6 +102,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 			ContentDigest:             true,
 			CLIConnect:                true,
 			CLIConnectDeviceCode:      true,
+			CLIConnectLoopback:        true,
 			DeployEvents:              true,
 			PlanApply:                 true,
 			FleetProvenance:           true,

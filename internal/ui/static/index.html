@@ -509,6 +509,17 @@
     </section>
 
     <section id="tokens-view" hidden aria-labelledby="tokens-heading">
+      <section id="cli-desktop-consent" class="connection-consent login-box" hidden aria-labelledby="cli-desktop-heading">
+        <h1 id="cli-desktop-heading" tabindex="-1">Connect your terminal</h1>
+        <p>Allow the terminal on this computer to use ShinyHub as <strong id="cli-desktop-user"></strong> for 90 days?</p>
+        <p>Approve only if you started this sign-in from a terminal on this computer.</p>
+        <div class="toolbar-actions">
+          <button type="button" class="btn-primary" id="cli-desktop-allow">Connect this terminal</button>
+          <button type="button" class="btn-row" id="cli-desktop-deny">Cancel</button>
+        </div>
+        <p id="cli-desktop-feedback" role="status" hidden></p>
+      </section>
+      <div id="tokens-inventory">
       <div class="toolbar page-header" data-page-header>
         <h1 id="tokens-heading">API tokens</h1>
         <p class="page-description">Manage credentials for your CLI and API.</p>
@@ -548,7 +559,7 @@
       <details id="cli-connect-panel" class="cli-connect-panel">
         <summary id="cli-connect-heading">Connect a CLI<span>Use a verification code from your terminal</span></summary>
         <div class="cli-connect-content">
-          <p>Run <code>shinyhub connect</code> in a terminal, then type the code it prints below. Approving creates a personal token that expires in 90 days; the credential itself stays private in your terminal.</p>
+          <p>For a terminal that displays a verification code, enter that code below. Approving creates a personal token that expires in 90 days; the credential itself stays private in your terminal.</p>
           <p id="cli-connect-legacy-notice" class="cli-connect-legacy-notice" role="status" hidden>This link came from an older shinyhub CLI; upgrade it and run <code>shinyhub connect</code> again.</p>
           <form id="cli-connect-form" class="cli-connect-form">
             <label for="cli-connect-code-input">Verification code</label>
@@ -560,6 +571,7 @@
           <p id="cli-connect-success" class="cli-connect-success" role="status" hidden></p>
         </div>
       </details>
+      </div>
     </section>
 
     <section id="workers-view" hidden aria-labelledby="workers-heading">

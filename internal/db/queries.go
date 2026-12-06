@@ -563,6 +563,23 @@ type CreateAPIKeyParams struct {
 // CreateAPIKey inserts a new API key and returns the inserted row's ID and
 // creation timestamp.
 func (s *Store) CreateAPIKey(p CreateAPIKeyParams) (int64, time.Time, error) {
+	ctx := context.Background()
+	tx, err := s.d.beginWrite(ctx, s.db.real, p.UserID)
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("begin api key creation: %w", err)
+	}
+	defer tx.Rollback()
+	id, createdAt, err := insertAPIKey(ctx, tx, p)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, time.Time{}, fmt.Errorf("commit api key creation: %w", err)
+	}
+	return id, createdAt, nil
+}
+
+func insertAPIKey(ctx context.Context, tx writeTx, p CreateAPIKeyParams) (int64, time.Time, error) {
 	if p.CredentialType == "" {
 		p.CredentialType = "personal"
 	}
@@ -575,12 +592,6 @@ func (s *Store) CreateAPIKey(p CreateAPIKeyParams) (int64, time.Time, error) {
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("encode api key scope: %w", err)
 	}
-	ctx := context.Background()
-	tx, err := s.d.beginWrite(ctx, s.db.real, p.UserID)
-	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("begin api key creation: %w", err)
-	}
-	defer tx.Rollback()
 	var existing int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM api_keys WHERE user_id = ? AND name = ?`, p.UserID, p.Name).Scan(&existing); err != nil {
@@ -600,9 +611,6 @@ func (s *Store) CreateAPIKey(p CreateAPIKeyParams) (int64, time.Time, error) {
 	).Scan(&id, &createdAt)
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("create api key: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, time.Time{}, fmt.Errorf("commit api key creation: %w", err)
 	}
 	return id, createdAt, nil
 }

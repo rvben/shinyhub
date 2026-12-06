@@ -35,6 +35,7 @@ var publicAPIRoutes = map[string]bool{
 	"POST /api/auth/invitations/accept":      true,
 	"GET /api/auth/cli-connect/status":       true,
 	"POST /api/auth/cli-connect/register":    true,
+	"POST /api/auth/cli-connect/complete":    true, // Requires both the local secret and the browser handoff.
 	"GET /api/auth/oidc/login":               true,
 	"GET /api/auth/oidc/frontchannel-logout": true,
 	"GET /api/auth/oidc/callback":            true,

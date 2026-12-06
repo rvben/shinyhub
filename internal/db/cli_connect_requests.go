@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -107,7 +108,7 @@ func (s *Store) CLIConnectRequestStatus(tokenHash string) (string, error) {
 func (s *Store) ConsumeCLIConnectRequest(userCode string) (tokenHash, name string, err error) {
 	row := s.db.QueryRow(
 		`DELETE FROM cli_connect_requests
-		 WHERE user_code = ? AND created_at >= `+s.d.nowMinusSeconds(int(CLIConnectRequestTTL.Seconds()))+`
+		 WHERE user_code = ? AND callback_port IS NULL AND created_at >= `+s.d.nowMinusSeconds(int(CLIConnectRequestTTL.Seconds()))+`
 		 RETURNING token_hash, name`,
 		userCode,
 	)
@@ -118,4 +119,88 @@ func (s *Store) ConsumeCLIConnectRequest(userCode string) (tokenHash, name strin
 		return "", "", fmt.Errorf("consume cli connect request: %w", scanErr)
 	}
 	return tokenHash, name, nil
+}
+
+// RegisterDesktopCLI reserves the local key hash without issuing a human pairing code.
+// The sentinel is outside the typed-code alphabet, including on an older server.
+func (s *Store) RegisterDesktopCLI(tokenHash, name string, port int) error {
+	_, err := s.db.Exec(`DELETE FROM cli_connect_requests WHERE created_at < ` + s.d.nowMinusSeconds(int(CLIConnectRequestTTL.Seconds())))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO cli_connect_requests(token_hash,user_code,name,callback_port) VALUES(?,?,?,?)`, tokenHash, "desktop:"+tokenHash, name, port)
+	return err
+}
+
+// desktopPendingCondition applies to both consent and cancellation. Device-code
+// requests and desktop requests that already received a handoff are ineligible.
+func (s *Store) desktopPendingCondition() string {
+	return `token_hash = ? AND callback_port IS NOT NULL AND handoff_hash IS NULL
+  AND created_at >= ` + s.d.nowMinusSeconds(int(CLIConnectRequestTTL.Seconds()))
+}
+
+// DenyDesktopCLI consumes an unapproved request and returns its cancellation port.
+func (s *Store) DenyDesktopCLI(tokenHash string) (int, error) {
+	var port int
+	err := s.db.QueryRow(`DELETE FROM cli_connect_requests WHERE `+s.desktopPendingCondition()+` RETURNING callback_port`, tokenHash).Scan(&port)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return port, err
+}
+
+// ApproveDesktopCLI binds one browser handoff to this user and registration.
+// The browser receives the plaintext code, while the database retains its hash.
+func (s *Store) ApproveDesktopCLI(tokenHash, codeHash string, userID, epoch int64) (int, error) {
+	var port int
+	err := s.db.QueryRow(`UPDATE cli_connect_requests
+     SET handoff_hash = ?, handoff_user = ?, handoff_epoch = ?, handoff_until = `+s.d.nowEpoch()+` + 60
+     WHERE `+s.desktopPendingCondition()+` RETURNING callback_port`,
+		codeHash, userID, epoch, tokenHash).Scan(&port)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return port, err
+}
+
+// CompleteDesktopCLI consumes both proofs and creates a personal key in the
+// same transaction. The originating account must still be eligible at redemption.
+func (s *Store) CompleteDesktopCLI(ctx context.Context, tokenHash, codeHash string, expiresAt time.Time) (int64, string, time.Time, error) {
+	var userID int64
+	err := s.db.QueryRow(`SELECT handoff_user FROM cli_connect_requests WHERE token_hash=? AND handoff_hash=?`, tokenHash, codeHash).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", time.Time{}, ErrNotFound
+	}
+	if err != nil {
+		return 0, "", time.Time{}, err
+	}
+	tx, err := s.d.beginWrite(ctx, s.db.real, userID)
+	if err != nil {
+		return 0, "", time.Time{}, err
+	}
+	defer tx.Rollback()
+	var name string
+	err = tx.QueryRowContext(ctx, `DELETE FROM cli_connect_requests
+    WHERE token_hash = ? AND handoff_hash = ? AND handoff_user = ?
+      AND handoff_until > `+s.d.nowEpoch()+`
+      AND created_at >= `+s.d.nowMinusSeconds(int(CLIConnectRequestTTL.Seconds()))+`
+      AND EXISTS (
+       SELECT 1 FROM users WHERE users.id = handoff_user AND users.token_epoch = handoff_epoch
+        AND users.principal_type = 'human' AND users.managed_by = ''
+      )
+    RETURNING name`, tokenHash, codeHash, userID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", time.Time{}, ErrNotFound
+	}
+	if err != nil {
+		return 0, "", time.Time{}, err
+	}
+	_, createdAt, err := insertAPIKey(ctx, tx, CreateAPIKeyParams{UserID: userID, KeyHash: tokenHash, Name: name, ExpiresAt: &expiresAt})
+	if err != nil {
+		return 0, "", time.Time{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, "", time.Time{}, err
+	}
+	return userID, name, createdAt, nil
 }

@@ -326,6 +326,8 @@ done
 DEBUG_PORT="$(sed -n '1p' "${WORK}/chrome-profile/DevToolsActivePort")"
 DEBUG_URL="http://127.0.0.1:${DEBUG_PORT}"
 
+echo "==> testing desktop sign-in through the waiting CLI callback"
+python3 "${ROOT}/scripts/browser-desktop-connect.py" "${BIN}" "${HOST}" "${WORK}" "${DEBUG_URL}" "${ADMIN_USER}" "${ADMIN_PASSWORD}"
 echo "==> pairing the redirected CLI through real sign-in and approval UI"
 start_connect "${WORK}/connect-first.log"
 PAIRING_URL="$(wait_for_pairing_url "${WORK}/connect-first.log" "${CONNECT_PID}")" \

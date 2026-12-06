@@ -188,7 +188,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "next_steps", Type: "array", Desc: "Exact commands or actions to continue"},
 	}, Notes: "Read-only aggregate preflight. Exits 0 when ready (warnings do not fail), 1 for local/configuration blockers, 3 for auth/network blockers, and 6 when the selected host is reachable but ShinyHub is not ready."},
 	"login": {Mutating: mut, OutputFields: []fieldSpec{
-		{Name: "status", Type: "string", Desc: "added when the server was not saved before, refreshed when its credential was replaced"},
+		{Name: "status", Type: "string", Desc: "added or refreshed for direct login; --browser returns the connect command result"},
 		{Name: "host", Type: "string", Desc: "Normalized server URL the credential was saved under"},
 		{Name: "name", Type: "string", Desc: "Short alias for this server, usable as `shinyhub use <name>`; empty when unset"},
 		{Name: "user", Type: "string", Desc: "Username the saved credential authenticates as; empty when the server did not report one"},
@@ -196,7 +196,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "current_host", Type: "string", Desc: "Server currently selected by default after this command"},
 		{Name: "switched_from", Type: "string", Desc: "Server that was current before this login; empty when it did not change"},
 		{Name: "credentials_path", Type: "string", Desc: "File the credential was written to"},
-	}},
+	}, Notes: "With --browser, see the connect command for output fields and credential reuse."},
 	"logout": {Mutating: mut, OutputFields: []fieldSpec{
 		{Name: "status", Type: "string", Desc: "logged_out"},
 		{Name: "host", Type: "string", Desc: "Server signed out of; absent with --all, which reports hosts instead"},

@@ -37,6 +37,7 @@ type loginFlags struct {
 // this command, so the two never collide.
 func newLoginCmd() *cobra.Command {
 	f := &loginFlags{}
+	var browser bool
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Authenticate with a ShinyHub server",
@@ -47,16 +48,25 @@ you log in to becomes current only when none is selected. Use --use to switch.
 Omit --host to re-authenticate with SHINYHUB_HOST, if set, or the current server. Give --name to label a
 server so you can switch to it with ` + "`shinyhub use <name>`" + `.
 
-login or connect? login is the direct path: you already hold a username,
-password or token, and you want it saved. It never opens a browser and always
-authenticates afresh. connect is the broader command and is usually the one to
-reach for. It accepts the same --username/--password, adds browser
-authorization (the only way in when a server's sign-in is SSO), and re-running
-it is a no-op while the saved credential still works.`,
+For username/password or token login, the command always authenticates afresh.
+Use --browser to run the same sign-in flow as connect, including SSO and reuse
+of a working saved credential. For this flow, connect is usually the one to
+reach for. It also supports device approval with --no-browser and credential
+rotation with --refresh.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if browser {
+				if f.username != "" || f.password != "" || f.token != "" {
+					return validationErr("--browser cannot be combined with --username, --password, or --token", "use either browser sign-in or a direct credential")
+				}
+				if err := cobra.MaximumNArgs(1)(cmd, args); err != nil {
+					return err
+				}
+				return runConnect(cmd, args, &connectFlags{name: f.name, use: f.use, timeout: defaultConnectTimeout})
+			}
 			return runLogin(cmd, f)
 		},
 	}
+	cmd.Flags().BoolVar(&browser, "browser", false, "Use the same browser sign-in and saved credential handling as connect")
 	cmd.Flags().StringVar(&f.host, "host", "", "ShinyHub server URL (e.g. https://shiny.example.com); defaults to SHINYHUB_HOST or the current host")
 	cmd.Flags().StringVar(&f.name, "name", "", "Short name for this server, usable as `shinyhub use <name>`")
 	cmd.Flags().StringVar(&f.token, "token", "", "API token (skips username/password)")

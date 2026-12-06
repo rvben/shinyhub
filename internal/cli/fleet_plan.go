@@ -199,6 +199,7 @@ type serverCaps struct {
 	ContentDigest             bool   `json:"content_digest"`
 	CLIConnect                bool   `json:"cli_connect"`
 	CLIConnectDeviceCode      bool   `json:"cli_connect_device_code"`
+	CLIConnectLoopback        bool   `json:"cli_connect_loopback"`
 	DeployEvents              bool   `json:"deploy_events"`
 	PlanApply                 bool   `json:"plan_apply"`
 	FleetProvenance           bool   `json:"fleet_provenance"`
