@@ -66,15 +66,17 @@ def run_case(model, local, instance, headers, schemas, condition, question, evid
         "attached_export": [], "known_snapshot": [TOOLS["snapshot"]],
         "discovered_snapshot": [TOOLS["catalog"], TOOLS["snapshot"]],
         "bounded_comparison": [],
-    }[condition]
+    }.get(condition)
+    full_menu = condition == "full_menu"
+    assert full_menu or expected_route is not None
     trace, usage = [], []
     result = {"answer": None, "outcome": "turn_limit", "trace": trace, "evidence_read": False}
-    if not expected_route:
+    if expected_route == []:
         messages[-1]["content"] += "\nEvidence: " + evidence
         result["evidence_read"] = not restricted
     start = time.monotonic()
-    for turn in range(len(expected_route) + 1):
-        wanted = expected_route[turn:turn + 1]
+    for turn in range(6 if full_menu else len(expected_route) + 1):
+        wanted = list(schemas) if full_menu else expected_route[turn:turn + 1]
         completion = request_model(local, model, messages, [schemas[n] for n in wanted])
         if "overflow" in completion:
             result.update(outcome="context_limit", **completion["overflow"])
@@ -93,41 +95,51 @@ def run_case(model, local, instance, headers, schemas, condition, question, evid
             except (TypeError, ValueError):
                 result["outcome"] = "invalid_answer"
             break
-        if len(calls) != 1 or [calls[0]["function"]["name"]] != wanted:
+        names = [item["function"]["name"] for item in calls]
+        if (not full_menu and names != wanted) or any(name not in wanted for name in names):
             result["outcome"] = "unexpected_call"
             break
-        func = calls[0]["function"]
-        response = call(instance, headers, func["name"], func["arguments"])
-        trace.append({"name": func["name"], "arguments": func["arguments"], "error": bool(response.get("isError"))})
-        if terminal(response):
-            # A client can end the lookup without asking the model to infer access.
-            result["outcome"] = "client_unavailable"
-            break
-        if response.get("isError"):
-            result["outcome"] = "tool_error"
-            break
-        payload = response["structuredContent"]
-        if wanted == [TOOLS["snapshot"]]:
-            if restricted:
-                raise AssertionError("restricted snapshot returned data")
-            if encode(payload) != evidence:
-                raise AssertionError("agent received different snapshot evidence")
-            result["evidence_read"] = True
-        else:
-            if restricted and payload != {"apps": [], "next_offset": None}:
-                raise AssertionError("restricted catalog disclosed a private app")
-            if payload["next_offset"] is None and not any(
-                app["slug"] == SLUG and app.get("has_report_snapshot") for app in payload["apps"]
-            ):
+        for item in calls:
+            func = item["function"]
+            name, args = func["name"], func["arguments"]
+            response = call(instance, headers, name, args)
+            trace.append({"name": name, "arguments": args, "error": bool(response.get("isError"))})
+            if terminal(response):
+                # Stop a terminal miss regardless of the identity or expected answer.
                 result["outcome"] = "client_unavailable"
                 break
-        messages.append({"role": "tool", "tool_name": func["name"], "content": encode(payload)})
+            if response.get("isError"):
+                if not full_menu:
+                    result["outcome"] = "tool_error"
+                    break
+                payload = response["content"]
+            else:
+                payload = response["structuredContent"]
+                if name == TOOLS["snapshot"]:
+                    if restricted or encode(payload) != evidence:
+                        raise AssertionError("snapshot permission or evidence mismatch")
+                    result["evidence_read"] = True
+                elif name == TOOLS["catalog"]:
+                    if restricted and payload != {"apps": [], "next_offset": None}:
+                        raise AssertionError("restricted catalog disclosed a private app")
+                    if not full_menu and payload["next_offset"] is None and not any(
+                        app["slug"] == SLUG and app.get("has_report_snapshot") for app in payload["apps"]
+                    ):
+                        result["outcome"] = "client_unavailable"
+                        break
+                elif name == "call_analytics":
+                    if restricted:
+                        raise AssertionError("restricted viewer received an analytical result")
+                    result["evidence_read"] = True
+            messages.append({"role": "tool", "tool_name": name, "content": encode(payload)})
+        if result["outcome"] in ("client_unavailable", "tool_error"):
+            break
     result["seconds"] = round(time.monotonic() - start, 3)
     result["evaluated_prompt_tokens"] = sum(usage) if usage and None not in usage else None
     return result
 
 
-def evaluate(model, owner, headers, viewer_headers, path):
+def evaluate(model, owner, headers, viewer_headers, path, *, menu_only=False):
     with httpx.Client(base_url=owner.base_url, timeout=30, trust_env=False) as instance, \
             httpx.Client(base_url="http://127.0.0.1:11434", timeout=180, trust_env=False) as local:
         schemas = {}
@@ -143,7 +155,10 @@ def evaluate(model, owner, headers, viewer_headers, path):
         # Prime the model before collecting wall time for the first condition.
         request_model(local, model, [{"role": "user", "content": "Reply OK."}], [])
         rows = []
-        for size, cases in [(10, SMALL_CASES), (30, LARGE_CASES)]:
+        fixtures = [(10, SMALL_CASES), (30, LARGE_CASES)]
+        if menu_only:
+            fixtures = [(10, [c for c in SMALL_CASES if c[0] in ("change", "source_time", "restricted")])]
+        for size, cases in fixtures:
             if size == 30:
                 start = datetime(2026, 1, 3, tzinfo=timezone.utc)
                 with patch.dict(os.environ, {"SHINYHUB_APP_SLUG": SLUG}):
@@ -161,22 +176,25 @@ def evaluate(model, owner, headers, viewer_headers, path):
             for index, (label, question, expected) in enumerate(cases):
                 denied = label == "restricted"
                 order = CONDITIONS[index % 3:] + CONDITIONS[:index % 3]
+                if menu_only:
+                    order = ["full_menu"]
                 for condition in order:
                     row = run_case(model, local, instance, viewer_headers if denied else headers,
                                    schemas["viewer" if denied else "owner"], condition, question,
                                    encode({"retryable": False, "status": "unavailable"}) if denied else evidence, denied)
                     publish_row(rows, row, size, condition, label, expected, denied)
-        # A dashboard that knows its selected dates and metric can request a bounded comparison.
-        label, question, expected = LARGE_CASES[-1]
-        start = time.monotonic()
-        compared = call(instance, headers, "call_analytics", {"slug": SLUG, "tool": "compare_report_dates",
-                        "arguments": {"metric": "p95_latency_ms", "start_date": "2026-01-03", "end_date": "2026-01-22"}})
-        assert not compared.get("isError"), compared
-        row = run_case(model, local, instance, headers, {}, "bounded_comparison", question,
-                       encode(compared["structuredContent"]), False)
-        row["trace"].append({"name": "call_analytics", "tool": "compare_report_dates", "client_selected": True})
-        row["seconds"] = round(time.monotonic() - start, 3)
-        publish_row(rows, row, 30, "bounded_comparison", label, expected, False)
+        if not menu_only:
+            # A dashboard that knows its selected dates and metric can request a bounded comparison.
+            label, question, expected = LARGE_CASES[-1]
+            start = time.monotonic()
+            compared = call(instance, headers, "call_analytics", {"slug": SLUG, "tool": "compare_report_dates",
+                            "arguments": {"metric": "p95_latency_ms", "start_date": "2026-01-03", "end_date": "2026-01-22"}})
+            assert not compared.get("isError"), compared
+            row = run_case(model, local, instance, headers, {}, "bounded_comparison", question,
+                           encode(compared["structuredContent"]), False)
+            row["trace"].append({"name": "call_analytics", "tool": "compare_report_dates", "client_selected": True})
+            row["seconds"] = round(time.monotonic() - start, 3)
+            publish_row(rows, row, 30, "bounded_comparison", label, expected, False)
         for size, condition in sorted({(r["fixture_size"], r["condition"]) for r in rows}):
             group = [r for r in rows if r["condition"] == condition and r["fixture_size"] == size]
             print(encode({"summary": condition, "fixture_size": size, "cases": len(group),

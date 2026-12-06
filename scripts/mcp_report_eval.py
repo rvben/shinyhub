@@ -134,7 +134,10 @@ def evaluate(model, client, headers, restricted_headers):
                 result = ask(model, local, instance, answer_headers, messages,
                              answer_tools if condition == "instance_mcp" else [])
                 trace = result["trace"]
-                selected = [c["arguments"].get("tool") for c in trace if c["name"] == "call_analytics"]
+                selected = [
+                    c["arguments"].get("tool") if c["name"] == "call_analytics" else c["name"]
+                    for c in trace if c["name"] in ("call_analytics", "get_report_snapshot")
+                ]
                 expected_calls = [expected_tool] if expected_tool else []
                 row = {**result, "case": label, "condition": condition, "expected": expected,
                        "answer_correct": result["outcome"] == "answered" and result["answer"] == expected,
