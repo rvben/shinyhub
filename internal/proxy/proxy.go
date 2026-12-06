@@ -3850,6 +3850,11 @@ routeLookup:
 				p.serveMissPage(rec, r, slug, nil)
 				return
 			}
+			if !matchesExpectedDeployment(r.Context(), wkr) {
+				p.mu.RUnlock()
+				http.Error(rec, "Serving deployment changed", http.StatusConflict)
+				return
+			}
 			var depID int64
 			var routedClientSlot *clientSlot
 			if cs := p.lookupClientSlot(slug, cid); cs != nil {
@@ -3889,6 +3894,11 @@ routeLookup:
 				if wkr2 == nil || wkr2.status != workerRunning || wkr2.draining.Load() {
 					p.mu.Unlock()
 					p.serveMissPage(rec, r, slug, nil)
+					return
+				}
+				if !matchesExpectedDeployment(r.Context(), wkr2) {
+					p.mu.Unlock()
+					http.Error(rec, "Serving deployment changed", http.StatusConflict)
 					return
 				}
 				wkr = wkr2
@@ -4060,6 +4070,11 @@ routeLookup:
 		}
 		rec.Header().Set("Retry-After", "5")
 		http.Error(rec, MsgPoolSaturated, http.StatusServiceUnavailable)
+		return
+	}
+	if !matchesExpectedDeployment(r.Context(), picked) {
+		p.mu.RUnlock()
+		http.Error(rec, "Serving deployment changed", http.StatusConflict)
 		return
 	}
 	replicaIndex = picked.index
