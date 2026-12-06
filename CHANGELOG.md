@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.1](https://github.com/rvben/shinyhub/compare/v0.26.0...v0.26.1) - 2026-12-06
+
+### Fixed
+
+- **auth**: name the ShinyHub CLI in sign-in prompts ([74df62f](https://github.com/rvben/shinyhub/commit/74df62f838249bc8230de868fe9b6fcbc2cebe3f))
+- **cli**: return the browser to ShinyHub after desktop sign-in ([f52d8fc](https://github.com/rvben/shinyhub/commit/f52d8fc22955ad993798915c7477068267739b66))
+
 ## [0.26.0](https://github.com/rvben/shinyhub/compare/v0.25.18...v0.26.0) - 2026-12-06
 
 ### Added
