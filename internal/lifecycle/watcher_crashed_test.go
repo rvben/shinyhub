@@ -18,7 +18,7 @@ import (
 func TestHandleCrashed_RuntimeCrashLoopMarksCrashed(t *testing.T) {
 	app := &db.App{ID: 1, Slug: "loopy", Status: "running", Replicas: 1}
 	st := newFakeStore(map[string]*db.App{"loopy": app}, []*db.Deployment{{AppID: 1, BundleDir: "/tmp/loopy"}})
-	mgr := &fakeManager{logTail: "RuntimeError: simulated runtime failure"}
+	mgr := &fakeManager{entries: crashedEntry("loopy", 0), logTail: "RuntimeError: simulated runtime failure"}
 	boots := 0
 	deployFn := func(_ context.Context, _, _ string, idx int) (*deploy.Result, error) {
 		boots++
@@ -51,7 +51,7 @@ func TestHandleCrashed_RuntimeCrashLoopMarksCrashed(t *testing.T) {
 func TestHandleCrashed_WritesAuditEvent(t *testing.T) {
 	app := &db.App{ID: 1, Slug: "loopy", Status: "running", Replicas: 1}
 	st := newFakeStore(map[string]*db.App{"loopy": app}, []*db.Deployment{{AppID: 1, BundleDir: "/tmp/loopy"}})
-	mgr := &fakeManager{logTail: "RuntimeError: simulated runtime failure"}
+	mgr := &fakeManager{entries: crashedEntry("loopy", 0), logTail: "RuntimeError: simulated runtime failure"}
 	deployFn := func(_ context.Context, _, _ string, idx int) (*deploy.Result, error) {
 		return &deploy.Result{Index: idx, PID: 1, Port: 2}, nil
 	}
@@ -102,6 +102,7 @@ func TestHandleCrashed_OOMKillNamesMemoryLimit(t *testing.T) {
 	app := &db.App{ID: 1, Slug: "hungry", Status: "running", Replicas: 1}
 	st := newFakeStore(map[string]*db.App{"hungry": app}, []*db.Deployment{{AppID: 1, BundleDir: "/tmp/hungry"}})
 	mgr := &fakeManager{
+		entries: crashedEntry("hungry", 0),
 		logTail: "loading frame...",
 		lastExit: map[replicaKey]process.ExitVerdict{
 			{"hungry", 0}: {OOMKilled: true, MemoryLimitMB: 2048, At: time.Now()},
@@ -132,10 +133,12 @@ func TestHandleCrashed_OOMKillNamesMemoryLimit(t *testing.T) {
 func TestHandleCrashed_StableBetweenCrashesDoesNotLoop(t *testing.T) {
 	app := &db.App{ID: 1, Slug: "occasional", Status: "running", Replicas: 1}
 	st := newFakeStore(map[string]*db.App{"occasional": app}, []*db.Deployment{{AppID: 1, BundleDir: "/tmp/x"}})
+	boots := 0
 	deployFn := func(_ context.Context, _, _ string, idx int) (*deploy.Result, error) {
+		boots++
 		return &deploy.Result{Index: idx, PID: 1, Port: 2}, nil
 	}
-	w := newTestWatcher(Config{RestartMaxAttempts: 2}, &fakeManager{}, newFakeProxy(), st, deployFn)
+	w := newTestWatcher(Config{RestartMaxAttempts: 2}, &fakeManager{entries: crashedEntry("occasional", 0)}, newFakeProxy(), st, deployFn)
 
 	for i := 0; i < 4; i++ {
 		w.handleCrashed("occasional", 0)
@@ -148,6 +151,15 @@ func TestHandleCrashed_StableBetweenCrashesDoesNotLoop(t *testing.T) {
 	if got := appStatusOf(st, "occasional"); got == "crashed" {
 		t.Fatalf("status = crashed, but crashes were spaced beyond the window (must not loop)")
 	}
+	if boots != 4 {
+		t.Fatalf("boots = %d, want 4: every spaced crash is restarted", boots)
+	}
+}
+
+// crashedEntry is the manager's record of a replica whose process has exited,
+// which handleCrashed re-checks under the app lock before acting.
+func crashedEntry(slug string, index int) []*process.ProcessInfo {
+	return []*process.ProcessInfo{{Slug: slug, Index: index, Status: process.StatusCrashed}}
 }
 
 func noopDeploy(_ context.Context, _, _ string, idx int) (*deploy.Result, error) {

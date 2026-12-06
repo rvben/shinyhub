@@ -44,7 +44,7 @@ func TestElasticNativeSpawnServesProducerApp(t *testing.T) {
 	prx := proxy.New()
 	prx.SetPoolAppID(app.Slug, app.ID)
 	prx.SetPoolMode(app.Slug, config.IsolationPerSession, 1, 1)
-	s := &lifecycle.ElasticSpawner{Store: store, Manager: mgr, Proxy: prx, HealthCheck: noopHealthCheck}
+	s := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: store, Manager: mgr, Proxy: prx, HealthCheck: noopHealthCheck}
 
 	reserveDirectSpawn(t, prx, app.Slug, 0)
 
@@ -69,7 +69,7 @@ func TestElasticUnguardedSpawnIsRefusedForProducerApp(t *testing.T) {
 	prx := proxy.New()
 	prx.SetPoolAppID(app.Slug, app.ID)
 	prx.SetPoolMode(app.Slug, config.IsolationPerSession, 1, 1)
-	s := &lifecycle.ElasticSpawner{Store: store, Manager: mgr, Proxy: prx, HealthCheck: noopHealthCheck}
+	s := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: store, Manager: mgr, Proxy: prx, HealthCheck: noopHealthCheck}
 
 	reserveDirectSpawn(t, prx, app.Slug, 0)
 
@@ -143,7 +143,7 @@ func TestElasticUnguardedSpawnMarksOrphanRisk(t *testing.T) {
 	prx := proxy.New()
 	prx.SetPoolAppID(app.Slug, app.ID)
 	prx.SetPoolMode(app.Slug, config.IsolationPerSession, 1, 1)
-	s := &lifecycle.ElasticSpawner{Store: store, Manager: mgr, Proxy: prx, HealthCheck: noopHealthCheck}
+	s := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: store, Manager: mgr, Proxy: prx, HealthCheck: noopHealthCheck}
 
 	reserveDirectSpawn(t, prx, app.Slug, 0)
 

@@ -588,12 +588,40 @@ func New(cfg Config, mgr *process.Manager, prx *proxy.Proxy, st *db.Store,
 	}
 }
 
+// AlwaysOwner is the ownership predicate of a watcher in a process that never
+// contends for the control-plane lease.
+func AlwaysOwner() bool { return true }
+
+// NoAppOperationLock is the per-app lifecycle lock of a watcher with no other
+// lifecycle actor in its process: every acquisition succeeds.
+func NoAppOperationLock(string) (release func(), ok bool) { return func() {}, true }
+
+// NewStandalone constructs a Watcher that is permanently the control-plane
+// owner and shares its per-app lifecycle lock with nobody. It is for a single
+// process with no elector and no API server, which is every test watcher; the
+// server boot path uses New and wires SetIsOwner and SetTryAppOperation.
+func NewStandalone(cfg Config, mgr *process.Manager, prx *proxy.Proxy, st *db.Store,
+	deployFn func(ctx context.Context, slug, bundleDir string, index int) (*deploy.Result, error)) *Watcher {
+	w := New(cfg, mgr, prx, st, deployFn)
+	w.SetIsOwner(AlwaysOwner)
+	w.SetTryAppOperation(NoAppOperationLock)
+	return w
+}
+
 // SetIsOwner wires the predicate that reports whether this instance currently
 // holds the control-plane lease. Call once at startup before any traffic
-// arrives. When unset (nil), the instance is treated as always-owner so
-// single-node wake behaviour is byte-for-byte unchanged.
+// arrives. Until it is set the watcher behaves as a standby and drives no app
+// processes.
 func (w *Watcher) SetIsOwner(fn func() bool) {
 	w.isOwner = fn
+}
+
+// owner reports whether this instance may drive app processes: it holds the
+// control-plane lease and has the app-operation lock that excludes a
+// concurrent deploy. A watcher missing either wiring reads as "not owner", so
+// work that never takes a per-app lease stays idle too.
+func (w *Watcher) owner() bool {
+	return w.isOwner != nil && w.tryAppOperation != nil && w.isOwner()
 }
 
 // SetOperationInFlight wires the app lifecycle exclusion predicate. It is set
@@ -603,14 +631,15 @@ func (w *Watcher) SetOperationInFlight(fn func(slug string) bool) {
 }
 
 // SetTryAppOperation wires the shared per-app lifecycle mutex. It is set once
-// at startup before background work begins.
+// at startup before background work begins. Until it is set no acquisition
+// succeeds, so the watcher changes no app.
 func (w *Watcher) SetTryAppOperation(fn func(slug string) (release func(), ok bool)) {
 	w.tryAppOperation = fn
 }
 
 func (w *Watcher) tryAppLease(slug string) (func(), bool) {
 	if w.tryAppOperation == nil {
-		return func() {}, true
+		return func() {}, false
 	}
 	return w.tryAppOperation(slug)
 }
@@ -1328,7 +1357,7 @@ func (w *Watcher) RestoreWarm(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if w.isOwner != nil && !w.isOwner() {
+		if !w.owner() {
 			return // a standby never drives app processes
 		}
 		if app.Replicas < 1 {
@@ -1686,18 +1715,16 @@ func (w *Watcher) enforceSuspendedCap() {
 		if !ok {
 			continue
 		}
-		stillSuspended := w.tryAppOperation == nil
-		if !stillSuspended {
-			rows, lerr := w.store.ListReplicas(r.AppID)
-			if lerr != nil {
-				release()
-				continue
-			}
-			for _, current := range rows {
-				if current.Index == r.Index && current.Status == db.ReplicaStatusSuspended {
-					stillSuspended = true
-					break
-				}
+		rows, lerr := w.store.ListReplicas(r.AppID)
+		if lerr != nil {
+			release()
+			continue
+		}
+		stillSuspended := false
+		for _, current := range rows {
+			if current.Index == r.Index && current.Status == db.ReplicaStatusSuspended {
+				stillSuspended = true
+				break
 			}
 		}
 		if !stillSuspended {
@@ -1745,7 +1772,13 @@ func (w *Watcher) traceOp(ctx context.Context, op, slug string, attrs ...attribu
 // per-replica), iterating the whole pool would redundantly hibernate the same app.
 // As the active (owner) instance it also reaps stale replica_sessions rows so
 // counts from crashed or restarted peers do not linger in the fleet view.
+//
+// A watcher that does not hold the control-plane lease does nothing: every
+// step below drives app processes or rewrites the state that describes them.
 func (w *Watcher) runOnce() {
+	if !w.owner() {
+		return
+	}
 	// Retry any queued confirmed-stop entries first, before the manager
 	// snapshot below. An entry confirmed this call is fully removed from the
 	// manager (ReleaseStopPending) and the queue, so it never appears in that
@@ -2013,17 +2046,15 @@ func (w *Watcher) handleCrashedGeneration(slug string, index int, deploymentID i
 	if err != nil || !w.servingFixedReplica(app, deploymentID) || w.activationOwnsRuntime(app, "crash handling") {
 		return
 	}
-	if w.tryAppOperation != nil {
-		trackedCrashed := false
-		for _, info := range w.mgr.All() {
-			if info.Slug == slug && info.Index == index && info.Status == process.StatusCrashed && (deploymentID == 0 || info.DeploymentID == deploymentID) {
-				trackedCrashed = true
-				break
-			}
+	trackedCrashed := false
+	for _, info := range w.mgr.All() {
+		if info.Slug == slug && info.Index == index && info.Status == process.StatusCrashed && (deploymentID == 0 || info.DeploymentID == deploymentID) {
+			trackedCrashed = true
+			break
 		}
-		if !trackedCrashed {
-			return
-		}
+	}
+	if !trackedCrashed {
+		return
 	}
 	w.handleCrashedLocked(slug, index)
 }
@@ -2302,10 +2333,6 @@ func (w *Watcher) scheduleBackoffLocked(k replicaKey, attempt int) {
 // runOnce (see its comment for why the replica map is refetched per phase).
 func (w *Watcher) reconcileStatuses(apps []*db.App, repMap map[int64][]*db.Replica) {
 	for _, app := range apps {
-		if w.tryAppOperation == nil {
-			w.reconcileAppStatus(app, repMap[app.ID])
-			continue
-		}
 		release, ok := w.tryAppLease(app.Slug)
 		if !ok {
 			continue
@@ -3143,8 +3170,7 @@ func (w *Watcher) WakeTrigger(ctx context.Context, slug string) {
 	// Only the active owner drives the wake inline. A standby leaves the
 	// app in 'waking'; the active's runOnce reconciler drives it on the next
 	// tick (clustered-gated).
-	owner := w.isOwner == nil || w.isOwner()
-	if !owner {
+	if !w.owner() {
 		return
 	}
 	w.driveWakingApp(spanParent(ctx), slug, "request")

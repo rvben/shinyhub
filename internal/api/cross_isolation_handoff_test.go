@@ -56,7 +56,7 @@ func TestDeploy_CrossIsolationHandoff(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				spawner := &lifecycle.ElasticSpawner{Store: store, Manager: manager, Proxy: srv.proxy, HealthCheck: func(string, time.Duration, http.RoundTripper) error { return nil }}
+				spawner := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: store, Manager: manager, Proxy: srv.proxy, HealthCheck: func(string, time.Duration, http.RoundTripper) error { return nil }}
 				spawned := make(chan struct{}, 4)
 				srv.proxy.SetSpawnFunc(func(slug string, slot int) { spawner.Spawn(slug, slot); spawned <- struct{}{} })
 				srv.proxy.SetTerminateFunc(spawner.Terminate)

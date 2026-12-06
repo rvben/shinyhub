@@ -84,7 +84,9 @@ func holdAppSession(t *testing.T, srv *Server, runtime *manifestFakeRuntime, slu
 func holdElasticAppSession(t *testing.T, srv *Server, store *db.Store, mgr *process.Manager, runtime *manifestFakeRuntime, slug string) (release func()) {
 	t.Helper()
 	spawner := &lifecycle.ElasticSpawner{
-		Store: store, Manager: mgr, Proxy: srv.proxy,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store, Manager: mgr, Proxy: srv.proxy,
 		HealthCheck: func(string, time.Duration, http.RoundTripper) error { return nil },
 	}
 	spawned := make(chan struct{}, 4)

@@ -220,11 +220,13 @@ func TestSpawnElasticWorker_BootsWithCorrectSlotID(t *testing.T) {
 	prx.SetPoolMode("app1", config.IsolationPerSession, 1, 5)
 
 	spawner := &lifecycle.ElasticSpawner{
-		Store:       store,
-		Manager:     mgr,
-		Proxy:       prx,
-		RuntimeCfg:  config.RuntimeConfig{},
-		HealthCheck: noopHealthCheck,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store,
+		Manager:             mgr,
+		Proxy:               prx,
+		RuntimeCfg:          config.RuntimeConfig{},
+		HealthCheck:         noopHealthCheck,
 	}
 
 	const slotID = 7
@@ -263,7 +265,8 @@ func TestSpawnElasticWorker_HoldsAppOperationThroughRegistration(t *testing.T) {
 	healthEntered := make(chan struct{})
 	releaseHealth := make(chan struct{})
 	spawner := &lifecycle.ElasticSpawner{
-		Store: store, Manager: mgr, Proxy: prx, RuntimeCfg: config.RuntimeConfig{},
+		CanMutate: lifecycle.AlwaysOwner,
+		Store:     store, Manager: mgr, Proxy: prx, RuntimeCfg: config.RuntimeConfig{},
 		AcquireAppOperation: func(slug string) (func(), error) {
 			if slug != "leased-spawn" {
 				t.Errorf("operation slug=%q", slug)
@@ -333,7 +336,9 @@ func TestSpawnElasticWorker_RefusesPendingCompatibilityBarrier(t *testing.T) {
 	prx := proxy.New()
 	prx.SetPoolMode("quarantined-spawn", config.IsolationPerSession, 1, 5)
 	spawner := &lifecycle.ElasticSpawner{
-		Store: store, Manager: process.NewManager(t.TempDir(), rt), Proxy: prx,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store, Manager: process.NewManager(t.TempDir(), rt), Proxy: prx,
 		RuntimeCfg: config.RuntimeConfig{}, HealthCheck: noopHealthCheck,
 	}
 	reserveDirectSpawn(t, prx, "quarantined-spawn", 2)
@@ -364,7 +369,8 @@ func TestElasticWarmSpare_FreezesThenResumesOnDemand(t *testing.T) {
 
 	var appOperation sync.Mutex
 	spawner := &lifecycle.ElasticSpawner{
-		Store: store, Manager: mgr, Proxy: prx,
+		CanMutate: lifecycle.AlwaysOwner,
+		Store:     store, Manager: mgr, Proxy: prx,
 		RuntimeCfg: config.RuntimeConfig{Mode: "native"}, HealthCheck: noopHealthCheck,
 		AcquireAppOperation: func(string) (func(), error) {
 			appOperation.Lock()
@@ -448,7 +454,9 @@ func TestElasticWarmSpare_ProvisionFailureRetriesWithoutDemand(t *testing.T) {
 	retried := make(chan int, 1)
 	prx.SetSpawnFunc(func(_ string, replacement int) { retried <- replacement })
 	spawner := &lifecycle.ElasticSpawner{
-		Store: store, Proxy: prx,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store, Proxy: prx,
 		WarmRetryDelay: func(int) time.Duration { return 10 * time.Millisecond },
 	}
 	// The missing app makes Spawn fail before it needs a process manager. The
@@ -480,7 +488,9 @@ func TestElasticWarmSpare_RetryCannotCrossPoolGeneration(t *testing.T) {
 	unexpected := make(chan int, 1)
 	prx.SetSpawnFunc(func(_ string, replacement int) { unexpected <- replacement })
 	spawner := &lifecycle.ElasticSpawner{
-		Store: store, Proxy: prx,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store, Proxy: prx,
 		WarmRetryDelay: func(int) time.Duration { return 15 * time.Millisecond },
 	}
 	reserveDirectSpawn(t, prx, "missing", slotID)
@@ -524,11 +534,13 @@ func TestSpawnElasticWorker_AppliesResourceLimits(t *testing.T) {
 	prx.SetPoolMode("limapp", config.IsolationPerSession, 1, 5)
 
 	spawner := &lifecycle.ElasticSpawner{
-		Store:       store,
-		Manager:     mgr,
-		Proxy:       prx,
-		RuntimeCfg:  config.RuntimeConfig{},
-		HealthCheck: noopHealthCheck,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store,
+		Manager:             mgr,
+		Proxy:               prx,
+		RuntimeCfg:          config.RuntimeConfig{},
+		HealthCheck:         noopHealthCheck,
 	}
 
 	reserveDirectSpawn(t, prx, "limapp", 3)
@@ -574,11 +586,13 @@ func TestSpawnElasticWorker_MaxSessionLifetimeBackstop(t *testing.T) {
 	prx.SetPoolMode("lifeapp", config.IsolationPerSession, 1, 5)
 
 	spawner := &lifecycle.ElasticSpawner{
-		Store:       store,
-		Manager:     mgr,
-		Proxy:       prx,
-		RuntimeCfg:  config.RuntimeConfig{},
-		HealthCheck: noopHealthCheck,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store,
+		Manager:             mgr,
+		Proxy:               prx,
+		RuntimeCfg:          config.RuntimeConfig{},
+		HealthCheck:         noopHealthCheck,
 	}
 
 	reserveDirectSpawn(t, prx, "lifeapp", 0)
@@ -627,11 +641,13 @@ func TestTerminateElasticWorker_CancelsLifetimeTimer(t *testing.T) {
 
 	var terminateCalls int64
 	spawner := &lifecycle.ElasticSpawner{
-		Store:       store,
-		Manager:     mgr,
-		Proxy:       prx,
-		RuntimeCfg:  config.RuntimeConfig{},
-		HealthCheck: noopHealthCheck,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store,
+		Manager:             mgr,
+		Proxy:               prx,
+		RuntimeCfg:          config.RuntimeConfig{},
+		HealthCheck:         noopHealthCheck,
 		TerminateHook: func(_ string, _ int) {
 			atomic.AddInt64(&terminateCalls, 1)
 		},
@@ -682,10 +698,12 @@ func TestTerminateElasticWorker_StopsReplicaAndDeregisters(t *testing.T) {
 	}
 
 	spawner := &lifecycle.ElasticSpawner{
-		Store:      store,
-		Manager:    mgr,
-		Proxy:      prx,
-		RuntimeCfg: config.RuntimeConfig{},
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store,
+		Manager:             mgr,
+		Proxy:               prx,
+		RuntimeCfg:          config.RuntimeConfig{},
 	}
 	spawner.Terminate("termapp", 2)
 
@@ -713,10 +731,12 @@ func TestTerminateElasticWorker_Idempotent(t *testing.T) {
 	prx.SetPoolMode("idemapp", config.IsolationPerSession, 1, 5)
 
 	spawner := &lifecycle.ElasticSpawner{
-		Store:      store,
-		Manager:    mgr,
-		Proxy:      prx,
-		RuntimeCfg: config.RuntimeConfig{},
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store,
+		Manager:             mgr,
+		Proxy:               prx,
+		RuntimeCfg:          config.RuntimeConfig{},
 	}
 
 	// Terminate a slot that was never spawned - must be a no-op, not a panic.
@@ -883,7 +903,9 @@ func TestSpawnElasticWorker_RefusesWhenEnvironmentIsMissing(t *testing.T) {
 	prx.SetPoolMode("noenv", config.IsolationPerSession, 1, 5)
 
 	spawner := &lifecycle.ElasticSpawner{
-		Store: store, Manager: process.NewManager(t.TempDir(), rt),
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store, Manager: process.NewManager(t.TempDir(), rt),
 		Proxy: prx, RuntimeCfg: config.RuntimeConfig{}, HealthCheck: noopHealthCheck,
 	}
 	reserveDirectSpawn(t, prx, "noenv", 3)
@@ -913,7 +935,9 @@ func TestSpawnElasticWorker_StartsWhenEnvironmentIsPresent(t *testing.T) {
 	prx.SetPoolMode("hasenv", config.IsolationPerSession, 1, 5)
 
 	spawner := &lifecycle.ElasticSpawner{
-		Store: store, Manager: process.NewManager(t.TempDir(), rt),
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               store, Manager: process.NewManager(t.TempDir(), rt),
 		Proxy: prx, RuntimeCfg: config.RuntimeConfig{}, HealthCheck: noopHealthCheck,
 	}
 	reserveDirectSpawn(t, prx, "hasenv", 4)
@@ -1001,7 +1025,7 @@ func TestSpawnElasticWorker_AutoInstrumentsWhenFleetDefaultOn(t *testing.T) {
 	f.mgr.SetAutoInstrumentAppsDefault(true)
 	f.mgr.SetAutoInstrumentExtraPackages([]string{"opentelemetry-instrumentation-botocore"})
 	reserveDirectSpawn(t, f.prx, "inst", 1)
-	(&lifecycle.ElasticSpawner{Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: noopHealthCheck}).Spawn("inst", 1)
+	(&lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: noopHealthCheck}).Spawn("inst", 1)
 
 	cmds := f.startedCommands()
 	if len(cmds) != 1 {
@@ -1016,7 +1040,7 @@ func TestSpawnElasticWorker_FleetDefaultOffStaysUninstrumented(t *testing.T) {
 	f := newElasticTracingFixture(t, "plain", mustMinimalBundle(t), &recordingRuntime{})
 	f.mgr.SetAutoInstrumentExtraPackages([]string{"opentelemetry-instrumentation-botocore"})
 	reserveDirectSpawn(t, f.prx, "plain", 1)
-	(&lifecycle.ElasticSpawner{Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: noopHealthCheck}).Spawn("plain", 1)
+	(&lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: noopHealthCheck}).Spawn("plain", 1)
 
 	cmds := f.startedCommands()
 	if len(cmds) != 1 {
@@ -1047,7 +1071,7 @@ func TestSpawnElasticWorker_ManifestTracingAutoOverridesFleet(t *testing.T) {
 			f := newElasticTracingFixture(t, slug, bundle, &recordingRuntime{})
 			f.mgr.SetAutoInstrumentAppsDefault(tc.fleet)
 			reserveDirectSpawn(t, f.prx, slug, 1)
-			(&lifecycle.ElasticSpawner{Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: noopHealthCheck}).Spawn(slug, 1)
+			(&lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: noopHealthCheck}).Spawn(slug, 1)
 
 			cmds := f.startedCommands()
 			if len(cmds) != 1 {
@@ -1070,7 +1094,7 @@ func TestSpawnElasticWorker_InstrumentedHealthFailureRetriesUninstrumented(t *te
 	f := newElasticTracingFixture(t, "retry", mustMinimalBundle(t), rt)
 	f.mgr.SetAutoInstrumentAppsDefault(true)
 	reserveDirectSpawn(t, f.prx, "retry", slotID)
-	(&lifecycle.ElasticSpawner{Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: failingThenPassingHealth(1)}).Spawn("retry", slotID)
+	(&lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: failingThenPassingHealth(1)}).Spawn("retry", slotID)
 
 	cmds := f.startedCommands()
 	if len(cmds) != 2 {
@@ -1125,7 +1149,7 @@ func TestSpawnElasticWorker_LaunchCancelledByStopIsNotRetried(t *testing.T) {
 	spawned := make(chan struct{})
 	go func() {
 		defer close(spawned)
-		(&lifecycle.ElasticSpawner{Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: noopHealthCheck}).Spawn("cancelled", slotID)
+		(&lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: noopHealthCheck}).Spawn("cancelled", slotID)
 	}()
 	select {
 	case <-entered:
@@ -1155,7 +1179,7 @@ func TestSpawnElasticWorker_LaunchCancelledByStopIsNotRetried(t *testing.T) {
 func TestSpawnElasticWorker_UninstrumentedHealthFailureDoesNotRetry(t *testing.T) {
 	f := newElasticTracingFixture(t, "noretry", mustMinimalBundle(t), &recordingRuntime{})
 	reserveDirectSpawn(t, f.prx, "noretry", 2)
-	(&lifecycle.ElasticSpawner{Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: failingThenPassingHealth(1)}).Spawn("noretry", 2)
+	(&lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: failingThenPassingHealth(1)}).Spawn("noretry", 2)
 
 	if cmds := f.startedCommands(); len(cmds) != 1 {
 		t.Fatalf("started %d, want 1 (nothing instrumented, nothing to retry): %v", len(cmds), cmds)
@@ -1189,7 +1213,9 @@ func TestSpawnElasticWorker_StopFailureAfterInstrumentedHealthFailureDoesNotRetr
 		t.Fatalf("reservation not visible: count %d, want %d", n, before+1)
 	}
 	(&lifecycle.ElasticSpawner{
-		Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: alwaysFailingHealth,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: alwaysFailingHealth,
 		WarmRetryDelay: func(int) time.Duration { return time.Hour },
 	}).Spawn("stuck", slotID)
 
@@ -1219,7 +1245,9 @@ func TestSpawnElasticWorker_RetryHoldsReservationAndReleasesOnceOnFinalFailure(t
 	before := f.prx.ElasticWorkerCount("held")
 	slotID := f.reserveWarmSlot(t, "held")
 	(&lifecycle.ElasticSpawner{
-		Store: f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: alwaysFailingHealth,
+		CanMutate:           lifecycle.AlwaysOwner,
+		AcquireAppOperation: lifecycle.NoAppOperationFence,
+		Store:               f.store, Manager: f.mgr, Proxy: f.prx, HealthCheck: alwaysFailingHealth,
 		WarmRetryDelay: func(int) time.Duration { return time.Hour },
 	}).Spawn("held", slotID)
 
@@ -1273,7 +1301,7 @@ func TestTerminateGenerationDoesNotSignalSelectedReplacement(t *testing.T) {
 	if err := prx.RegisterElasticWorker(app.Slug, 0, old.EndpointURL, nil, 101); err != nil {
 		t.Fatal(err)
 	}
-	s := &lifecycle.ElasticSpawner{Store: store, Manager: mgr, Proxy: prx}
+	s := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: store, Manager: mgr, Proxy: prx}
 	s.TerminateGeneration(app.Slug, 101, 0)
 	info, ok := mgr.GetGenerationReplica(app.Slug, 202, 0)
 	if !ok || info.PID != next.PID || info.Status != process.StatusRunning {
@@ -1324,7 +1352,7 @@ func TestGroupedRecoveryServesFirstRequestWithoutManualRestart(t *testing.T) {
 	p := proxy.New()
 	defer p.Deregister(app.Slug)
 	spawned := make(chan struct{}, 1)
-	spawner := &lifecycle.ElasticSpawner{Store: store, Manager: mgr, Proxy: p, HealthCheck: noopHealthCheck}
+	spawner := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: store, Manager: mgr, Proxy: p, HealthCheck: noopHealthCheck}
 	p.SetSpawnFunc(func(slug string, slot int) { spawner.Spawn(slug, slot); spawned <- struct{}{} })
 	lifecycle.RecoverProcesses(store, mgr, p, 0, false, "", nil, mustPrepareRecovery(t, store))
 	request := httptest.NewRequest(http.MethodGet, "/app/"+app.Slug+"/", nil)

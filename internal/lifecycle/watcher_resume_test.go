@@ -9,7 +9,7 @@ import (
 )
 
 func TestWakeReplica_ResumesSuspended(t *testing.T) {
-	w := New(Config{}, nil, nil, nil,
+	w := NewStandalone(Config{}, nil, nil, nil,
 		func(context.Context, string, string, int) (*deploy.Result, error) {
 			t.Fatalf("cold deploy should not run for a resumable replica")
 			return nil, nil
@@ -28,7 +28,7 @@ func TestWakeReplica_ResumesSuspended(t *testing.T) {
 
 func TestWakeReplica_FallsBackToColdBoot_OnResumeError(t *testing.T) {
 	var coldBooted bool
-	w := New(Config{}, nil, nil, nil,
+	w := NewStandalone(Config{}, nil, nil, nil,
 		func(context.Context, string, string, int) (*deploy.Result, error) {
 			coldBooted = true
 			return &deploy.Result{Index: 0, EndpointURL: "http://127.0.0.1:3000"}, nil
@@ -45,7 +45,7 @@ func TestWakeReplica_FallsBackToColdBoot_OnResumeError(t *testing.T) {
 
 func TestWakeReplica_ColdBoots_WhenNotSuspended(t *testing.T) {
 	var coldBooted bool
-	w := New(Config{}, nil, nil, nil,
+	w := NewStandalone(Config{}, nil, nil, nil,
 		func(context.Context, string, string, int) (*deploy.Result, error) {
 			coldBooted = true
 			return &deploy.Result{Index: 0}, nil

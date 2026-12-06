@@ -158,7 +158,7 @@ deploy_trigger = "bundle_change"
 		p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
 		return deploy.RunReplica(p, index)
 	}
-	watcher := lifecycle.New(lifecycle.Config{DefaultWorkerIsolation: "multiplex"}, srv.manager, srv.proxy, store, boot)
+	watcher := lifecycle.NewStandalone(lifecycle.Config{DefaultWorkerIsolation: "multiplex"}, srv.manager, srv.proxy, store, boot)
 	watcher.SetConsumerBootGate(srv.jobs.AcquireCompatibleConsumerBootGate)
 	watcher.SetTryAppOperation(srv.TryAcquireAppOperation)
 	srv.proxy.SetAppStatusLookup(func(slug string) (string, string) {
