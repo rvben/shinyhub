@@ -213,8 +213,9 @@ the actual source capture time as a timezone-aware datetime, or None when
 unknown. Missing values and capture timestamps remain null.
 
 The decorator preserves the original function for direct use in Shiny.
-The same application serves the MCP endpoint at `/mcp`; add
-`mcp = true` in the manifest to advertise it.
+The same application serves the MCP endpoint at `/mcp`. Copy the
+`analytics.manifest_settings()` values to the manifest's `[app]` section.
+For this function, the tool list is `mcp_tools = ["current_latency"]`.
 
 ### Publish an R Shiny analytical function
 
@@ -238,8 +239,9 @@ registry$tool(
 app <- registry$attach(shinyApp(fluidPage("Dashboard"), function(input, output) {}))
 ```
 
-Declare `mcp = true` in the app manifest. The MCP endpoint is part of the
-same Shiny application. The registry does not evaluate code supplied by clients
+Copy `registry$manifest_settings()` to the manifest's `[app]` section to
+publish `current_latency` through the instance endpoint. The app also serves
+its own MCP endpoint. The registry does not evaluate code supplied by clients
 or expose functions that were not explicitly registered. It accepts only
 machine-client requests (no browser Origin header).
 
