@@ -122,3 +122,38 @@ An example task for a coding agent:
 For deployments in CI, use [trusted publishing](trusted-publishing.md)
 where supported, or an app-scoped service account. Do not copy an
 administrator's credential into the agent's instructions or repository.
+
+## Dashboard authoring benchmark
+
+In a local benchmark, Claude Code (Opus 5.5) and Codex (GPT-6.2 Astra) each
+worked independently on the same three jobs in both Python Shiny and R Shiny.
+Each session received a synthetic meter dataset, an authoring brief, local
+documentation, installed runtimes and a tool that submitted its workspace as
+a private ShinyHub draft. Both clients used medium effort.
+
+| Job | Independent acceptance check |
+| --- | --- |
+| Build a dashboard from a CSV | Switch months in a browser and verify the total and signed month-over-month change, including zero and unavailable readings. |
+| Extend an existing dashboard | Check the new mean and existing total on the page and through both registered analytical tools, as an authorized viewer and a viewer without access. |
+| Repair a working dashboard with a calculation defect | Verify the previous-calendar-month calculation. Restore the original fixed-month mistake and check that the authored regression test fails on the wrong value. |
+
+All 12 jobs produced private preview handoffs and passing tests. Independent
+checks on the original CSV and a second CSV with different values passed for
+all 12 apps on desktop and mobile. The four change jobs also passed instance
+MCP discovery, invocation and access checks for both analytical tools.
+Eleven handoff drafts exactly matched the final bundle digest. The remaining
+draft contained four pytest cache files removed after preview. Its application
+files matched byte for byte.
+
+Across the
+four repair jobs, restoring the defect made all four regression suites fail.
+On one change job the first preview revealed a missing unit label. The agent
+added the label and verified the second preview without a human hint.
+
+Median elapsed time to handoff was 101 seconds for Opus and 135 seconds for
+Codex across six jobs each. Times include test and preview work. Concurrent
+trials shared a workstation, and some sessions waited for the disposable
+server's rate limits. The briefs specified the output IDs and metric rules.
+This exercise covers scoped authoring with an installed SDK and a prepared
+draft action. Production onboarding and open-ended visual design remain
+unmeasured.
