@@ -14,7 +14,7 @@ from ._views import AgentView
 # Protocol-oriented public name; retain the original class identity and API.
 ResponsesChat = OpenAIChat
 
-__version__ = "0.5.4"
+__version__ = "0.5.5"
 __all__ = [
     "AGUIChat",
     "Analytics",

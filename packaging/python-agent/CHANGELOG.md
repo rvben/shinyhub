@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.5](https://github.com/rvben/shinyhub/compare/shinyhub-agent-v0.5.4...shinyhub-agent-v0.5.5) - 2026-12-06
+
 ### Added
 
 - Experimental generated views: with `register(..., view=AgentView(...))` and
@@ -9,6 +11,20 @@
   (stat, bar, line, table) on the app page from measures and dimensions the
   app declares. The app's query callback computes every value inside a Shiny
   output, so tiles follow page inputs without another chat turn.
+
+- **agent**: fetch an authorized dashboard snapshot before model inference ([6aa3e5c](https://github.com/rvben/shinyhub/commit/6aa3e5c7ae194aeb6a959ff3e7cf67c9c46b0b5d))
+- **mcp**: publish analytical tool descriptions in authorized catalogs ([3863a53](https://github.com/rvben/shinyhub/commit/3863a53cab50674efe72e7be1144945debd75c0c))
+- **agent**: derive manifest settings from analytical registries ([7e7025a](https://github.com/rvben/shinyhub/commit/7e7025a2a603d4a2b143a082ee66a83c95478acf))
+- **agent**: add analytical result provenance helper ([6203b40](https://github.com/rvben/shinyhub/commit/6203b402c4ae47700840d734ed160764ca2ce7a4))
+- **agent**: publish read-only analytical functions from Python Shiny ([e5092eb](https://github.com/rvben/shinyhub/commit/e5092eb8605e05686efb485dbe84edb1bf93a092))
+- add agent analytics examples and read-only report MCP pilot ([f9a0312](https://github.com/rvben/shinyhub/commit/f9a0312831e27f02bcd7acf4e1336d22f66b5757))
+
+### Fixed
+
+- **agent**: accept delegated analytics on remote workers ([bf2a35a](https://github.com/rvben/shinyhub/commit/bf2a35a5fd88f31fc2feba30c32396e7d9332d43))
+- **agent**: show chart tooltip dates as the data writes them ([46c7357](https://github.com/rvben/shinyhub/commit/46c73578efbecf9d23f999fa2f5219d98c3d67f5))
+- **agent**: finish the page update when a tool times out on Shiny 1.8 ([fc26eac](https://github.com/rvben/shinyhub/commit/fc26eac92002233bdb79abadd80a63bb3521520a))
+- **agent**: reject chart timestamps whose UTC offset the browser cannot parse ([850bbb2](https://github.com/rvben/shinyhub/commit/850bbb2a56f809c6e408e3f0e02e9eb76741da85))
 
 ## [0.5.4](https://github.com/rvben/shinyhub/compare/shinyhub-agent-v0.5.3...shinyhub-agent-v0.5.4) - 2026-11-27
 
