@@ -34,6 +34,25 @@ def analytical_result(
     }
 
 
+class _DelegatedRequestHost:
+    """Give platform-delegated MCP requests a stable SDK-local authority."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] == "POST":
+            headers = dict(scope["headers"])
+            # ShinyHub strips external X-Shinyhub-* headers before forwarding.
+            # Only the internal call uses this authority. Preserve the SDK's
+            # DNS rebinding protection on requests from browsers.
+            if headers.get(b"x-shinyhub-analytics-call") == b"1" and b"origin" not in headers:
+                scope = {**scope, "headers": [
+                    (k, b"localhost:80" if k == b"host" else v) for k, v in scope["headers"]
+                ]}
+        await self.app(scope, receive, send)
+
+
 class Analytics:
     """Explicitly register app-wide, read-only analytical functions.
 
@@ -86,6 +105,7 @@ class Analytics:
         if any(getattr(route, "path", None) == "/mcp" for route in router.routes):
             raise ValueError("The app already has an MCP route")
         endpoint = self._server.streamable_http_app()
+        endpoint.add_middleware(_DelegatedRequestHost)
         original_lifespan = router.lifespan_context
 
         @asynccontextmanager

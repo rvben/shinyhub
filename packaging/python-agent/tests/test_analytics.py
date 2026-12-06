@@ -72,3 +72,33 @@ def test_result_provenance_keeps_missing_capture_and_value(monkeypatch):
     with pytest.raises(ValueError, match="timezone"):
         analytical_result(1, unit="ms", definition="Latency", source="daily report",
                           source_captured_at=datetime(2026, 1, 1))
+
+
+def test_delegated_tool_call_on_remote_worker_preserves_browser_host_checks():
+    analytics = Analytics()
+
+    @analytics.tool
+    def current_latency() -> dict[str, int]:
+        """Get the current latency."""
+        return {"latency": 148}
+
+    app = analytics.attach(App(ui.page_fluid("Dashboard"), lambda input: None))
+
+    async def exercise():
+        async with app.starlette_app.router.lifespan_context(app.starlette_app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport) as http:
+                body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "current_latency", "arguments": {}}}
+                for extra, status in [
+                    ({}, 421),
+                    ({"X-Shinyhub-Analytics-Call": "1", "Origin": "https://outside.invalid"}, 421),
+                    ({"X-Shinyhub-Analytics-Call": "1"}, 200),
+                ]:
+                    reply = await http.post("http://worker.invalid:8000/mcp", json=body,
+                        headers={"Accept": "application/json, text/event-stream", **extra})
+                    assert reply.status_code == status
+                    if status == 200:
+                        assert reply.json()["result"]["structuredContent"] == {"latency": 148}
+
+    anyio.run(exercise)
