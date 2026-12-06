@@ -3,9 +3,31 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable
-import os
 from inspect import getdoc
+import os
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from mcp import ClientSession
+
+
+async def read_report_snapshot(session: ClientSession, slug: str) -> dict[str, Any] | None:
+    """Fetch once through an authenticated instance MCP session.
+
+    Return None for a terminal unavailable report. Other failures raise so
+    callers can distinguish a failed request from an unavailable dashboard.
+    """
+    result = await session.call_tool("get_report_snapshot", {"slug": slug})
+    payload = result.structuredContent
+    if result.isError:
+        if (isinstance(payload, dict)
+                and payload.get("status") == "unavailable"
+                and payload.get("retryable") is False):
+            return None
+        raise RuntimeError("ShinyHub could not retrieve the report snapshot")
+    if not isinstance(payload, dict):
+        raise ValueError("ShinyHub returned a snapshot without a structured object")
+    return payload
 
 
 def analytical_result(

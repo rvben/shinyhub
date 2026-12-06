@@ -1,7 +1,7 @@
 """Explicit, session-scoped tools for app assistants and browser agents."""
 
 from ._agui import AGUIChat
-from ._analytics import Analytics, analytical_result
+from ._analytics import Analytics, analytical_result, read_report_snapshot
 from ._bedrock import BedrockChat
 from ._charts import ChartData
 from ._chat import ChatAgent
@@ -32,5 +32,6 @@ __all__ = [
     "agent_dependency",
     "agent_view_output",
     "chat_dependency",
+    "read_report_snapshot",
     "register",
 ]

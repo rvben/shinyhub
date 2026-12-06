@@ -102,3 +102,30 @@ def test_delegated_tool_call_on_remote_worker_preserves_browser_host_checks():
                         assert reply.json()["result"]["structuredContent"] == {"latency": 148}
 
     anyio.run(exercise)
+
+
+def test_client_prefetches_once_and_distinguishes_errors_from_report_data():
+    from unittest.mock import AsyncMock
+
+    from mcp.types import CallToolResult
+    from shinyhub_agent import read_report_snapshot
+
+    async def exercise():
+        session = AsyncMock(spec=ClientSession)
+        signal = {"status": "unavailable", "retryable": False}
+        for payload in ({"reports": []}, signal):
+            session.call_tool.return_value = CallToolResult(content=[], structuredContent=payload)
+            assert await read_report_snapshot(session, "metrics") == payload
+        session.call_tool.return_value = CallToolResult(content=[], isError=True, structuredContent=signal)
+        assert await read_report_snapshot(session, "metrics") is None
+        session.call_tool.return_value = CallToolResult(content=[], isError=True)
+        with pytest.raises(RuntimeError, match="could not retrieve"):
+            await read_report_snapshot(session, "metrics")
+        session.call_tool.return_value = CallToolResult(content=[])
+        with pytest.raises(ValueError, match="without a structured object"):
+            await read_report_snapshot(session, "metrics")
+        assert session.call_tool.await_count == 5
+        for invocation in session.call_tool.await_args_list:
+            assert invocation.args == ("get_report_snapshot", {"slug": "metrics"})
+
+    anyio.run(exercise)

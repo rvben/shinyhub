@@ -146,6 +146,29 @@ access, and a serving bundle without a snapshot designation. An upstream
 failure has its own error. Check `isError` first because a successful export
 can contain app-defined fields named `status` or `retryable`.
 
+A dashboard-aware Python client can fetch the export before it asks the model.
+Pass its already authenticated MCP `ClientSession` and the selected app's slug.
+The helper makes exactly one tool call. In the answer step, give the model the
+same JSON you would attach from an export and omit the tool menu.
+
+```python
+import json
+from shinyhub_agent import read_report_snapshot
+
+report = await read_report_snapshot(session, slug="operations-reports")
+if report is None:
+    print("Report unavailable.")
+else:
+    # Supply this JSON to the existing export-based answer flow.
+    evidence = json.dumps(report, ensure_ascii=False, allow_nan=False)
+```
+
+For a comparison with known dates and metric, the example's `compare_report_dates`
+tool returns the operands and the signed `difference` (`end.value - start.value`).
+Display `difference` with `difference_unit` directly when the status is
+`available`. This preserves a computed zero or negative change. A missing
+observation produces a null difference.
+
 For example, after finding the `operations-reports` app with `list_analytics`,
 call `call_analytics` with the following arguments on the same connection.
 
