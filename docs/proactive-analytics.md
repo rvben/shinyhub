@@ -409,3 +409,37 @@ These are single-run results from a shared workstation. The staged catalog
 arm measures an extra discovery step for an already-known dashboard. Each
 condition was evaluated with the same 4,096-token budget. The preceding
 eight-case benchmark used a different question set and an 8,192-token budget.
+
+### Choosing a tool without a dashboard link
+
+In a local paired evaluation, Qwen 3.5 9B answered 20 dashboard-derived
+questions using two private reports with frozen observations. Each question
+started a fresh conversation. The viewer could discover authorized apps and
+use a decimal calculator in both conditions. One condition offered an
+authorized JSON download. The other offered the full ShinyHub MCP menu.
+The model chose its own dashboard, tool and arguments. Both paths served
+identical reports for each authorized viewer.
+
+| Result | JSON download | Instance MCP |
+| --- | ---: | ---: |
+| Correct answer, unit and date, accepting the exact observation timestamp | 15/20 | 14/20 |
+| Correct with the requested date-only format | 5/20 | 3/20 |
+| Model calls across 20 questions | 81 | 94 |
+| Median elapsed time per question | 16.6 s | 23.1 s |
+
+Both paths returned the right value, unit and observation on all nine ordinary
+lookups. JSON answered all five arithmetic questions. MCP answered three.
+On the other two, the model found the correct comparison tool, repeatedly
+supplied dates where a metric was required, and received a generic tool error.
+One conversation ended with an incorrect access denial and one exhausted its
+turn budget.
+
+Both paths supplied values for two absent dates and guessed a metric on both
+ambiguous questions. The service withheld private report data in all four
+restricted conversations. MCP explained both denials correctly. The JSON
+workflow described one restricted report as missing.
+
+Neither workflow met the proposed 18/20 bar for a timed user trial. These
+measurements used one model on a shared workstation and excluded manual file
+transfers. The two observed monitoring changes were zero. The benchmark does
+not establish which workflow saves users time.
