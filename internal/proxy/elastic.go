@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -111,6 +112,18 @@ func verifyClientValue(key []byte, slug, userTag, value string) (string, bool) {
 // cookie the stored id is returned with isNew=false. When absent or tampered,
 // a fresh random 128-bit id (32 hex chars) is returned with isNew=true.
 func (p *Proxy) clientID(r *http.Request, slug string) (id string, isNew bool) {
+	// Stateless analytical calls have no browser cookies. Scope their worker
+	// affinity to the authenticated principal and exact serving deployment.
+	// This key is longer than any unsigned browser client ID.
+	if pin, delegated := delegatedAnalytics(r, slug); delegated {
+		if u := auth.UserFromContext(r.Context()); u != nil {
+			supportID := ""
+			if u.SupportSession != nil {
+				supportID = u.SupportSession.ID
+			}
+			return fmt.Sprintf("analytics/%016x/%016x/%d/%q/%q", pin.appID, pin.deploymentID, u.ID, u.ServiceAccountKey, supportID), false
+		}
+	}
 	cookieName := clientCookiePrefix + slug
 	if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
 		if key := p.stickySecretBytes(); len(key) > 0 {

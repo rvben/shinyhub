@@ -70,8 +70,7 @@ func applyIdentityHeaders(req *http.Request, pool *backendPool, slug string, own
 	}
 	// The native MCP adapter uses this marker only on origin-free requests
 	// delegated by the platform. Keep the upstream Host for virtual hosting.
-	if _, pinned := req.Context().Value(expectedDeploymentKey{}).(expectedDeployment); pinned &&
-		req.Method == http.MethodPost && req.URL.Path == "/app/"+slug+"/mcp" {
+	if _, delegated := delegatedAnalytics(req, slug); delegated {
 		req.Header.Set("X-Shinyhub-Analytics-Call", "1")
 	}
 	if !pool.identityHeaders.Load() {

@@ -3781,6 +3781,7 @@ routeLookup:
 		resumeFn := p.resume
 		warmSpareConsumedFn := p.warmSpareConsumed
 
+		_, delegated := delegatedAnalytics(r, slug)
 		cid, isNew := p.clientID(r, slug)
 		if isNew {
 			p.setClientCookie(rec, r, slug, cid)
@@ -3838,7 +3839,7 @@ routeLookup:
 				// straight after their first response. Park the upgrade until
 				// the pinned worker registers (bounded by wsBootParkTTL,
 				// canceled when the client hangs up), then route it.
-				if waiting && !parked && isWSUpgrade(r) && p.waitWorkerReady(r.Context(), slug, d.slotID) {
+				if waiting && !parked && (isWSUpgrade(r) || delegated) && p.waitWorkerReady(r.Context(), slug, d.slotID) {
 					parked = true
 					p.mu.RLock()
 					pool = p.pools[slug]
@@ -3988,6 +3989,17 @@ routeLookup:
 					safego.Go("proxy elastic resume", func() { resumeFn(slug, pl.slotID) })
 				}
 				safego.Go("proxy reconcile warm spares", func() { p.ReconcileElasticWarmSpares(slug) })
+				// A delegated call cannot reload an HTML splash. Wait once for
+				// the assigned worker, then recheck its routing identity.
+				if delegated && !parked && p.waitWorkerReady(r.Context(), slug, pl.slotID) {
+					parked = true
+					p.mu.RLock()
+					pool = p.pools[slug]
+					if pool != nil && poolIsElastic(pool) {
+						goto routeElastic
+					}
+					p.mu.RUnlock()
+				}
 				p.serveMissPage(rec, r, slug, nil)
 			case placedMemoryPressure:
 				p.recordReject(rec, slug, ReasonMemoryPressure, true)
