@@ -195,12 +195,12 @@ func serveWorkerMTLS(ctx context.Context, logger *slog.Logger, cfg *config.Confi
 	}
 	srv := &http.Server{
 		Addr: workerListenAddr(cfg),
-		// bodyLimitHandler caps request bodies (register decodes its body before
+		// capRequestBody bounds request bodies (register decodes its body before
 		// the join-token check, so this bound applies pre-authentication); the
 		// timeouts bound slow-header/slow-body clients so a peer that only
 		// completes the TLS handshake cannot pin connections. WriteTimeout is left
 		// unset so large bundle-fetch responses stream without being severed.
-		Handler:           bodyLimitHandler(r),
+		Handler:           capRequestBody(maxWorkerAPIBody, r),
 		TLSConfig:         tlsConf,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

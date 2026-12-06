@@ -14,7 +14,7 @@ import (
 // with a short-lived HMAC capability token (Authorization: Bearer). It is
 // mounted on GET /internal/runtime-bundle/{digest} (plus the legacy Fargate
 // alias) directly on the main mux
-// so large bundle streams are not subject to the apiTimeoutHandler's 30s cap.
+// so large bundle streams are not subject to the /api request timeout.
 // Per-source-IP rate limiting bounds invalid-token probing.
 type FargateBundleHandler struct {
 	store   *db.Store

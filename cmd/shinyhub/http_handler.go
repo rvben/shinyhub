@@ -169,7 +169,7 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 	// runner presenting a short-lived HMAC capability token. Keep the original
 	// Fargate route as a compatibility alias for already-deployed runner images.
 	// Mounted directly on the main mux (not under /api/) so large bundle streams
-	// are not subject to apiTimeoutHandler's 30-second cap.
+	// are not subject to the /api request timeout.
 	fargateBundleHandler := api.NewFargateBundleHandler(store, cfg.Storage.AppsDir, bundleTokenKey)
 	internalMux := chi.NewRouter()
 	internalMux.Get("/runtime-bundle/{digest}", fargateBundleHandler.Handle)
@@ -236,5 +236,5 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 	// the /app/* reverse proxy, which had no recovery) is logged via slog and
 	// returned as a 500 instead of escaping to the stdlib server's per-connection
 	// default (which bypasses structured logging). /api/* already has chi.Recoverer.
-	return api.SecurityHeaders(cfg.TrustedProxyNets, cspScriptSrc, cspStyleSrc, cspImgSrc, api.RecoverPanic(slog.Default(), deadlineExemptions(rootHandler))), nil
+	return api.SecurityHeaders(cfg.TrustedProxyNets, cspScriptSrc, cspStyleSrc, cspImgSrc, api.RecoverPanic(slog.Default(), deadlineExemptions(srv, rootHandler))), nil
 }
