@@ -443,3 +443,29 @@ Neither workflow met the proposed 18/20 bar for a timed user trial. These
 measurements used one model on a shared workstation and excluded manual file
 transfers. The two observed monitoring changes were zero. The benchmark does
 not establish which workflow saves users time.
+
+The same 20 questions were also run through the native Claude Code and Codex
+subscription clients at medium effort. Each conversation could discover its
+own tools. Checks on the trial endpoint verified that it served identical
+reports to both authorized paths and withheld them from restricted viewers.
+
+| Client | JSON export, exact format | MCP, exact format | Median export / MCP time |
+| --- | ---: | ---: | ---: |
+| Codex, GPT-6.2 Astra | 20/20 | 20/20 | 14.7 s / 17.0 s |
+| Claude Code, Opus 5.5 | 0/20 | 0/20 | 5.7 s / 6.2 s |
+| Claude Code, Opus 5.5 with native JSON schema | 20/20 | 20/20 | 5.4 s / 5.9 s |
+
+Every plain Opus reply contained a correct answer object together with
+explanatory prose. In a separate 40-trial run, the client requested native
+structured output using a schema for the three required fields. All 40
+structured results matched the answer key. Both subscription clients handled
+missing dates, ambiguous metrics and access denials correctly on both paths.
+No restricted trial returned private readings. One plain Opus reply inferred
+a collection schedule from the two archived observations. The source only
+established the dates of those observations.
+
+The paired results support trying either client on these dashboards. They
+establish no accuracy advantage for MCP over the authorized export on this
+question set. Timing includes client startup and network activity, with up
+to two trials per provider running concurrently, and excludes human file
+handling.
