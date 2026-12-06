@@ -3857,6 +3857,9 @@ routeLookup:
 				return
 			}
 			var depID int64
+			// Registration updates an elastic slot in place. Capture its transport
+			// and identity together before releasing the routing lock.
+			var upstream *httputil.ReverseProxy
 			var routedClientSlot *clientSlot
 			if cs := p.lookupClientSlot(slug, cid); cs != nil {
 				// STEADY STATE: an already-bound client routing to a ready worker.
@@ -3871,7 +3874,7 @@ routeLookup:
 				wkr.activeConns.Add(1)
 				p.connOpened(slug)
 				replicaIndex = wkr.slotID
-				depID = wkr.deploymentID
+				depID, routedAppID, upstream = wkr.deploymentID, wkr.ownerAppID, wkr.rp
 				deploymentID = depID
 				cs.open()
 				routedClientSlot = cs
@@ -3929,7 +3932,7 @@ routeLookup:
 				wkr.activeConns.Add(1)
 				p.connOpened(slug)
 				replicaIndex = wkr.slotID
-				depID = wkr.deploymentID
+				depID, routedAppID, upstream = wkr.deploymentID, wkr.ownerAppID, wkr.rp
 				deploymentID = depID
 				cs.open()
 				routedClientSlot = cs
@@ -3946,7 +3949,6 @@ routeLookup:
 			defer wkr.activeConns.Add(-1)
 			defer p.connClosed(slug)
 			defer p.clientConnClosed(slug, cid, routedClientSlot)
-			routedAppID = wkr.ownerAppID
 			if rejectSupportBackendMismatch(rec, r, slug, routedAppID) {
 				return
 			}
@@ -3957,7 +3959,7 @@ routeLookup:
 			if !p.chargeRenderAdmission(rec, r, slug) {
 				return // shed: 503 already written, defers unwind the accounting
 			}
-			p.serveBackend(wkr.rp, rec, r, slug)
+			p.serveBackend(upstream, rec, r, slug)
 			return
 
 		case decisionBind, decisionAllocate:
