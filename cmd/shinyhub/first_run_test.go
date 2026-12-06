@@ -179,7 +179,7 @@ func TestInstallFirstRunExampleTraversesProductionAPI(t *testing.T) {
 		Storage: config.StorageConfig{AppsDir: appsDir, AppDataDir: t.TempDir()},
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
-	srv := api.New(cfg, store, mgr, proxy.New())
+	srv := api.NewStandalone(cfg, store, mgr, proxy.New())
 	srv.SetOwnership(func() bool { return true })
 	srv.SetDeployRunForTest(func(params deploy.Params) (*deploy.PoolResult, error) {
 		if params.Slug != firstRunExampleSlug {

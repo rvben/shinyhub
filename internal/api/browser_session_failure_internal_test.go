@@ -24,7 +24,7 @@ func TestBrowserSessionRevocationWriteFailureKeepsSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := &config.Config{Auth: config.AuthConfig{Secret: "test-secret"}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}
-			srv := New(cfg, store, nil, nil)
+			srv := NewStandalone(cfg, store, nil, nil)
 			token, _, err := auth.IssueBrowserSession(user.ContextUser(), cfg.Auth.Secret, time.Time{}, time.Hour, 12*time.Hour)
 			if err != nil {
 				t.Fatal(err)

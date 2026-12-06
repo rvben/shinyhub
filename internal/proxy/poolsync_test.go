@@ -106,11 +106,11 @@ func TestPoolSyncerPreservesDeploymentPoolDuringLifecycleMutation(t *testing.T) 
 			prx := proxy.New()
 			cfg := &config.Config{Storage: config.StorageConfig{AppsDir: t.TempDir()}}
 			store := dbtest.New(t)
-			srv := api.New(cfg, store, nil, prx)
+			srv := api.NewStandalone(cfg, store, nil, prx)
 			defer srv.Close()
 			// A second server sharing storage must respect the same fence;
 			// looking only at the first server's in-memory locks is insufficient.
-			guardServer := api.New(cfg, store, nil, nil)
+			guardServer := api.NewStandalone(cfg, store, nil, nil)
 			defer guardServer.Close()
 			syncer := proxy.NewPoolSyncer(prx, &staticSource{}, noopTransport{}, slog.Default(), false)
 			syncer.SetReconcileGuard(guardServer.TryAcquireFleetReconciliation)
@@ -154,7 +154,7 @@ func TestPoolSyncerPreservesDeploymentPoolDuringLifecycleMutation(t *testing.T) 
 
 func TestPoolSyncerFencesSnapshotReadAndReleasesAfterDatabaseError(t *testing.T) {
 	prx := proxy.New()
-	srv := api.New(&config.Config{Storage: config.StorageConfig{AppsDir: t.TempDir()}}, dbtest.New(t), nil, prx)
+	srv := api.NewStandalone(&config.Config{Storage: config.StorageConfig{AppsDir: t.TempDir()}}, dbtest.New(t), nil, prx)
 	defer srv.Close()
 	read := false
 	source := checkingRoutableSource{read: func() ([]db.RoutableReplica, error) {

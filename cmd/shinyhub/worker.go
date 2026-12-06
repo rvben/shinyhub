@@ -170,11 +170,9 @@ func startWorkerHosting(ctx context.Context, logger *slog.Logger, cfg *config.Co
 		return nil, nil, nil, fmt.Errorf("worker registry: %w", err)
 	}
 	workerAPI := api.NewWorkerAPI(store, reg, ca, cfg.Storage.AppsDir)
-	// Reject worker mutations until this instance is the elected, ready owner.
-	// runServe upgrades this to the elector-and-ready predicate once the elector
-	// exists; starting in reject mode means a booting standby never accepts a
+	// The worker API refuses mutations until runServe wires the
+	// elector-and-ready predicate, so a booting standby never accepts a
 	// register/heartbeat while another instance holds the lease.
-	workerAPI.SetOwnership(func() bool { return false })
 	go serveWorkerMTLS(ctx, logger, cfg, ca, workerAPI)
 	return ca, reg, workerAPI, nil
 }

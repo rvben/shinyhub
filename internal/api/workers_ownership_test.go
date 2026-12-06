@@ -75,9 +75,32 @@ func TestHandleRegister_503WhenNotOwner(t *testing.T) {
 	}
 }
 
+// A worker API whose ownership was never wired must refuse registration rather
+// than serve it: forgetting the wiring cannot admit workers to a standby.
+func TestHandleRegister_503WhenOwnershipUnwired(t *testing.T) {
+	h := newWorkerTestHandler(t, []string{"good-token"})
+	h.SetOwnership(nil)
+
+	w := httptest.NewRecorder()
+	h.HandleRegister(w, registerReq(t, "203.0.113.5:9000"))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", w.Code)
+	}
+	ws, err := h.store.ListWorkers()
+	if err != nil {
+		t.Fatalf("list workers: %v", err)
+	}
+	if len(ws) != 0 {
+		t.Fatalf("unwired register created %d worker rows, want 0", len(ws))
+	}
+	if NewWorkerAPI(nil, nil, nil, "").owner() {
+		t.Fatal("NewWorkerAPI serves mutations before ownership is wired")
+	}
+}
+
 func TestHandleHeartbeat_503WhenNotOwner(t *testing.T) {
 	h := newWorkerTestHandler(t, []string{"good-token"})
-	// Register a worker (nil predicate => serve), then flip to non-owner.
+	// Register a worker, then flip to non-owner.
 	node, err := h.registry.Register(worker.RegisterParams{Name: "hb", Tier: "burst", AdvertiseAddr: "203.0.113.5:9000"})
 	if err != nil {
 		t.Fatalf("register: %v", err)

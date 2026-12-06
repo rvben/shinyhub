@@ -68,7 +68,7 @@ func newServerWithOwnedAppCfg(t *testing.T, slug string, cfg manifestServerCfg) 
 		},
 	}
 
-	srv := New(serverCfg, store, nil, nil)
+	srv := NewStandalone(serverCfg, store, nil, nil)
 
 	// Wire a scheduler that is instantiated but not started, so Reload
 	// returns ErrNotStarted (soft failure path).

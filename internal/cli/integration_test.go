@@ -32,7 +32,7 @@ func bootDeployTokenServer(t *testing.T, rawToken string) string {
 		Auth:    config.AuthConfig{Secret: "test-secret", DeployTokenRole: "developer"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 
 	// Mirror cmd/shinyhub/main.go: provision the synthetic __deploy__ user and
 	// bind the opaque token to it before the server handles any request.

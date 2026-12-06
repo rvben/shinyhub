@@ -39,7 +39,7 @@ func newDataTestServer(t *testing.T, appsDir, appDataDir string, quotaMB int) (*
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
 	prx := proxy.New()
-	srv := api.New(cfg, store, mgr, prx)
+	srv := api.NewStandalone(cfg, store, mgr, prx)
 	return srv, store
 }
 

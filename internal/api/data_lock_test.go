@@ -32,7 +32,7 @@ func newDataLockTestServer(t *testing.T, quotaMB int) (*Server, string) {
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
 	prx := proxy.New()
-	srv := New(cfg, store, mgr, prx)
+	srv := NewStandalone(cfg, store, mgr, prx)
 
 	hash, _ := testHashPassword("pass")
 	if err := store.CreateUser(db.CreateUserParams{Username: "owner", PasswordHash: hash, Role: "developer"}); err != nil {

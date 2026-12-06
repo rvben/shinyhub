@@ -160,7 +160,7 @@ func TestSchedules_DataProducersRequireNativeRuntime(t *testing.T) {
 				Storage: config.StorageConfig{AppsDir: appsDir},
 				Runtime: config.RuntimeConfig{Mode: tc.mode, DefaultWorkerIsolation: tc.defaultIsolation},
 			}
-			srv := api.New(cfg, store, process.NewManager(appsDir, process.NewNativeRuntime()), proxy.New())
+			srv := api.NewStandalone(cfg, store, process.NewManager(appsDir, process.NewNativeRuntime()), proxy.New())
 			hash, _ := testHashPassword("pass")
 			if err := store.CreateUser(db.CreateUserParams{Username: "owner", PasswordHash: hash, Role: "developer"}); err != nil {
 				t.Fatal(err)
@@ -1511,7 +1511,7 @@ func buildScheduleE2EServer(t *testing.T) (srv *api.Server, store *db.Store, tok
 		Storage: config.StorageConfig{AppsDir: appsDir, VersionRetention: 5},
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
-	srv = api.New(cfg, store, mgr, proxy.New())
+	srv = api.NewStandalone(cfg, store, mgr, proxy.New())
 
 	var err error
 	jm, err = jobs.NewManager(mgr, nil, process.DefaultTier, store, nil, appsDir, appsDir)

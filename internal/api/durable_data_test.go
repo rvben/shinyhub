@@ -26,7 +26,7 @@ func newEphemeralTierServer(t *testing.T) (*Server, *db.Store) {
 		Storage: config.StorageConfig{AppsDir: appsDir, AppDataDir: t.TempDir()},
 	}
 	mgr := process.NewManager(appsDir, ephemeralFakeRuntime{newManifestFakeRuntime()})
-	return New(cfg, store, mgr, nil), store
+	return NewStandalone(cfg, store, mgr, nil), store
 }
 
 func mustGuardApp(t *testing.T, store *db.Store) *db.App {
@@ -181,7 +181,7 @@ func TestEphemeralDataBlockForTiers_SkipsOnDiskCheckWhenAllTiersDurable(t *testi
 		Storage: config.StorageConfig{AppsDir: appsDir, AppDataDir: t.TempDir()},
 	}
 	mgr := process.NewManager(appsDir, newManifestFakeRuntime())
-	srv := New(cfg, store, mgr, nil)
+	srv := NewStandalone(cfg, store, mgr, nil)
 	app := mustGuardApp(t, store)
 	lockAppDataDir(t, srv.cfg.Storage.AppDataDir, app.Slug)
 

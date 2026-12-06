@@ -29,7 +29,7 @@ func buildBrandingMux(t *testing.T, branding config.BrandingConfig) (*http.Serve
 		Storage:  config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 		Branding: branding,
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 
 	appUserLookup := func(id int64) (*auth.ContextUser, error) {
 		u, err := store.GetUserByID(id)

@@ -124,7 +124,7 @@ func TestHandleHeartbeat_RenewsCertWhenCSRProvided(t *testing.T) {
 	}
 	origLeaf, _ := x509.ParseCertificate(clientCert.Certificate[0])
 
-	wapi := NewWorkerAPI(store, reg, ca, "")
+	wapi := NewStandaloneWorkerAPI(store, reg, ca, "")
 	wapi.certTTL = time.Hour
 	srv, client := heartbeatTestServer(t, ca, wapi, clientCert)
 
@@ -185,7 +185,7 @@ func TestHandleHeartbeat_ReturnsCABundle(t *testing.T) {
 		t.Fatalf("keypair: %v", err)
 	}
 
-	wapi := NewWorkerAPI(store, reg, ca, "")
+	wapi := NewStandaloneWorkerAPI(store, reg, ca, "")
 	srv, client := heartbeatTestServer(t, ca, wapi, clientCert)
 
 	resp := postHeartbeat(t, client, srv.URL, workerapi.HeartbeatRequest{Version: "v1"})
@@ -220,7 +220,7 @@ func TestHandleHeartbeat_NoRenewalWhenNoCSR(t *testing.T) {
 		t.Fatalf("keypair: %v", err)
 	}
 
-	wapi := NewWorkerAPI(store, reg, ca, "")
+	wapi := NewStandaloneWorkerAPI(store, reg, ca, "")
 	srv, client := heartbeatTestServer(t, ca, wapi, clientCert)
 
 	resp := postHeartbeat(t, client, srv.URL, workerapi.HeartbeatRequest{Version: "v1"})

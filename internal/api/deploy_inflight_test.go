@@ -13,7 +13,7 @@ import (
 // mask a stopped/crashed app behind the deploying page and a false negative
 // would show the stopped page mid-deploy.
 func TestDeployInFlight_TracksLockWindow(t *testing.T) {
-	srv := New(&config.Config{
+	srv := NewStandalone(&config.Config{
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir()},
 	}, dbtest.New(t), nil, nil)
@@ -35,7 +35,7 @@ func TestDeployInFlight_TracksLockWindow(t *testing.T) {
 }
 
 func TestTryAcquireAppOperation_UsesTheDeployMutexPerSlug(t *testing.T) {
-	srv := New(&config.Config{
+	srv := NewStandalone(&config.Config{
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir()},
 	}, dbtest.New(t), nil, nil)
@@ -62,7 +62,7 @@ func TestTryAcquireAppOperation_UsesTheDeployMutexPerSlug(t *testing.T) {
 func TestTryAcquireAppOperation_UsesFilesystemFenceAcrossServers(t *testing.T) {
 	appsDir := t.TempDir()
 	newServer := func() *Server {
-		return New(&config.Config{
+		return NewStandalone(&config.Config{
 			Auth:    config.AuthConfig{Secret: "test-secret"},
 			Storage: config.StorageConfig{AppsDir: appsDir},
 		}, dbtest.New(t), nil, nil)

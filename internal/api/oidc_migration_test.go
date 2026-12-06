@@ -39,7 +39,7 @@ func oidcMigrationServer(t *testing.T, claims map[string]any, o config.OIDCConfi
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	srv.SetOIDCProvider(provider)
 	return srv, store, cfg
 }

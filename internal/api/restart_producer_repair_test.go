@@ -111,7 +111,7 @@ func TestProducerRepairSurvivesDatabaseAndServerRestart(t *testing.T) {
 				rt.serveTraffic, rt.nextPID = true, nextPID
 				mgr := process.NewManager(cfg.Storage.AppsDir, restartRepairRuntime{producerServingRuntime{rt}, body})
 				prx := proxy.New()
-				srv := New(cfg, s, mgr, prx)
+				srv := NewStandalone(cfg, s, mgr, prx)
 				jm, err := jobs.NewManager(mgr, nil, process.DefaultTier, s, nil, cfg.Storage.AppsDir, cfg.Storage.AppsDir)
 				if err != nil {
 					t.Fatal(err)

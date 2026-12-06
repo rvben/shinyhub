@@ -111,7 +111,7 @@ func TestHandleGetApp_AdvertisesRedeployInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, nil)
 	srv.markRedeployInFlight("demo")
 
 	token, _ := auth.IssueJWT(1, "bob", "admin", "test-secret")
@@ -149,7 +149,7 @@ func TestPatchApp_ResourceLimitChangeTriggersRedeploy(t *testing.T) {
 	if err := store.PromoteDeployment(dep.ID); err != nil {
 		t.Fatal(err)
 	}
-	s := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store,
+	s := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store,
 		nil, proxy.New())
 	entered := make(chan struct{})
 	unblock := make(chan struct{})
@@ -193,7 +193,7 @@ func TestPatchApp_WarmSparesReconcileLiveWithoutRedeploy(t *testing.T) {
 	prx := proxy.New()
 	spawned := make(chan int, 1)
 	prx.SetSpawnFunc(func(_ string, slotID int) { spawned <- slotID })
-	s := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, prx)
+	s := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, prx)
 
 	body := []byte(`{"worker_warm_spares":1}`)
 	token, _ := auth.IssueJWT(app.OwnerID, "bob", "admin", "test-secret")
@@ -227,7 +227,7 @@ func TestPatchApp_WarmSparesDoesNotBootStoppedApp(t *testing.T) {
 	prx := proxy.New()
 	spawned := make(chan int, 1)
 	prx.SetSpawnFunc(func(_ string, slotID int) { spawned <- slotID })
-	s := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, prx)
+	s := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, prx)
 
 	body := []byte(`{"worker_warm_spares":1}`)
 	token, _ := auth.IssueJWT(app.OwnerID, "bob", "admin", "test-secret")
@@ -271,7 +271,7 @@ func TestPatchApp_ReplicasUnchanged_NoRedeployNoAudit(t *testing.T) {
 		}
 	}
 
-	s := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, proxy.New())
+	s := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, proxy.New())
 	entered := make(chan struct{}, 1)
 	s.deployReplica = func(_ deploy.Params, index int) (*deploy.Result, error) {
 		entered <- struct{}{}
@@ -362,7 +362,7 @@ func TestPatchApp_PlacementUnchanged_NoRedeployNoAudit(t *testing.T) {
 			},
 		},
 	}
-	s := New(cfg, store, nil, proxy.New())
+	s := NewStandalone(cfg, store, nil, proxy.New())
 	entered := make(chan struct{}, 1)
 	s.SetDeployRunForTest(func(deploy.Params) (*deploy.PoolResult, error) {
 		entered <- struct{}{}
@@ -434,7 +434,7 @@ func TestPatchApp_WorkerIsolationUnchanged_NoRedeployNoAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, proxy.New())
+	s := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, proxy.New())
 	entered := make(chan struct{}, 1)
 	s.SetDeployRunForTest(func(deploy.Params) (*deploy.PoolResult, error) {
 		entered <- struct{}{}
@@ -562,7 +562,7 @@ func TestRedeployApp_BlocksUntilLockFreeThenClears(t *testing.T) {
 	// acquires the lock, so the test exercises the lock-wait + marker balance
 	// without needing a live process manager.
 	store, _ := newRedeployTestStore(t, slug, "stopped")
-	s := New(&config.Config{}, store, nil, nil)
+	s := NewStandalone(&config.Config{}, store, nil, nil)
 	seq := armRedeploySeq(t, store, slug)
 
 	// An unrelated operation holds the deploy lock for this slug.
@@ -621,7 +621,7 @@ func TestRedeployApp_DoesNotResurrectStoppedApp(t *testing.T) {
 	if err := store.PromoteDeployment(dep.ID); err != nil {
 		t.Fatal(err)
 	}
-	s := New(&config.Config{}, store, process.NewManager(t.TempDir(), process.NewNativeRuntime()), proxy.New())
+	s := NewStandalone(&config.Config{}, store, process.NewManager(t.TempDir(), process.NewNativeRuntime()), proxy.New())
 
 	seq := armRedeploySeq(t, store, slug)
 	s.markRedeployInFlight(slug)

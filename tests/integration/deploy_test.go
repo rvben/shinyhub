@@ -71,7 +71,7 @@ func TestFullDeployCycle(t *testing.T) {
 	}
 	mgr := process.NewManager(cfg.Storage.AppsDir, process.NewNativeRuntime())
 	prx := proxy.New()
-	srv := api.New(cfg, store, mgr, prx)
+	srv := api.NewStandalone(cfg, store, mgr, prx)
 	ts := httptest.NewServer(srv.Router())
 	defer ts.Close()
 	t.Cleanup(func() { _ = mgr.Stop("hello") })

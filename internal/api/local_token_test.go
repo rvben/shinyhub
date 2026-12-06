@@ -12,7 +12,7 @@ import (
 func TestLocalTokenAnnouncementLifecycle(t *testing.T) {
 	s, store := newTestServer(t)
 	s.Config().Auth.Secret = "local-api-capability-secret-32-bytes"
-	s = api.New(s.Config(), store, nil, nil)
+	s = api.NewStandalone(s.Config(), store, nil, nil)
 	token, id, _, err := auth.IssueLocalToken(s.Config().Auth.Secret, "announcements", time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestLocalTokenAnnouncementLifecycle(t *testing.T) {
 func TestLocalTokenBoundsPublishedNoticeWindow(t *testing.T) {
 	s, store := newTestServer(t)
 	s.Config().Auth.Secret = "bounded-notice-test-secret-32-bytes"
-	s = api.New(s.Config(), store, nil, nil)
+	s = api.NewStandalone(s.Config(), store, nil, nil)
 	token, _, _, err := auth.IssueLocalToken(s.Config().Auth.Secret, "announcements", time.Minute)
 	if err != nil {
 		t.Fatal(err)

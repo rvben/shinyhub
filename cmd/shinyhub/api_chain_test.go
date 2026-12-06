@@ -39,7 +39,7 @@ func newAPIChainFixture(t *testing.T, slug string) (http.Handler, string) {
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	token, err := auth.IssueJWT(admin.ID, admin.Username, admin.Role, "test-secret")
 	if err != nil {
 		t.Fatalf("issue jwt: %v", err)

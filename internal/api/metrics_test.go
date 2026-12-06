@@ -73,7 +73,7 @@ func newMetricsTestServer(t *testing.T) (*api.Server, *db.Store, *process.Manage
 		Storage: config.StorageConfig{AppsDir: appsDir},
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
-	srv := api.New(cfg, store, mgr, nil)
+	srv := api.NewStandalone(cfg, store, mgr, nil)
 	return srv, store, mgr
 }
 
@@ -187,7 +187,7 @@ func newMetricsTestServerWithProxy(t *testing.T) (*api.Server, *db.Store, *proce
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
 	prx := proxy.New()
-	srv := api.New(cfg, store, mgr, prx)
+	srv := api.NewStandalone(cfg, store, mgr, prx)
 	return srv, store, mgr, prx
 }
 

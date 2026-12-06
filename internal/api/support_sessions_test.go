@@ -36,7 +36,7 @@ func newSupportSessionServer(t *testing.T, enabled bool) (*api.Server, *db.Store
 		Server:  config.ServerConfig{BaseURL: "https://hub.example.com", AppOrigin: "https://apps.example.com"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	return api.New(cfg, store, nil, nil), store, admin, subject
+	return api.NewStandalone(cfg, store, nil, nil), store, admin, subject
 }
 
 func TestCreateSupportSessionReturnsSingleUseAppCapability(t *testing.T) {

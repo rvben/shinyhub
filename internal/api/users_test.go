@@ -18,7 +18,7 @@ import (
 
 func TestAutomaticUserRolePreviewMatchesClearWithoutMutation(t *testing.T) {
 	_, store := newTestServer(t)
-	srv := api.New(&config.Config{
+	srv := api.NewStandalone(&config.Config{
 		Auth: config.AuthConfig{Secret: "test-secret", OAuthDefaultRole: "developer",
 			GroupRoleMappings: []config.GroupRoleMapping{{Group: "ops", Role: "operator"}, {Group: "admins", Role: "admin"}}},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},

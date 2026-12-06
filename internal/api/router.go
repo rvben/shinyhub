@@ -100,13 +100,14 @@ type Server struct {
 	version string
 
 	// isOwner reports whether this instance currently holds the control-plane
-	// ownership lease. Set via SetOwnership; nil means "behave as owner" (tests
-	// and any caller that never wires single-writer gating).
+	// ownership lease. Set via SetOwnership; while nil every mutation is
+	// refused, so a boot path that forgets to wire it cannot mutate cluster
+	// state without the lease.
 	isOwner func() bool
 
 	// ownerLease reports the control-plane lease this instance holds, which
-	// fences settings redeploy claims and outcomes. Set via SetOwnerLease; nil
-	// runs those writes unfenced (tests).
+	// fences settings redeploy claims and outcomes. Set via SetOwnerLease; while
+	// nil those writes are fenced off (see currentOwnerLease).
 	ownerLease func() *db.OwnerLease
 
 	// nodeForTier resolves a tier name to the node identity backing it: a remote
@@ -251,8 +252,29 @@ func (s *Server) isRedeployInFlight(slug string) bool {
 	return s.redeployInFlight[slug] > 0
 }
 
+// AlwaysOwner is the ownership predicate of an instance that never contends
+// for the control-plane lease.
+func AlwaysOwner() bool { return true }
+
+// Unfenced is the lease source of an instance with no elector: lease-checked
+// writes run without a fence.
+func Unfenced() *db.OwnerLease { return nil }
+
+// NewStandalone constructs a Server that is permanently the control-plane
+// owner and writes unfenced. It is for a single process with no elector, which
+// is every test server; a server that takes part in leader election uses New
+// and wires SetOwnership and SetOwnerLease from its elector.
+func NewStandalone(cfg *config.Config, store *db.Store, manager *process.Manager, prx *proxy.Proxy) *Server {
+	s := New(cfg, store, manager, prx)
+	s.SetOwnership(AlwaysOwner)
+	s.SetOwnerLease(Unfenced)
+	return s
+}
+
 // New constructs a Server and wires up all routes. manager and prx may be nil
-// when running in test contexts that exercise only auth/data handlers.
+// when running in test contexts that exercise only auth/data handlers. The
+// returned server refuses every mutation until SetOwnership and SetOwnerLease
+// are called.
 func New(cfg *config.Config, store *db.Store, manager *process.Manager, prx *proxy.Proxy) *Server {
 	appsDir := cfg.Storage.AppsDir
 	if appsDir == "" {
@@ -748,7 +770,7 @@ func (s *Server) ownerGuard(next http.Handler) http.Handler {
 			return
 		}
 		defer releaseMutation()
-		if s.isOwner == nil || s.isOwner() {
+		if s.isOwner != nil && s.isOwner() {
 			next.ServeHTTP(w, r)
 			return
 		}

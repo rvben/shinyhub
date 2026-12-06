@@ -20,7 +20,7 @@ func TestBrowserSessionConfiguredRenewalAndDeadline(t *testing.T) {
 	store := dbtest.New(t)
 	ttl, maxAge := 10*time.Minute, 4*time.Hour
 	cfg := &config.Config{Auth: config.AuthConfig{Secret: "test-secret", SessionTTL: &ttl, SessionMaxAge: &maxAge}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	_, uid := seedUserAndJWT(t, store, "alice", "admin")
 	original := time.Now().Add(-3*time.Hour - 55*time.Minute).Truncate(time.Second)
 	token, err := auth.IssueJWTAt(uid, "alice", "admin", "test-secret", original)

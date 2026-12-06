@@ -103,7 +103,7 @@ func newCacheTestEnv(t *testing.T) cacheTestEnv {
 		t.Fatal(err)
 	}
 	return cacheTestEnv{
-		srv:   api.New(cfg, store, mgr, proxy.New()),
+		srv:   api.NewStandalone(cfg, store, mgr, proxy.New()),
 		store: store,
 		mgr:   mgr,
 		root:  cfg.Storage.AppCacheDir,

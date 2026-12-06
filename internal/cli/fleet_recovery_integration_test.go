@@ -95,7 +95,7 @@ func TestFleetApplyRealServerRecoversLastGoodBundle(t *testing.T) {
 	mgr := process.NewManager(appsDir, runtime)
 	t.Cleanup(func() { _ = mgr.StopAll() })
 	cfg := &config.Config{Auth: config.AuthConfig{Secret: "test-secret"}, Storage: config.StorageConfig{AppsDir: appsDir, AppDataDir: t.TempDir(), VersionRetention: 5}}
-	srv := api.New(cfg, store, mgr, proxy.New())
+	srv := api.NewStandalone(cfg, store, mgr, proxy.New())
 	if err := store.CreateUser(db.CreateUserParams{Username: "recovery-admin", PasswordHash: "unused", Role: "admin"}); err != nil {
 		t.Fatal(err)
 	}

@@ -26,7 +26,7 @@ func TestCheckColocatedSharedWiring(t *testing.T) {
 			{Name: "burst", Runtime: "docker"},
 		}},
 	}
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 
 	// Create an owner user.
 	if err := store.CreateUser(db.CreateUserParams{
@@ -125,7 +125,7 @@ func TestCheckColocatedSharedWiring(t *testing.T) {
 
 	// Nil-resolver case: a server without SetNodeForTier returns nil even for
 	// cross-node data (single-node no-op).
-	srv2 := New(cfg, store, nil, nil)
+	srv2 := NewStandalone(cfg, store, nil, nil)
 	// Reset source back to local (cross-node config) for this check.
 	sourcePlacementLocal, _ := json.Marshal(map[string]int{"local": 1})
 	if err := store.SetAppPlacement(source.ID, string(sourcePlacementLocal), 1); err != nil {
@@ -156,7 +156,7 @@ func multiWorkerColocationFixture(t *testing.T) (*Server, *db.App, *db.App, stri
 			{Name: "burst", Runtime: "docker"},
 		}},
 	}
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 
 	if err := store.CreateUser(db.CreateUserParams{
 		Username: "owner", PasswordHash: "hash", Role: "admin",
@@ -298,7 +298,7 @@ func TestResolveColocation_RejectsMultipleWorkerTiers(t *testing.T) {
 			{Name: "burst2", Runtime: "docker"},
 		}},
 	}
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 
 	if err := store.CreateUser(db.CreateUserParams{
 		Username: "owner", PasswordHash: "hash", Role: "admin",
@@ -392,7 +392,7 @@ func TestResolveColocation_ControlPlaneConsumerWithMultiWorkerSource(t *testing.
 			{Name: "burst", Runtime: "docker"},
 		}},
 	}
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 
 	if err := store.CreateUser(db.CreateUserParams{
 		Username: "owner", PasswordHash: "hash", Role: "admin",
@@ -480,7 +480,7 @@ func TestMaybeRestartForChange_RejectsInfeasibleColocationBeforeTeardown(t *test
 			{Name: "burst", Runtime: "docker"},
 		}},
 	}
-	srv := New(cfg, store, process.NewManager(t.TempDir(), process.NewNativeRuntime()), nil)
+	srv := NewStandalone(cfg, store, process.NewManager(t.TempDir(), process.NewNativeRuntime()), nil)
 
 	if err := store.CreateUser(db.CreateUserParams{
 		Username: "owner", PasswordHash: "hash", Role: "admin",

@@ -857,12 +857,13 @@ func replicasFailedReason(result *deploy.PoolResult) string {
 	return fmt.Sprintf("%d of %d replicas failed to start", len(result.Failed), len(result.Failed)+len(result.Replicas))
 }
 
-// currentOwnerLease returns the control-plane lease this instance holds now,
-// or nil when no elector is wired (tests), which runs lease-fenced writes
-// unfenced. A non-owner reports epoch 0, which every fenced write rejects.
+// currentOwnerLease returns the control-plane lease this instance holds now.
+// A non-owner reports epoch 0, which every fenced write rejects, and so does a
+// server whose lease source was never wired. Only a source that itself returns
+// nil (Unfenced) runs lease-fenced writes without a fence.
 func (s *Server) currentOwnerLease() *db.OwnerLease {
 	if s.ownerLease == nil {
-		return nil
+		return &db.OwnerLease{}
 	}
 	return s.ownerLease()
 }

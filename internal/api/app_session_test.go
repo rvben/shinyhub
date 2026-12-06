@@ -19,7 +19,7 @@ func TestHostedBrowserRenewalChecksIdentityAndPermissions(t *testing.T) {
 	store := dbtest.New(t)
 	ttl, maxAge := 10*time.Minute, 2*time.Hour
 	cfg := &config.Config{Auth: config.AuthConfig{Secret: "test-secret", SessionTTL: &ttl, SessionMaxAge: &maxAge}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	_, owner := seedUserAndJWT(t, store, "owner", "admin")
 	_, viewer := seedUserAndJWT(t, store, "viewer", "viewer")
 	if _, err := store.CreateApp(db.CreateAppParams{Slug: "session-app", Name: "Session", OwnerID: owner}); err != nil {

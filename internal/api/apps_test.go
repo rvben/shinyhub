@@ -39,7 +39,7 @@ func newManagerTestServer(t *testing.T) (*api.Server, *db.Store, *process.Manage
 		Storage: config.StorageConfig{AppsDir: appsDir},
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
-	srv := api.New(cfg, store, mgr, nil)
+	srv := api.NewStandalone(cfg, store, mgr, nil)
 	return srv, store, mgr
 }
 
@@ -1788,7 +1788,7 @@ func newManagerTestServerWithMaxReplicas(t *testing.T, maxReplicas int) (*api.Se
 		Storage: config.StorageConfig{AppsDir: appsDir},
 		Runtime: config.RuntimeConfig{MaxReplicas: maxReplicas},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 
@@ -1810,7 +1810,7 @@ func newTestServerWithTiers(t *testing.T) (*api.Server, *db.Store) {
 			},
 		},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 
@@ -1825,7 +1825,7 @@ func newManagerTestServerWithRuntimeMode(t *testing.T, mode string) (*api.Server
 		Storage: config.StorageConfig{AppsDir: appsDir},
 		Runtime: config.RuntimeConfig{Mode: mode},
 	}
-	srv := api.New(cfg, store, process.NewManager(appsDir, process.NewNativeRuntime()), nil)
+	srv := api.NewStandalone(cfg, store, process.NewManager(appsDir, process.NewNativeRuntime()), nil)
 	return srv, store
 }
 
@@ -1839,7 +1839,7 @@ func newTestServerWithDefaultReplicas(t *testing.T, defaultReplicas int) (*api.S
 		Storage: config.StorageConfig{AppsDir: appsDir},
 		Runtime: config.RuntimeConfig{DefaultReplicas: defaultReplicas, MaxReplicas: 32},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 
@@ -1854,7 +1854,7 @@ func newTestServerWithDefaultMaxSessions(t *testing.T, def int) (*api.Server, *d
 		Storage: config.StorageConfig{AppsDir: appsDir},
 		Runtime: config.RuntimeConfig{MaxReplicas: 32, DefaultMaxSessionsPerReplica: def},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 
@@ -2167,7 +2167,7 @@ func TestDeployApp_RejectsRAppOnFargateTier(t *testing.T) {
 		},
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
-	srv := api.New(cfg, store, mgr, proxy.New())
+	srv := api.NewStandalone(cfg, store, mgr, proxy.New())
 	// If the guard is missing, the deploy would proceed to the deploy hook;
 	// stub it to fail fast so a regression surfaces as a non-400 status rather
 	// than actually launching a process.
@@ -2342,7 +2342,7 @@ func newTestServerWithDefaultVisibility(t *testing.T, visibility string) (*api.S
 		Storage:  config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 		Defaults: config.DefaultsConfig{AppVisibility: visibility},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 
@@ -2906,7 +2906,7 @@ func TestHandleGetApp_ReadinessProbesDoNotReportAdmissionIssues(t *testing.T) {
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
 	prx := proxy.New()
-	srv := api.New(cfg, store, nil, prx)
+	srv := api.NewStandalone(cfg, store, nil, prx)
 
 	hash, _ := testHashPassword("pass")
 	store.CreateUser(db.CreateUserParams{Username: "owner", PasswordHash: hash, Role: "developer"})
@@ -2953,7 +2953,7 @@ func newInlineServerWithProxy(t *testing.T) (*api.Server, *db.Store, *proxy.Prox
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
 	prx := proxy.New()
-	srv := api.New(cfg, store, nil, prx)
+	srv := api.NewStandalone(cfg, store, nil, prx)
 	return srv, store, prx
 }
 

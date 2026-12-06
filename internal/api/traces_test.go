@@ -28,7 +28,7 @@ func TestTracesPythonInstrumentationUsesServingDeploymentAndManagePermission(t *
 	}
 	mgr := process.NewManager(dir, process.NewNativeRuntime())
 	mgr.SetAutoInstrumentAppsDefault(true)
-	srv := api.New(cfg, store, mgr, nil)
+	srv := api.NewStandalone(cfg, store, mgr, nil)
 	owner := seedTracesApp(t, store, "demo", "owner")
 	viewer, viewerID := seedUserAndJWT(t, store, "viewer", "developer")
 	if err := store.GrantAppAccess("demo", viewerID); err != nil {
@@ -96,7 +96,7 @@ func newTracesTestServer(t *testing.T) (*api.Server, *db.Store, *tracing.Buffer,
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
 	buf := tracing.NewBuffer(10, time.Second)
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	srv.SetTraceBuffer(buf)
 	return srv, store, buf, cfg
 }

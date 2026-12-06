@@ -139,7 +139,7 @@ func TestNewServerMetricsWiresTheServerIntoOneRegistry(t *testing.T) {
 		Auth:    config.AuthConfig{Secret: "server-metrics-test-secret-server-metrics"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir()},
 	}
-	srv := api.New(cfg, store, nil, prx)
+	srv := api.NewStandalone(cfg, store, nil, prx)
 	// A lease dir that is a file cannot be listed, so the retired-state gauge
 	// must read unknown rather than an empty, verified set.
 	notADir := filepath.Join(t.TempDir(), "leases")

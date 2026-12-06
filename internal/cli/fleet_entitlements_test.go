@@ -88,7 +88,7 @@ func TestFleetEntitlementsApplyAdoptsAndRevokesWithoutRedeploy(t *testing.T) {
 	mgr := process.NewManager(appsDir, runtime)
 	t.Cleanup(func() { _ = mgr.StopAll() })
 	cfg := &config.Config{Auth: config.AuthConfig{Secret: "test-secret"}, Storage: config.StorageConfig{AppsDir: appsDir, AppDataDir: t.TempDir(), VersionRetention: 5}}
-	srv := api.New(cfg, store, mgr, proxy.New())
+	srv := api.NewStandalone(cfg, store, mgr, proxy.New())
 	srv.SetDeployRunForTest(func(p deploy.Params) (*deploy.PoolResult, error) {
 		p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
 		return deploy.Run(p)

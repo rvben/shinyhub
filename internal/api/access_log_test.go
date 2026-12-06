@@ -52,7 +52,7 @@ func findRecord(t *testing.T, logs, msg string) map[string]any {
 // correlation ID echoed on the response and that one structured api_access
 // record is emitted carrying that same ID plus the request shape.
 func TestAccessLog_SetsRequestIDHeaderAndLogs(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	buf, restore := captureLogs(t)
 	defer restore()
 
@@ -94,7 +94,7 @@ func TestAccessLog_SetsRequestIDHeaderAndLogs(t *testing.T) {
 // carries the span's trace_id AND the span carries the request_id attribute - so
 // an operator can pivot between the log line and the trace in either direction.
 func TestAccessLog_CorrelatesWithActiveSpan(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 
 	sr := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
@@ -149,7 +149,7 @@ func TestAccessLog_CorrelatesWithActiveSpan(t *testing.T) {
 // X-Request-Id (set by a trusted edge proxy) is propagated rather than replaced,
 // so a trace started at the edge stays correlated through ShinyHub.
 func TestAccessLog_HonorsSafeInboundRequestID(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	buf, restore := captureLogs(t)
 	defer restore()
 
@@ -171,7 +171,7 @@ func TestAccessLog_HonorsSafeInboundRequestID(t *testing.T) {
 // inbound X-Request-Id is discarded and replaced with a freshly generated ID,
 // closing a log- and header-injection vector.
 func TestAccessLog_RejectsUnsafeInboundRequestID(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	buf, restore := captureLogs(t)
 	defer restore()
 

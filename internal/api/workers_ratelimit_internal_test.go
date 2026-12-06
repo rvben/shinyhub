@@ -11,7 +11,7 @@ import (
 // rejected, matching the small-burst-then-throttle policy that dampens
 // join-token guessing.
 func TestWorkerAPI_RegisterLimiterThrottles(t *testing.T) {
-	a := NewWorkerAPI(nil, nil, nil, "")
+	a := NewStandaloneWorkerAPI(nil, nil, nil, "")
 
 	allowed := 0
 	for i := 0; i < 6; i++ {
@@ -29,7 +29,7 @@ func TestWorkerAPI_RegisterLimiterThrottles(t *testing.T) {
 // plane facing many distinct worker source IPs must not leak memory: once a
 // source's window ages out, the periodic sweep drops it.
 func TestWorkerAPI_RegisterLimiterEvictsIdleSources(t *testing.T) {
-	a := NewWorkerAPI(nil, nil, nil, "")
+	a := NewStandaloneWorkerAPI(nil, nil, nil, "")
 	// Keep entries live while building the burst, even on a busy test host.
 	a.registerRL = newKeyedRateLimiter(5, time.Hour)
 

@@ -175,7 +175,7 @@ func TestUserInvitationPermissionsAndSSOOnly(t *testing.T) {
 	}
 	local := false
 	cfg := &config.Config{Auth: config.AuthConfig{Secret: "test-secret", LocalLogin: &local}, Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()}}
-	sso := api.New(cfg, dbtest.New(t), nil, nil)
+	sso := api.NewStandalone(cfg, dbtest.New(t), nil, nil)
 	if rec := inviteRequest(t, sso, "preview", token, ""); rec.Code != 409 {
 		t.Fatalf("SSO-only preview %d", rec.Code)
 	}
