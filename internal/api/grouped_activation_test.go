@@ -13,6 +13,7 @@ import (
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
+	"github.com/rvben/shinyhub/internal/jobs"
 	"github.com/rvben/shinyhub/internal/lifecycle"
 )
 
@@ -508,6 +509,23 @@ func TestGroupedActivationYieldsToProducerDuringReadiness(t *testing.T) {
 					}
 					if time.Now().After(deadline) {
 						t.Fatalf("producer did not finish: %s", run.Status)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				// The run row turns terminal before the producer releases the
+				// publication gate, and a reclaim that finds the gate held defers
+				// without cleaning up. Wait for the gate itself.
+				for {
+					releaseGate, err := srv.jobs.TryAcquireCompatibleConsumerBootGate(app.ID)
+					if err == nil {
+						releaseGate()
+						break
+					}
+					if !errors.Is(err, jobs.ErrConsumerBootBusy) {
+						t.Fatal(err)
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("producer did not release the publication gate")
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
