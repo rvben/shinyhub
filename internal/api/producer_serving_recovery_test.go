@@ -93,7 +93,7 @@ func TestProducerRecovery_ServesAfterRepair(t *testing.T) {
 						p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
 						return deploy.RunReplica(p, index)
 					}
-					watcher := lifecycle.New(lifecycle.Config{RestartMaxAttempts: 5, DefaultWorkerIsolation: isolation}, mgr, srv.proxy, store, boot)
+					watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 5, DefaultWorkerIsolation: isolation}, mgr, srv.proxy, store, boot)
 					watcher.SetConsumerBootGate(jm.AcquireCompatibleConsumerBootGate)
 					watcher.SetTryAppOperation(srv.TryAcquireAppOperation)
 					srv.proxy.SetWakeTrigger(watcher.WakeTrigger)
@@ -108,7 +108,7 @@ func TestProducerRecovery_ServesAfterRepair(t *testing.T) {
 					srv.proxy.SetPoolSize(slug, app.Replicas)
 					srv.proxy.SetPoolAppID(slug, app.ID)
 					srv.proxy.SetPoolMode(slug, config.WorkerIsolationMode(isolation), 4, 4)
-					spawner := &lifecycle.ElasticSpawner{Store: store, Manager: mgr, Proxy: srv.proxy,
+					spawner := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, Store: store, Manager: mgr, Proxy: srv.proxy,
 						HealthCheck:             func(string, time.Duration, http.RoundTripper) error { return nil },
 						AcquireConsumerBootGate: jm.AcquireCompatibleConsumerBootGate,
 						AcquireAppOperation:     srv.AcquireAppOperation}

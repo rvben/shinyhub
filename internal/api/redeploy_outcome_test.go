@@ -47,7 +47,7 @@ func newOutcomeHarness(t *testing.T, slug string, promote bool) *outcomeHarness 
 			t.Fatal(err)
 		}
 	}
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store,
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store,
 		process.NewManager(t.TempDir(), process.NewNativeRuntime()), proxy.New())
 	h := &outcomeHarness{t: t, srv: srv, store: store, app: app}
 	h.result = func(p deploy.Params) (*deploy.PoolResult, error) { return startedPool(p.Replicas, nil), nil }

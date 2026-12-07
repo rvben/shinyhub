@@ -72,17 +72,19 @@ func (p *modeRecordingProxy) RegisterReplica(string, int, string, http.RoundTrip
 func newPoolModeWatcher(cfg Config, prx *modeRecordingProxy, st *fakeStore,
 	deployFn func(_ context.Context, slug, bundleDir string, index int) (*deploy.Result, error)) *Watcher {
 	return &Watcher{
-		cfg:           cfg,
-		mgr:           &fakeManager{},
-		prx:           prx,
-		store:         st,
-		deploy:        deployFn,
-		attempts:      make(map[replicaKey]int),
-		nextRetry:     make(map[replicaKey]time.Time),
-		crashCount:    make(map[replicaKey]int),
-		lastCrash:     make(map[replicaKey]time.Time),
-		driving:       make(map[string]bool),
-		expandingWarm: make(map[string]bool),
+		isOwner:         AlwaysOwner,
+		tryAppOperation: NoAppOperationLock,
+		cfg:             cfg,
+		mgr:             &fakeManager{},
+		prx:             prx,
+		store:           st,
+		deploy:          deployFn,
+		attempts:        make(map[replicaKey]int),
+		nextRetry:       make(map[replicaKey]time.Time),
+		crashCount:      make(map[replicaKey]int),
+		lastCrash:       make(map[replicaKey]time.Time),
+		driving:         make(map[string]bool),
+		expandingWarm:   make(map[string]bool),
 	}
 }
 

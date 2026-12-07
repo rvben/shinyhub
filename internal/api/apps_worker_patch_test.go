@@ -21,7 +21,7 @@ func newWorkerPatchServer(t *testing.T) (*api.Server, *db.Store) {
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	return api.New(cfg, store, nil, nil), store
+	return api.NewStandalone(cfg, store, nil, nil), store
 }
 
 // newWorkerBudgetServer builds a server with a non-zero host budget so the
@@ -37,7 +37,7 @@ func newWorkerBudgetServer(t *testing.T, hostBudgetMB int) (*api.Server, *db.Sto
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 		Server:  config.ServerConfig{HostBudgetMB: hostBudgetMB, MinAvailableMemoryMB: &floorOff},
 	}
-	return api.New(cfg, store, nil, nil), store
+	return api.NewStandalone(cfg, store, nil, nil), store
 }
 
 // seedWorkerApp creates a single admin user and app, returning the app slug and
@@ -318,7 +318,7 @@ func newWorkerFloorServer(t *testing.T, minAvailableMB int) (*api.Server, *db.St
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 		Server:  config.ServerConfig{MinAvailableMemoryMB: &minAvailableMB},
 	}
-	return api.New(cfg, store, nil, nil), store
+	return api.NewStandalone(cfg, store, nil, nil), store
 }
 
 // TestPatchApp_ElasticIsolationWarnsWithFloorExplicitlyDisabled verifies that
@@ -489,7 +489,7 @@ func newWorkerFleetDefaultServer(t *testing.T, isolation string, hostBudgetMB in
 		Server:  config.ServerConfig{HostBudgetMB: hostBudgetMB, MinAvailableMemoryMB: &floorOff},
 		Runtime: config.RuntimeConfig{DefaultWorkerIsolation: isolation},
 	}
-	return api.New(cfg, store, nil, nil), store
+	return api.NewStandalone(cfg, store, nil, nil), store
 }
 
 // TestPatchApp_InheritedElasticIsolationGuardsMemoryLimit pins that the

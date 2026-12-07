@@ -111,13 +111,13 @@ func TestProducerRepairSurvivesDatabaseAndServerRestart(t *testing.T) {
 				rt.serveTraffic, rt.nextPID = true, nextPID
 				mgr := process.NewManager(cfg.Storage.AppsDir, restartRepairRuntime{producerServingRuntime{rt}, body})
 				prx := proxy.New()
-				srv := New(cfg, s, mgr, prx)
+				srv := NewStandalone(cfg, s, mgr, prx)
 				jm, err := jobs.NewManager(mgr, nil, process.DefaultTier, s, nil, cfg.Storage.AppsDir, cfg.Storage.AppsDir)
 				if err != nil {
 					t.Fatal(err)
 				}
 				srv.SetJobs(jm, nil)
-				watcher := lifecycle.New(lifecycle.Config{DefaultWorkerIsolation: "grouped"}, mgr, prx, s, nil)
+				watcher := lifecycle.NewStandalone(lifecycle.Config{DefaultWorkerIsolation: "grouped"}, mgr, prx, s, nil)
 				watcher.SetConsumerBootGate(jm.AcquireCompatibleConsumerBootGate)
 				watcher.SetTryAppOperation(srv.TryAcquireAppOperation)
 				prx.SetWakeTrigger(watcher.WakeTrigger)
@@ -131,7 +131,7 @@ func TestProducerRepairSurvivesDatabaseAndServerRestart(t *testing.T) {
 				prx.SetPoolSize(slug, app.Replicas)
 				prx.SetPoolAppID(slug, app.ID)
 				prx.SetPoolMode(slug, config.IsolationGrouped, 4, 4)
-				spawner := &lifecycle.ElasticSpawner{Store: s, Manager: mgr, Proxy: prx, RuntimeCfg: cfg.Runtime, AcquireConsumerBootGate: jm.AcquireCompatibleConsumerBootGate, AcquireAppOperation: srv.AcquireAppOperation}
+				spawner := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, Store: s, Manager: mgr, Proxy: prx, RuntimeCfg: cfg.Runtime, AcquireConsumerBootGate: jm.AcquireCompatibleConsumerBootGate, AcquireAppOperation: srv.AcquireAppOperation}
 				prx.SetSpawnFunc(spawner.Spawn)
 				prx.SetTerminateFunc(spawner.Terminate)
 				closed := false

@@ -89,6 +89,10 @@
       "path": "/api/apps/{slug}/data"
     },
     {
+      "method": "PUT",
+      "path": "/api/apps/{slug}/data/"
+    },
+    {
       "method": "DELETE",
       "path": "/api/apps/{slug}/data/*"
     },

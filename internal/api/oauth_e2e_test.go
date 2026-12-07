@@ -85,7 +85,7 @@ func e2eTestServer(t *testing.T) (*api.Server, *db.Store) {
 		Auth:    config.AuthConfig{Secret: "test-secret-000000000000000000000000", OAuthDefaultRole: "viewer"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	return api.New(cfg, store, nil, nil), store
+	return api.NewStandalone(cfg, store, nil, nil), store
 }
 
 // driveCallback seeds a server-side oauth state bound to provider, attaches

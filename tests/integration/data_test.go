@@ -61,7 +61,7 @@ func TestDataPersistsAcrossDeploysAndIsClearedOnDelete(t *testing.T) {
 		t.Fatalf("SetAppDataRoot: %v", err)
 	}
 	prx := proxy.New()
-	srv := api.New(cfg, store, mgr, prx)
+	srv := api.NewStandalone(cfg, store, mgr, prx)
 	ts := httptest.NewServer(srv.Router())
 	defer ts.Close()
 	t.Cleanup(func() { _ = mgr.Stop("demo") })
@@ -278,7 +278,7 @@ func TestDeployRejectsBundleWithDataDir(t *testing.T) {
 	if err := mgr.SetAppDataRoot(cfg.Storage.AppDataDir); err != nil {
 		t.Fatalf("SetAppDataRoot: %v", err)
 	}
-	srv := api.New(cfg, store, mgr, proxy.New())
+	srv := api.NewStandalone(cfg, store, mgr, proxy.New())
 	ts := httptest.NewServer(srv.Router())
 	defer ts.Close()
 

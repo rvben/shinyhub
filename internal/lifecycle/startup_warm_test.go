@@ -204,7 +204,7 @@ func checkRecoveryThenStartupWarmFloor(t *testing.T, persistedRows bool) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("warm app")) }))
 	defer backend.Close()
 	var boots atomic.Int32
-	w := New(Config{}, mgr, p, store, func(ctx context.Context, slug, dir string, idx int) (*deploy.Result, error) {
+	w := NewStandalone(Config{}, mgr, p, store, func(ctx context.Context, slug, dir string, idx int) (*deploy.Result, error) {
 		if err := deploy.ProbeReadiness(ctx, backend.URL, dir, nil); err != nil {
 			return nil, err
 		}

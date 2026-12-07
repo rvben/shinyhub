@@ -85,7 +85,7 @@ func TestScheduleMetricsAgreeWithAPIForStoredSchedules(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			srv := api.New(cfg, store, nil, proxy.New())
+			srv := api.NewStandalone(cfg, store, nil, proxy.New())
 			req := httptest.NewRequest(http.MethodGet, "/api/fleet/schedules/status", nil)
 			req.Header.Set("Authorization", "Bearer "+token)
 			rec := httptest.NewRecorder()

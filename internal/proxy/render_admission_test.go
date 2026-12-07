@@ -147,10 +147,8 @@ func TestChargeRenderAdmission_ChargesAndSheds(t *testing.T) {
 	// bucket is what binds. One upgrade is admitted, the next is shed.
 	p.SetAppLimiter("demo", admission.NewAppLimiter(0, 1, 1, 5, 4096))
 	p.SetRenderParkBudget(0, 0) // unlimited budget; TTL is what ends the park
-	saveTTL, saveInterval := renderParkTTL, renderParkInterval
-	defer func() { renderParkTTL, renderParkInterval = saveTTL, saveInterval }()
-	renderParkTTL = 20 * time.Millisecond
-	renderParkInterval = 5 * time.Millisecond
+	p.SetRenderParkTTL(20 * time.Millisecond)
+	p.renderParkInterval.Store(int64(5 * time.Millisecond))
 
 	r1 := renderWSUpgradeRequest("/app/demo/")
 	r1.RemoteAddr = "203.0.113.1:1"
@@ -180,10 +178,8 @@ func TestChargeRenderAdmission_WatermarkSheds(t *testing.T) {
 	wm := admission.NewWatermark(90, func() (float64, error) { return 0, nil })
 	wm.SetReadingForTest(95) // test hook: records a fresh 95% reading
 	p.SetCPUWatermark(wm)
-	saveTTL, saveInterval := renderParkTTL, renderParkInterval
-	defer func() { renderParkTTL, renderParkInterval = saveTTL, saveInterval }()
-	renderParkTTL = 20 * time.Millisecond
-	renderParkInterval = 5 * time.Millisecond
+	p.SetRenderParkTTL(20 * time.Millisecond)
+	p.renderParkInterval.Store(int64(5 * time.Millisecond))
 	r := renderWSUpgradeRequest("/app/demo/")
 	rec := httptest.NewRecorder()
 	if p.chargeRenderAdmission(rec, r, "demo") {
@@ -195,12 +191,43 @@ func TestChargeRenderAdmission_WatermarkSheds(t *testing.T) {
 }
 
 func TestSetRenderParkTTL(t *testing.T) {
-	orig := renderParkTTL
-	defer func() { renderParkTTL = orig }()
 	p := New()
 	p.SetRenderParkTTL(7 * time.Second)
-	if renderParkTTL != 7*time.Second {
-		t.Fatalf("renderParkTTL = %v, want 7s", renderParkTTL)
+	if got := p.parkTTL(); got != 7*time.Second {
+		t.Fatalf("parkTTL = %v, want 7s", got)
+	}
+	if got := p.renderRetryAfter(); got != "7" {
+		t.Fatalf("Retry-After = %q, want 7", got)
+	}
+}
+
+// The park TTL belongs to one proxy: a second proxy in the same process keeps
+// its own value, and a proxy that was never configured uses the default.
+func TestRenderParkTTLIsPerProxy(t *testing.T) {
+	a, b := New(), New()
+	a.SetRenderParkTTL(7 * time.Second)
+	if got := b.parkTTL(); got != defaultRenderParkTTL {
+		t.Fatalf("unconfigured proxy parkTTL = %v, want the default %v", got, defaultRenderParkTTL)
+	}
+	if got := b.renderRetryAfter(); got != "2" {
+		t.Fatalf("unconfigured proxy Retry-After = %q, want 2", got)
+	}
+	if got := a.parkTTL(); got != 7*time.Second {
+		t.Fatalf("configured proxy parkTTL = %v, want 7s", got)
+	}
+}
+
+// A park TTL configured as zero is a setting of its own, distinct from a proxy
+// whose TTL was never configured and so uses the default.
+func TestRenderParkTTLKeepsAConfiguredZero(t *testing.T) {
+	p := New()
+	p.SetRenderParkTTL(0)
+	if got := p.parkTTL(); got != 0 {
+		t.Fatalf("parkTTL after SetRenderParkTTL(0) = %v, want 0", got)
+	}
+	p.SetRenderParkTTL(-time.Second)
+	if got := p.parkTTL(); got != 0 {
+		t.Fatalf("parkTTL after a negative TTL = %v, want 0", got)
 	}
 }
 
@@ -214,10 +241,8 @@ func TestChargeRenderAdmission_WatermarkBlockSpendsNoToken(t *testing.T) {
 	wm := admission.NewWatermark(90, func() (float64, error) { return 0, nil })
 	wm.SetReadingForTest(95) // saturated: blocks admission
 	p.SetCPUWatermark(wm)
-	saveTTL, saveInterval := renderParkTTL, renderParkInterval
-	defer func() { renderParkTTL, renderParkInterval = saveTTL, saveInterval }()
-	renderParkTTL = 20 * time.Millisecond
-	renderParkInterval = 5 * time.Millisecond
+	p.SetRenderParkTTL(20 * time.Millisecond)
+	p.renderParkInterval.Store(int64(5 * time.Millisecond))
 
 	// First upgrade: the watermark blocks it for the whole TTL, then it sheds with
 	// cpu-saturation. It must NOT have spent the single shared token.
@@ -249,10 +274,8 @@ func TestChargeRenderAdmission_ParkWaitsForSharedNotPrincipal(t *testing.T) {
 	// for the whole test: only re-checking the SHARED bucket (the fix) can admit here.
 	p.SetAppLimiter("demo", admission.NewAppLimiter(20, 1, 1000, 2, 4096))
 	p.SetRenderParkBudget(0, 0)
-	saveTTL, saveInterval := renderParkTTL, renderParkInterval
-	defer func() { renderParkTTL, renderParkInterval = saveTTL, saveInterval }()
-	renderParkTTL = 500 * time.Millisecond
-	renderParkInterval = 5 * time.Millisecond
+	p.SetRenderParkTTL(500 * time.Millisecond)
+	p.renderParkInterval.Store(int64(5 * time.Millisecond))
 
 	// A hog drains the single shared token, so the victim must park.
 	hog := renderWSUpgradeRequest("/app/demo/")
@@ -293,9 +316,7 @@ func TestChargeRenderAdmission_FullBudgetShedsImmediately(t *testing.T) {
 	p := New()
 	p.SetAppLimiter("demo", admission.NewAppLimiter(0, 1, 1, 5, 4096)) // one shared token, then empty
 	p.SetRenderParkBudget(1, 1)                                        // a single park slot
-	saveTTL := renderParkTTL
-	defer func() { renderParkTTL = saveTTL }()
-	renderParkTTL = 10 * time.Second // long: proves the shed is budget-driven, not TTL-driven
+	p.SetRenderParkTTL(10 * time.Second)                               // long: proves the shed is budget-driven, not TTL-driven
 
 	// Take the one shared token so any later upgrade must park.
 	r0 := renderWSUpgradeRequest("/app/demo/")

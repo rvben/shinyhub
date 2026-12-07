@@ -21,7 +21,7 @@ func TestUserLookup_ResolvesPersistedEmail(t *testing.T) {
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 
 	// SSO account (no local password) whose provider email was persisted on login.
 	if err := store.CreateUser(db.CreateUserParams{Username: "sso", PasswordHash: "", Role: "developer"}); err != nil {
@@ -70,7 +70,7 @@ func TestUserLookup_ResolvesDisplayName(t *testing.T) {
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 
 	if err := store.CreateUser(db.CreateUserParams{Username: "sso", PasswordHash: "", Role: "developer"}); err != nil {
 		t.Fatalf("create sso: %v", err)

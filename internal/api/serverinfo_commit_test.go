@@ -27,7 +27,7 @@ func newCommitTestServer(t *testing.T) (*Server, *db.Store) {
 	prev := currentCommit
 	currentCommit = func() string { return testStampedCommit }
 	t.Cleanup(func() { currentCommit = prev })
-	return New(cfg, store, nil, nil), store
+	return NewStandalone(cfg, store, nil, nil), store
 }
 
 func serverInfoCommit(t *testing.T, srv *Server, cookie *http.Cookie) string {

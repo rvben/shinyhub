@@ -27,7 +27,7 @@ func TestTrustedPublishingExchangeScopeReplayAndRevocation(t *testing.T) {
 	p := trustedpublish.Policy{Name: "production", Issuer: issuer.URL, JWKSURL: issuer.URL + "/keys", Audience: "https://hub.example", Subject: "workload:production", Claims: map[string]string{"project_id": "123"}, Apps: []string{"sales"}}
 	cfg := &config.Config{Auth: config.AuthConfig{Secret: "test-secret", TrustedPublishers: []trustedpublish.Policy{p}}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}
 	store := dbtest.New(t)
-	server := New(cfg, store, nil, nil)
+	server := NewStandalone(cfg, store, nil, nil)
 	server.trustedVerifier = trustedpublish.NewVerifier(issuer.Client())
 	sign := func(id string) string {
 		token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": p.Issuer, "aud": p.Audience, "sub": p.Subject, "jti": id, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix(), "project_id": "123"})
@@ -127,7 +127,7 @@ func TestTrustedPublishingExchangeScopeReplayAndRevocation(t *testing.T) {
 func TestRuntimeCapabilitiesUseProducerAndIsolationGuards(t *testing.T) {
 	store := dbtest.New(t)
 	cfg := &config.Config{Storage: config.StorageConfig{AppsDir: t.TempDir()}}
-	s := New(cfg, store, nil, nil)
+	s := NewStandalone(cfg, store, nil, nil)
 	read := func() *httptest.ResponseRecorder {
 		rr := httptest.NewRecorder()
 		s.handleRuntimeCapabilities(rr, httptest.NewRequest("GET", "/api/runtime-capabilities", nil))

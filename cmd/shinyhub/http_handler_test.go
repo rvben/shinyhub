@@ -45,7 +45,7 @@ func newTestHTTPHandler(t *testing.T, configure func(*config.Config)) *testHTTPH
 	if configure != nil {
 		configure(cfg)
 	}
-	srv := api.New(cfg, store, nil, prx)
+	srv := api.NewStandalone(cfg, store, nil, prx)
 	h := &testHTTPHandler{readyCh: make(chan struct{}), owner: &atomic.Bool{}, prx: prx, store: store}
 	handler, err := buildHTTPHandler(httpHandlerDeps{
 		cfg:            cfg,

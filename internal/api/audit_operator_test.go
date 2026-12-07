@@ -18,7 +18,7 @@ func newAuditFlagServer(t *testing.T, operatorAccess bool) (*api.Server, *db.Sto
 		Auth:    config.AuthConfig{Secret: "test-secret", OperatorAuditAccess: operatorAccess},
 		Storage: config.StorageConfig{AppsDir: t.TempDir()},
 	}
-	return api.New(cfg, store, nil, nil), store
+	return api.NewStandalone(cfg, store, nil, nil), store
 }
 
 func meCanReadAudit(t *testing.T, srv *api.Server, tok string) bool {

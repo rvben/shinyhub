@@ -32,10 +32,10 @@ func TestMCPOAuthClient(t *testing.T) {
 	host := httptest.NewTLSServer(mux)
 	defer host.Close()
 	cfg := &config.Config{Server: config.ServerConfig{BaseURL: host.URL}, Auth: config.AuthConfig{Secret: "test-secret"}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}
-	server := api.New(cfg, store, nil, nil)
+	server := api.NewStandalone(cfg, store, nil, nil)
 	mux.Handle("/", server.Router())
 	// A second node sharing the database and signing secret receives the code exchange.
-	peer := api.New(cfg, store, nil, nil)
+	peer := api.NewStandalone(cfg, store, nil, nil)
 	var exchangeMu sync.Mutex
 	var exchanged string
 	mux.HandleFunc("/api/mcp/oauth/token", func(w http.ResponseWriter, r *http.Request) {
@@ -308,7 +308,7 @@ func TestMCPOAuthDiscoveryOrigin(t *testing.T) {
 	} {
 		t.Run(tc.base, func(t *testing.T) {
 			cfg := &config.Config{Server: config.ServerConfig{BaseURL: tc.base}, Auth: config.AuthConfig{Secret: "test-secret"}}
-			srv := api.New(cfg, store, nil, nil)
+			srv := api.NewStandalone(cfg, store, nil, nil)
 			req := httptest.NewRequest("GET", "https://other.example/.well-known/oauth-authorization-server", nil)
 			rec := httptest.NewRecorder()
 			srv.Router().ServeHTTP(rec, req)

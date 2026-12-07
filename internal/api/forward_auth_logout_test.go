@@ -42,7 +42,7 @@ func newLogoutFixture(t *testing.T, isolated bool) *logoutFixture {
 	if isolated {
 		cfg.Server.AppOrigin = "https://apps.example"
 	}
-	server := New(cfg, store, nil, nil)
+	server := NewStandalone(cfg, store, nil, nil)
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == auth.AppLogoutPath {
 			server.HandleAppLogout(w, r)

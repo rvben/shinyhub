@@ -20,7 +20,7 @@ func newWorkerAdminServer(t *testing.T) (*Server, *worker.Registry, *db.Store) {
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir()},
 	}
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 	reg, err := worker.NewRegistry(store)
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -209,7 +209,7 @@ func TestHandleRevokeWorkerEvictsReplicas(t *testing.T) {
 		Storage: config.StorageConfig{AppsDir: t.TempDir()},
 	}
 	prx := proxy.New()
-	srv := New(cfg, store, nil, prx)
+	srv := NewStandalone(cfg, store, nil, prx)
 	reg, err := worker.NewRegistry(store)
 	if err != nil {
 		t.Fatalf("registry: %v", err)

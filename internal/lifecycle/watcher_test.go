@@ -970,18 +970,20 @@ func (f *fakeStore) ListHibernatedApps() ([]*db.App, error) {
 func newTestWatcher(cfg Config, mgr *fakeManager, prx *fakeProxy, st *fakeStore,
 	deployFn func(_ context.Context, slug, bundleDir string, index int) (*deploy.Result, error)) *Watcher {
 	return &Watcher{
-		cfg:           cfg,
-		mgr:           mgr,
-		prx:           prx,
-		store:         st,
-		deploy:        deployFn,
-		attempts:      make(map[replicaKey]int),
-		nextRetry:     make(map[replicaKey]time.Time),
-		crashCount:    make(map[replicaKey]int),
-		lastCrash:     make(map[replicaKey]time.Time),
-		lostForgiven:  make(map[replicaKey]bool),
-		driving:       make(map[string]bool),
-		expandingWarm: make(map[string]bool),
+		isOwner:         AlwaysOwner,
+		tryAppOperation: NoAppOperationLock,
+		cfg:             cfg,
+		mgr:             mgr,
+		prx:             prx,
+		store:           st,
+		deploy:          deployFn,
+		attempts:        make(map[replicaKey]int),
+		nextRetry:       make(map[replicaKey]time.Time),
+		crashCount:      make(map[replicaKey]int),
+		lastCrash:       make(map[replicaKey]time.Time),
+		lostForgiven:    make(map[replicaKey]bool),
+		driving:         make(map[string]bool),
+		expandingWarm:   make(map[string]bool),
 	}
 }
 
@@ -1183,8 +1185,9 @@ func TestWatchdog_IgnoresCrashedSlotAboveReplicaCount(t *testing.T) {
 // from reconcileStatuses) plus one ListReplicas call per app per phase. With 3
 // reconcilable apps the old pattern cost 2 ListReconcilableApps + 6 ListReplicas
 // calls; the batched path costs exactly 1 ListReconcilableApps call and at most
-// 2 batched ListReplicasForApps calls (one per reconcile phase), with the
-// per-app ListReplicas path unused.
+// 2 batched ListReplicasForApps calls (one per reconcile phase), plus one
+// per-app ListReplicas re-read under each app's lifecycle lock in the status
+// phase.
 func TestRunOnce_BatchesReconcileQueries(t *testing.T) {
 	mgr := &fakeManager{entries: []*process.ProcessInfo{
 		{Slug: "a", Index: 0, Status: process.StatusRunning},
@@ -1216,8 +1219,11 @@ func TestRunOnce_BatchesReconcileQueries(t *testing.T) {
 	if st.listReconcilableAppsCalls != 1 {
 		t.Errorf("ListReconcilableApps called %d times per tick, want exactly 1 (was 2: reconcileReplicas + reconcileStatuses each called it separately)", st.listReconcilableAppsCalls)
 	}
-	if st.listReplicasCalls != 0 {
-		t.Errorf("expected the per-app ListReplicas call to no longer be used by the reconcile path, got %d calls", st.listReplicasCalls)
+	// The replica phase reads every app's replicas in one batch. The status
+	// phase re-reads each app under its lifecycle lock, one read per app, so a
+	// status is never derived from rows a concurrent deploy has since replaced.
+	if st.listReplicasCalls != 3 {
+		t.Errorf("per-app ListReplicas called %d times, want 3 (one locked re-read per app in the status phase)", st.listReplicasCalls)
 	}
 	if st.listReplicasForAppsCalls == 0 {
 		t.Fatal("expected the batched ListReplicasForApps to be used")

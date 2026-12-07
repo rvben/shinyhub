@@ -55,11 +55,14 @@ type ElasticSpawner struct {
 	// schedule publishers. Nil is safe only when no jobs manager is configured.
 	AcquireConsumerBootGate func(appID int64) (func(), error)
 	// AcquireAppOperation serializes spawn/resume with deploy teardown and
-	// promotion. Nil is retained for isolated tests; production always wires it.
+	// promotion. While it is nil no worker is spawned, resumed or expired; a
+	// spawner with no other lifecycle actor passes NoAppOperationFence.
 	AcquireAppOperation func(slug string) (func(), error)
 	// CanMutate is the control-plane owner/readiness gate. Elastic workers are
 	// process-local and therefore must never be created or resumed by a standby
 	// (including a ZDT successor that is already serving but not yet owner).
+	// While it is nil the spawner behaves as a standby; a process with no
+	// elector passes AlwaysOwner.
 	CanMutate func() bool
 	// EnqueuePendingStop, when set, queues a replica whose confirmed stop or
 	// identity cleanup could not be finished inline (recoverSpawn's panic
@@ -101,6 +104,27 @@ type elasticWarmRetry struct {
 	epoch   uint64
 }
 
+// NoAppOperationFence is the app-operation fence of a spawner with no other
+// lifecycle actor in its process: every acquisition succeeds.
+func NoAppOperationFence(string) (release func(), err error) { return func() {}, nil }
+
+var errAppOperationUnwired = errors.New("elastic spawner: app-operation fence is not wired")
+
+// canMutate reports whether this instance may create or resume workers. An
+// unwired gate reads as "may not".
+func (s *ElasticSpawner) canMutate() bool {
+	return s.CanMutate != nil && s.CanMutate()
+}
+
+// acquireAppOperation takes the per-app lifecycle fence. An unwired fence
+// fails, so nothing runs unserialized against a deploy.
+func (s *ElasticSpawner) acquireAppOperation(slug string) (func(), error) {
+	if s.AcquireAppOperation == nil {
+		return nil, errAppOperationUnwired
+	}
+	return s.AcquireAppOperation(slug)
+}
+
 // Spawn boots one native elastic worker for slug at the given slotID.
 // On success it registers the worker with the proxy and arms the session
 // lifetime backstop (if configured). On any failure it releases the booting
@@ -125,19 +149,15 @@ func (s *ElasticSpawner) Spawn(slug string, slotID int) {
 		s.releaseReservation(slug, slotID)
 	}()
 
-	if s.CanMutate != nil && !s.CanMutate() {
+	if !s.canMutate() {
 		s.releaseReservation(slug, slotID)
 		return
 	}
-	releaseAppOperation := func() {}
-	if s.AcquireAppOperation != nil {
-		var operationErr error
-		releaseAppOperation, operationErr = s.AcquireAppOperation(slug)
-		if operationErr != nil {
-			slog.Error("elastic spawn: acquire app operation fence", "slug", slug, "slotID", slotID, "err", operationErr)
-			s.releaseReservation(slug, slotID)
-			return
-		}
+	releaseAppOperation, operationErr := s.acquireAppOperation(slug)
+	if operationErr != nil {
+		slog.Error("elastic spawn: acquire app operation fence", "slug", slug, "slotID", slotID, "err", operationErr)
+		s.releaseReservation(slug, slotID)
+		return
 	}
 	defer releaseAppOperation()
 	s.spawnFenced(slug, slotID)
@@ -159,7 +179,7 @@ func (s *ElasticSpawner) spawnFenced(slug string, slotID int) {
 		s.releaseReservation(slug, slotID)
 		return
 	}
-	if s.CanMutate != nil && !s.CanMutate() {
+	if !s.canMutate() {
 		s.releaseReservation(slug, slotID)
 		return
 	}
@@ -353,7 +373,7 @@ func (s *ElasticSpawner) spawnFenced(slug string, slotID int) {
 	// Ownership may be lost while a slow worker boots. A new owner cannot begin
 	// a deploy until the lease changes hands, so checking immediately before
 	// publication keeps this worker out of the proxy after handoff.
-	if s.CanMutate != nil && !s.CanMutate() {
+	if !s.canMutate() {
 		if stopErr := s.stopWorker(slug, slotID); stopErr != nil {
 			slog.Warn("elastic spawn: stop after ownership loss", "slug", slug, "slotID", slotID, "err", stopErr)
 		}
@@ -375,7 +395,7 @@ func (s *ElasticSpawner) spawnFenced(slug string, slotID int) {
 				"slug", slug, "slotID", slotID, "err", suspendErr)
 		}
 	}
-	if s.CanMutate != nil && !s.CanMutate() {
+	if !s.canMutate() {
 		if stopErr := s.stopWorker(slug, slotID); stopErr != nil {
 			slog.Warn("elastic spawn: stop before registration after ownership loss", "slug", slug, "slotID", slotID, "err", stopErr)
 		}
@@ -402,7 +422,7 @@ func (s *ElasticSpawner) spawnFenced(slug string, slotID int) {
 		s.releaseReservation(slug, slotID)
 		return
 	}
-	if s.CanMutate != nil && !s.CanMutate() {
+	if !s.canMutate() {
 		s.Proxy.DeregisterElasticWorker(slug, slotID)
 		if stopErr := s.stopWorker(slug, slotID); stopErr != nil {
 			slog.Warn("elastic spawn: stop after registration ownership loss", "slug", slug, "slotID", slotID, "err", stopErr)
@@ -668,13 +688,9 @@ func (s *ElasticSpawner) armLifetime(app *db.App, slug string, slotID int) {
 }
 
 func (s *ElasticSpawner) expireLifetime(slug string, slotID int, backstop *elasticLifetime) {
-	release := func() {}
-	if s.AcquireAppOperation != nil {
-		var err error
-		release, err = s.AcquireAppOperation(slug)
-		if err != nil {
-			return
-		}
+	release, err := s.acquireAppOperation(slug)
+	if err != nil {
+		return
 	}
 	defer release()
 	key := slug + "/" + strconv.Itoa(slotID)
@@ -714,13 +730,9 @@ func (s *ElasticSpawner) CancelLifetime(slug string, slotID int) {
 // kept running because snapshotting was unavailable. Frozen spares start the
 // same timer in Resume after readiness succeeds.
 func (s *ElasticSpawner) WarmSpareConsumed(slug string, slotID int, epoch uint64) {
-	release := func() {}
-	if s.AcquireAppOperation != nil {
-		var err error
-		release, err = s.AcquireAppOperation(slug)
-		if err != nil {
-			return
-		}
+	release, err := s.acquireAppOperation(slug)
+	if err != nil {
+		return
 	}
 	defer release()
 	if s.Proxy.PoolEpoch(slug) != epoch || !s.Proxy.ElasticSlotCanStart(slug, slotID) {
@@ -746,19 +758,15 @@ func (s *ElasticSpawner) Resume(slug string, slotID int) {
 	// recovery as the fenced body below rather than a plain releaseReservation.
 	defer s.recoverSpawn(slug, slotID)
 
-	if s.CanMutate != nil && !s.CanMutate() {
+	if !s.canMutate() {
 		s.Terminate(slug, slotID)
 		return
 	}
-	releaseAppOperation := func() {}
-	if s.AcquireAppOperation != nil {
-		var operationErr error
-		releaseAppOperation, operationErr = s.AcquireAppOperation(slug)
-		if operationErr != nil {
-			slog.Error("elastic warm spare: acquire app operation fence", "slug", slug, "slotID", slotID, "err", operationErr)
-			s.Terminate(slug, slotID)
-			return
-		}
+	releaseAppOperation, operationErr := s.acquireAppOperation(slug)
+	if operationErr != nil {
+		slog.Error("elastic warm spare: acquire app operation fence", "slug", slug, "slotID", slotID, "err", operationErr)
+		s.Terminate(slug, slotID)
+		return
 	}
 	defer releaseAppOperation()
 	s.resumeFenced(slug, slotID)
@@ -774,7 +782,7 @@ func (s *ElasticSpawner) resumeFenced(slug string, slotID int) {
 	if !s.Proxy.ElasticSlotCanStart(slug, slotID) {
 		return
 	}
-	if s.CanMutate != nil && !s.CanMutate() {
+	if !s.canMutate() {
 		s.Terminate(slug, slotID)
 		return
 	}
@@ -852,7 +860,7 @@ func (s *ElasticSpawner) resumeFenced(slug string, slotID int) {
 		s.Terminate(slug, slotID)
 		return
 	}
-	if s.CanMutate != nil && !s.CanMutate() {
+	if !s.canMutate() {
 		s.Terminate(slug, slotID)
 		return
 	}
@@ -860,7 +868,7 @@ func (s *ElasticSpawner) resumeFenced(slug string, slotID int) {
 		s.Terminate(slug, slotID)
 		return
 	}
-	if s.CanMutate != nil && !s.CanMutate() {
+	if !s.canMutate() {
 		s.Terminate(slug, slotID)
 		return
 	}

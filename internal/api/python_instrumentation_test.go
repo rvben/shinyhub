@@ -27,7 +27,7 @@ func TestPythonInstrumentationReconcileAndRetryFencePublication(t *testing.T) {
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
 	mgr.SetAutoInstrumentAppsDefault(true)
-	srv := New(cfg, store, mgr, nil)
+	srv := NewStandalone(cfg, store, mgr, nil)
 	if err := store.CreateUser(db.CreateUserParams{Username: "owner", Role: "developer"}); err != nil {
 		t.Fatal(err)
 	}

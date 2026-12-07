@@ -26,7 +26,7 @@ func newElasticStatusServer(t *testing.T) (*api.Server, *db.Store, *proxy.Proxy,
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
 	prx := proxy.New()
-	srv := api.New(cfg, store, nil, prx)
+	srv := api.NewStandalone(cfg, store, nil, prx)
 	reg, err := worker.NewRegistry(store)
 	if err != nil {
 		t.Fatalf("registry: %v", err)

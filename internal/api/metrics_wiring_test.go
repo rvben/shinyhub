@@ -42,7 +42,7 @@ func scrape(t *testing.T, reg *metrics.Registry) string {
 // their route pattern. The public /api/auth/providers endpoint needs no auth,
 // so this exercises the middleware end to end through the real router.
 func TestObserve_RecordsAPIMetricsWhenEnabled(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	reg := metrics.New("test")
 	srv.SetMetrics(reg)
 
@@ -65,7 +65,7 @@ func TestObserve_RecordsAPIMetricsWhenEnabled(t *testing.T) {
 // normally when no registry is wired in (the default), so metrics stay strictly
 // opt-in.
 func TestObserve_NoMetricsWhenDisabled(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	srv.Observe(srv.Router()).ServeHTTP(rec, httptest.NewRequest("GET", "/api/auth/providers", nil))
 	if rec.Code != 200 {
@@ -82,7 +82,7 @@ func TestObserve_NoMetricsWhenDisabled(t *testing.T) {
 // to the actual route handler. silentRecover converts the panic to a 500, and
 // observation records that status against the matched route.
 func TestObserve_RecordsRecoveredPanicAs500(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	reg := metrics.New("test")
 	srv.SetMetrics(reg)
 
@@ -120,7 +120,7 @@ func TestObserve_RecordsRecoveredPanicAs500(t *testing.T) {
 // chain runs, so a correct pattern label is available even when the timeout
 // fires before the inner handler writes a status.
 func TestObserve_RecordsTimeoutAs503(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	reg := metrics.New("test")
 	srv.SetMetrics(reg)
 

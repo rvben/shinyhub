@@ -1638,7 +1638,7 @@ func assertFileContains(t *testing.T, absPath, needle, contract string) {
 
 // TestFargateBundleRouteOnMainMux guards that the bundle endpoint is registered
 // directly on the main mux (not under /api/), so large bundle streams bypass
-// the 30-second apiTimeoutHandler. We assert that main.go contains the route
+// the /api request timeout. We assert that main.go contains the route
 // string outside the /api/ subtree by checking for the literal path fragment.
 // This is a source-search contract test, not an HTTP test, because the mux is
 // constructed in main.go which cannot be imported as a package.

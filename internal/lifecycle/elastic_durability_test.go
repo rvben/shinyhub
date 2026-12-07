@@ -39,7 +39,7 @@ func TestElasticNativeLaunchRequiresDurableIdentity(t *testing.T) {
 			prx.SetPoolAppID(app.Slug, app.ID)
 			prx.SetPoolMode(app.Slug, config.IsolationPerSession, 1, 1)
 			checked := false
-			s := &lifecycle.ElasticSpawner{Store: store, Manager: mgr, Proxy: prx,
+			s := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: store, Manager: mgr, Proxy: prx,
 				HealthCheck: func(_ string, _ time.Duration, _ http.RoundTripper) error {
 					checked = true
 					rows, err := store.ListDeploymentReplicas(app.ID)

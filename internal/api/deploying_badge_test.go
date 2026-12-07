@@ -19,7 +19,7 @@ import (
 // app after a PromoteDeployment failure. It therefore requires BOTH the
 // pending row and the locally held deploy lock, for every status.
 func TestAppDeploying_RequiresPendingRowAndHeldLock(t *testing.T) {
-	srv := New(&config.Config{
+	srv := NewStandalone(&config.Config{
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir()},
 	}, dbtest.New(t), nil, nil)
@@ -48,7 +48,7 @@ func TestAppDeploying_RequiresPendingRowAndHeldLock(t *testing.T) {
 // must carry it while a deploy executes and drop/clear it afterwards.
 func TestDeployingFlag_InListAndBatchMetricsPayloads(t *testing.T) {
 	store := dbtest.New(t)
-	srv := New(&config.Config{
+	srv := NewStandalone(&config.Config{
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir()},
 	}, store, nil, nil)

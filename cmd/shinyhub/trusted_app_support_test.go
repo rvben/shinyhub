@@ -35,7 +35,7 @@ func TestTrustedAppSupportPreservesAdminAndGuardsAppAccess(t *testing.T) {
 	const secret = "trusted-app-test-secret"
 	const origin = "https://hub.example.com"
 	cfg := &config.Config{Auth: config.AuthConfig{Secret: secret, SupportSessions: true, SupportSessionsTrustedApps: true}, Server: config.ServerConfig{BaseURL: origin}, Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()}}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	appHits := 0
 	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		appHits++

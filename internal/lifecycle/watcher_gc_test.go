@@ -16,6 +16,12 @@ func TestEnforceSuspendedCap_EvictsOldestOverCap(t *testing.T) {
 		{Slug: "app", AppID: 1, Index: 3},
 		{Slug: "app", AppID: 1, Index: 4},
 	}
+	// The eviction re-reads each replica under the app lock and only stops one
+	// that is still suspended.
+	st.replicas = map[int64][]*db.Replica{}
+	for i := 0; i < 5; i++ {
+		st.replicas[1] = append(st.replicas[1], &db.Replica{AppID: 1, Index: i, Status: db.ReplicaStatusSuspended})
+	}
 	mgr := &fakeManager{}
 	w := newTestWatcher(Config{MaxSuspended: 3}, mgr, newFakeProxy(), st, nil)
 

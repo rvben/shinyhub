@@ -34,7 +34,7 @@ func newLogsTestServer(t *testing.T) (*api.Server, *db.Store, string) {
 		Storage: config.StorageConfig{AppsDir: appsDir},
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
-	srv := api.New(cfg, store, mgr, nil)
+	srv := api.NewStandalone(cfg, store, mgr, nil)
 	return srv, store, appsDir
 }
 

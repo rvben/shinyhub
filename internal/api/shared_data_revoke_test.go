@@ -103,7 +103,7 @@ func newSharedRevokeFixture(t *testing.T, rt process.Runtime) *sharedRevokeFixtu
 	})
 	cfg := &config.Config{Auth: config.AuthConfig{Secret: "test-secret"}, Storage: config.StorageConfig{AppsDir: appsDir, AppDataDir: dataDir}}
 	cfg.Runtime.Mode = "native"
-	srv := New(cfg, store, mgr, nil)
+	srv := NewStandalone(cfg, store, mgr, nil)
 	jm, err := jobs.NewManager(mgr, nil, process.DefaultTier, store, nil, appsDir, dataDir)
 	if err != nil {
 		t.Fatal(err)

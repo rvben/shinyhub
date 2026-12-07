@@ -170,7 +170,7 @@ func TestAnnouncementCacheAcrossServersAndScheduleBoundary(t *testing.T) {
 		t.Fatal(w.Body)
 	}
 	// A new server reads durable publications without an activation job.
-	second := api.New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}, store, nil, nil)
+	second := api.NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}, store, nil, nil)
 	w = announcementRequest(t, second, "GET", "/api/announcements/active", "", nil)
 	if !strings.Contains(w.Body.String(), "Active") {
 		t.Fatal(w.Body)
@@ -216,7 +216,7 @@ func TestAnnouncementIdempotentCreateAndUpdate(t *testing.T) {
 	}
 	a := decodeAnnouncement(t, first)
 	// A fresh server has no process-local state from the response that was lost.
-	restarted := api.New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}, store, nil, nil)
+	restarted := api.NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}, store, nil, nil)
 	replay := keyedAnnouncementRequest(restarted, "POST", "/api/announcements", token, "create-once", body)
 	if replay.Code != first.Code || replay.Body.String() != first.Body.String() || replay.Header().Get("Idempotency-Replayed") != "true" {
 		t.Fatalf("create replay: %d %s; original %s", replay.Code, replay.Body, first.Body)

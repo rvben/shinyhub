@@ -39,7 +39,7 @@ func TestProviders_ReportsLocalLoginState(t *testing.T) {
 		Auth:    config.AuthConfig{Secret: "test-secret-000000000000000000000000", LocalLogin: &disabled},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv2 := api.New(cfg, dbtest.New(t), nil, nil)
+	srv2 := api.NewStandalone(cfg, dbtest.New(t), nil, nil)
 	if localOf(srv2) {
 		t.Error("providers.local should be false when local login is disabled")
 	}
@@ -52,7 +52,7 @@ func TestProviders_ReportsForwardAuthWithoutSecrets(t *testing.T) {
 				ForwardAuth: config.ForwardAuthConfig{Enabled: enabled, SharedSecret: "private-proxy-credential"}},
 			Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 		}
-		srv := api.New(cfg, dbtest.New(t), nil, nil)
+		srv := api.NewStandalone(cfg, dbtest.New(t), nil, nil)
 		rec := httptest.NewRecorder()
 		srv.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/auth/providers", nil))
 		if rec.Code != http.StatusOK {
@@ -82,7 +82,7 @@ func TestPasswordLogin_RejectedWhenLocalLoginDisabled(t *testing.T) {
 		Auth:    config.AuthConfig{Secret: "test-secret-000000000000000000000000", LocalLogin: &disabled},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 
 	for _, path := range []string{"/api/auth/login", "/api/auth/session"} {
 		body := `{"username":"admin","password":"whatever"}`

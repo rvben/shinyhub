@@ -138,7 +138,7 @@ func newWorkerTestHandler(t *testing.T, tokens []string) *WorkerAPI {
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
-	return NewWorkerAPI(store, reg, ca, "")
+	return NewStandaloneWorkerAPI(store, reg, ca, "")
 }
 
 func withURLParam(r *http.Request, key, val string) *http.Request {

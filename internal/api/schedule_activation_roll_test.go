@@ -1219,7 +1219,7 @@ func TestScheduleActivationRoll_DockerContractRecoversSurgeSweepsOrphansAndCompl
 		}
 	}
 
-	recoveredServer := New(cfg, srv.store, recoveredManager, recoveredProxy)
+	recoveredServer := NewStandalone(cfg, srv.store, recoveredManager, recoveredProxy)
 	recoveredServer.deployReplica = successfulActivationTestDeployer(t, recoveredServer, app, 21200)
 	retry, err := srv.store.ClaimNextScheduleActivation(time.Now().UTC().Add(time.Second))
 	if err != nil {

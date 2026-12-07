@@ -32,7 +32,7 @@ func newOAuthTestServer(t *testing.T) (*api.Server, *db.Store) {
 			},
 		},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 
@@ -118,7 +118,7 @@ func newGoogleOAuthTestServer(t *testing.T) (*api.Server, *db.Store) {
 			},
 		},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 

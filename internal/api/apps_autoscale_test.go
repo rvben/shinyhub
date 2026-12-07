@@ -26,7 +26,7 @@ func newAutoscaleTestServer(t *testing.T, maxReplicas int, defaultTarget float64
 			Autoscale:   config.AutoscaleConfig{DefaultTarget: defaultTarget},
 		},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 

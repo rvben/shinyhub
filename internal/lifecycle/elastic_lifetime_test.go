@@ -35,7 +35,7 @@ func TestWarmSpareConsumedIgnoresReplacedPool(t *testing.T) {
 	if err := p.RegisterElasticWorker("app", 0, "http://replacement/", nil, 30); err != nil {
 		t.Fatal(err)
 	}
-	s := &ElasticSpawner{Proxy: p, Store: store}
+	s := &ElasticSpawner{CanMutate: AlwaysOwner, AcquireAppOperation: NoAppOperationFence, Proxy: p, Store: store}
 	defer s.CancelLifetime("app", 0)
 	s.WarmSpareConsumed("app", 0, oldEpoch)
 	if _, armed := s.lifetimeTimers.Load("app/0"); armed {
@@ -59,7 +59,7 @@ func TestGroupedRetirementCancelsLifetimeBeforeSlotReuse(t *testing.T) {
 			if err := p.RegisterElasticWorker("app", 0, "http://old/", nil, 10); err != nil {
 				t.Fatal(err)
 			}
-			s := &ElasticSpawner{Proxy: p, Manager: process.NewManager(t.TempDir(), process.NewNativeRuntime())}
+			s := &ElasticSpawner{CanMutate: AlwaysOwner, AcquireAppOperation: NoAppOperationFence, Proxy: p, Manager: process.NewManager(t.TempDir(), process.NewNativeRuntime())}
 			if cancel {
 				p.SetCancelElasticLifetimeFunc(s.CancelLifetime)
 			}
@@ -138,7 +138,7 @@ func TestElasticHibernate_OldLifetimeBackstopDoesNotTerminateNewWorker(t *testin
 	if err := p.RegisterElasticWorker("app", 0, "http://old/", nil, 10); err != nil {
 		t.Fatal(err)
 	}
-	s := &ElasticSpawner{Proxy: p, Manager: process.NewManager(t.TempDir(), process.NewNativeRuntime())}
+	s := &ElasticSpawner{CanMutate: AlwaysOwner, AcquireAppOperation: NoAppOperationFence, Proxy: p, Manager: process.NewManager(t.TempDir(), process.NewNativeRuntime())}
 	s.armLifetime(&db.App{WorkerMaxSessionLifetimeSecs: 3600}, "app", 0)
 	defer s.CancelLifetime("app", 0)
 	v, ok := s.lifetimeTimers.Load("app/0")

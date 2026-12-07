@@ -227,7 +227,7 @@ func bootContractServer(t *testing.T, environments ...*config.EnvironmentConfig)
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
 	prx := proxy.New()
-	srv := api.New(cfg, store, mgr, prx)
+	srv := api.NewStandalone(cfg, store, mgr, prx)
 	rawToken := "contract_admin_token_0123456789abcdef0123456789abcd"
 	sysUser, err := store.UpsertSystemUser(db.SystemUsernameDeploy, "admin")
 	if err != nil {

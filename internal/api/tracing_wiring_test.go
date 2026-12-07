@@ -48,7 +48,7 @@ func recordingTracer(t *testing.T) (*servertrace.Tracer, *tracetest.SpanRecorder
 // endpoint needs no auth, so this exercises the middleware end to end through
 // the real router.
 func TestObserve_RecordsServerSpanWhenTracingEnabled(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	tr, sr := recordingTracer(t)
 	srv.SetTracer(tr)
 
@@ -71,7 +71,7 @@ func TestObserve_RecordsServerSpanWhenTracingEnabled(t *testing.T) {
 // normally when no tracer is wired in (the default), so server tracing stays
 // strictly opt-in.
 func TestObserve_NoSpanWhenTracingDisabled(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	srv.Observe(srv.Router()).ServeHTTP(rec, httptest.NewRequest("GET", "/api/auth/providers", nil))
 	if rec.Code != 200 {
@@ -88,7 +88,7 @@ func TestObserve_NoSpanWhenTracingDisabled(t *testing.T) {
 // so /api/auth/providers (a registered route) is resolved via s.router.Match
 // before the inner chain runs. This is the production-accurate shape.
 func TestObserve_SpanReflectsTimeoutStatus(t *testing.T) {
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	tr, sr := recordingTracer(t)
 	srv.SetTracer(tr)
 
@@ -199,7 +199,7 @@ func TestDeploy_PhaseSpansNestUnderRequestSpan(t *testing.T) {
 // never carry a credential or an unbounded body.
 func TestPhase_SpanErrorIsRedactedAndBounded(t *testing.T) {
 	const secret = "tok-s3cret"
-	srv := New(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
+	srv := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, nil, nil, nil)
 	tr, sr := recordingTracer(t)
 	srv.SetTracer(tr)
 

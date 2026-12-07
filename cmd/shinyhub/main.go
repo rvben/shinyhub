@@ -2923,144 +2923,30 @@ func sweepOrphanTempfiles(appDataRoot string) {
 	}
 }
 
-// apiTimeoutHandler wraps the API router with a 30s per-request timeout,
-// exempting routes that are either long-lived by design or stream a
-// large request body. See isLongLivedAPIRoute for the matrix.
-func apiTimeoutHandler(h http.Handler) http.Handler {
-	timed := http.TimeoutHandler(h, 30*time.Second, `{"error":"request timeout"}`)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isLongLivedAPIRoute(r.Method, r.URL.Path) {
-			h.ServeHTTP(w, r)
-			return
-		}
-		timed.ServeHTTP(w, r)
-	})
-}
-
-// appSubResource returns the part of an /api/apps/{slug}/<sub> path after the
-// slug. ok is false for any other path, including a bare /api/apps/{slug} and
-// an empty slug.
-func appSubResource(path string) (sub string, ok bool) {
-	const prefix = "/api/apps/"
-	if !strings.HasPrefix(path, prefix) {
-		return "", false
-	}
-	rest := path[len(prefix):]
-	slash := strings.IndexByte(rest, '/')
-	if slash <= 0 {
-		return "", false
-	}
-	return rest[slash+1:], true
-}
-
-// isLongLivedAPIRoute reports whether method+path identifies an API
-// route that must bypass the per-request timeout. Matching is exact on
-// both the HTTP method and the full /api/apps/{slug}/... shape so an
-// unrelated route that merely ends in one of these words (or uses a
-// different method) keeps the 30s timeout. Qualifying routes:
-//
-//   - GET /api/apps/{slug}/logs and
-//     GET /api/apps/{slug}/schedules/{id}/runs/{run_id}/logs —
-//     server-sent log streams that stay open by design.
-//   - POST /api/apps/{slug}/deploy and POST /api/apps/{slug}/drafts —
-//     bundle uploads, body can be hundreds of MB.
-//   - POST /api/apps/{slug}/restart, POST|PUT /api/apps/{slug}/rollback,
-//     POST /api/apps/{slug}/stop — pool swaps that stop and relaunch
-//     every replica under the per-slug deploy lock. These can
-//     legitimately exceed 30s (dependency-heavy launches). Letting
-//     http.TimeoutHandler fire would return "request timeout" to the
-//     client while the swap keeps mutating runtime + DB state, leaving
-//     the two divergent and the operator misinformed.
-//   - PUT /api/apps/{slug}/data/<rel> — per-app data upload, also
-//     arbitrary-size. Without this exemption http.TimeoutHandler swaps
-//     the response writer mid-stream at 30s; the handler keeps writing
-//     to a now-disconnected recorder, the file may still complete on
-//     disk, and the client sees an ambiguous "request timeout" body
-//     instead of either a clean success or a clean failure.
-//
-// All other API routes keep the 30s timeout so a slow handler cannot
-// pin a server goroutine indefinitely.
-func isLongLivedAPIRoute(method, path string) bool {
-	sub, ok := appSubResource(path)
-	if !ok {
-		return false
-	}
-
-	switch sub {
-	case "logs":
-		return method == http.MethodGet
-	case "deploy", "drafts", "restart", "stop":
-		return method == http.MethodPost
-	case "rollback":
-		return method == http.MethodPost || method == http.MethodPut
-	}
-	if method == http.MethodPut && strings.HasPrefix(sub, "data/") && len(sub) > len("data/") {
-		return true
-	}
-	if method == http.MethodGet && isScheduleRunLogsPath(sub) {
-		return true
-	}
-	return false
-}
-
-// isScheduleRunLogsPath matches the sub-resource
-// "schedules/{id}/runs/{run_id}/logs" with non-empty id and run_id.
-func isScheduleRunLogsPath(sub string) bool {
-	seg := strings.Split(sub, "/")
-	return len(seg) == 5 &&
-		seg[0] == "schedules" && seg[1] != "" &&
-		seg[2] == "runs" && seg[3] != "" &&
-		seg[4] == "logs"
-}
-
 // apiHandler assembles the middleware chain mounted at /api/: the body cap
 // outermost so it sees the raw request body, then Observe around the timeout
 // handler (not the inner router) so server metrics and traces record the
 // status/latency the client actually sees, including timeout 503s and
 // recovered-panic 500s. Observe is a no-op unless metrics or tracing are
-// enabled. Tests build the production chain through this function so a route
-// exemption is proven against the same wrappers serve installs.
+// enabled. Both limits come from the matched route's api.RoutePolicy. Tests
+// build the production chain through this function so a route's policy is
+// proven against the same wrappers serve installs.
 func apiHandler(srv *api.Server) http.Handler {
-	return bodyLimitHandler(srv.Observe(apiTimeoutHandler(srv.Router())))
+	return srv.LimitBody(srv.Observe(srv.LimitDuration(srv.Router())))
 }
 
-// maxAPIJSONBody caps the request body for ordinary JSON API endpoints so a
-// malicious or buggy client cannot exhaust server memory with an unbounded
-// body. Bulk-upload routes (bundle deploy, per-app data PUT) are exempt; their
-// handlers apply their own, much larger, http.MaxBytesReader limits.
-const maxAPIJSONBody = 4 << 20 // 4 MiB
+// maxWorkerAPIBody caps a request body on the worker-facing listener, whose
+// requests are small JSON documents decoded before the caller is authenticated.
+const maxWorkerAPIBody = 4 << 20 // 4 MiB
 
-// bodyLimitHandler wraps r.Body in an http.MaxBytesReader for every /api route
-// except the bulk-upload routes (see isLargeUploadRoute), bounding the memory a
-// single request can consume. It is mounted outermost on the /api handler so it
-// sees the raw ResponseWriter and the real request body before any inner
-// wrapper, and so the bulk-upload handlers can still install their own limits.
-func bodyLimitHandler(next http.Handler) http.Handler {
+// capRequestBody bounds every request body at limit bytes.
+func capRequestBody(limit int64, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil && !isLargeUploadRoute(r.Method, r.URL.Path) {
-			r.Body = http.MaxBytesReader(w, r.Body, maxAPIJSONBody)
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// isLargeUploadRoute reports whether method+path is a bulk-upload API route that
-// legitimately carries a body larger than maxAPIJSONBody and applies its own
-// size limit downstream: POST /api/apps/{slug}/deploy and
-// POST /api/apps/{slug}/drafts (bundle zip) and PUT /api/apps/{slug}/data/<rel>
-// (per-app data file).
-func isLargeUploadRoute(method, path string) bool {
-	sub, ok := appSubResource(path)
-	if !ok {
-		return false
-	}
-	if sub == "deploy" || sub == "drafts" {
-		return method == http.MethodPost
-	}
-	if method == http.MethodPut && strings.HasPrefix(sub, "data/") && len(sub) > len("data/") {
-		return true
-	}
-	return false
 }
 
 // needsUnboundedDeadline reports whether a request must run without the
@@ -3072,12 +2958,12 @@ func isLargeUploadRoute(method, path string) bool {
 //     WebSockets and arbitrarily long streaming responses.
 //   - /internal/runtime-bundle/* — streams a deployment bundle (large body).
 //   - /internal/fargate-bundle/* — compatibility alias for older runners.
-//   - the long-lived /api/ routes enumerated by isLongLivedAPIRoute (SSE log
-//     streams, bundle uploads, lifecycle swaps, per-app data uploads).
+//   - the /api/ routes whose route policy is unbounded (SSE log streams,
+//     bundle and data uploads, lifecycle swaps).
 //
 // Every other control-plane route keeps the deadlines so a slow-read or
 // slow-body client cannot pin a connection (and its goroutine) indefinitely.
-func needsUnboundedDeadline(method, path string) bool {
+func needsUnboundedDeadline(srv *api.Server, method, path string) bool {
 	switch {
 	case strings.HasPrefix(path, "/app/"):
 		return true
@@ -3086,7 +2972,7 @@ func needsUnboundedDeadline(method, path string) bool {
 	case strings.HasPrefix(path, "/internal/runtime-bundle/"):
 		return true
 	case strings.HasPrefix(path, "/api/"):
-		return isLongLivedAPIRoute(method, path)
+		return srv.RoutePolicy(method, path).Unbounded()
 	}
 	return false
 }
@@ -3096,9 +2982,9 @@ func needsUnboundedDeadline(method, path string) bool {
 // server-level ReadTimeout/WriteTimeout then act as a slow-client backstop on
 // ordinary responses without severing legitimate long-lived connections
 // (WebSocket proxying, SSE log tails, large uploads, dependency-heavy launches).
-func deadlineExemptions(next http.Handler) http.Handler {
+func deadlineExemptions(srv *api.Server, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if needsUnboundedDeadline(r.Method, r.URL.Path) {
+		if needsUnboundedDeadline(srv, r.Method, r.URL.Path) {
 			rc := http.NewResponseController(w)
 			// Best-effort: the underlying writer supports deadlines; ignore
 			// ErrNotSupported so a future wrapper can't break streaming.

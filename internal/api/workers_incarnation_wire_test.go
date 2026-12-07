@@ -60,7 +60,7 @@ func TestWorkerAPI_IncarnationWireContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	wapi := api.NewWorkerAPI(store, reg, ca, "")
+	wapi := api.NewStandaloneWorkerAPI(store, reg, ca, "")
 
 	keyPEM, csrPEM := wireContractCSR(t)
 

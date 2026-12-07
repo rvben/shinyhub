@@ -19,6 +19,7 @@ import (
 func TestUpdateSessionLifetime_ReArmedBackstopContainsPanic(t *testing.T) {
 	fired := make(chan struct{})
 	s := &ElasticSpawner{
+		CanMutate: AlwaysOwner,
 		AcquireAppOperation: func(string) (func(), error) {
 			close(fired)
 			panic("operation lock fault")

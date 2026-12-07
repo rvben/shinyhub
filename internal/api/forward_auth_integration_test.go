@@ -25,7 +25,7 @@ func TestForwardAuthIntegration_DefaultViewerCannotCreateApps(t *testing.T) {
 	cfg.Storage.AppsDir = t.TempDir()
 	cfg.Storage.AppDataDir = t.TempDir()
 	store := newTestStore(t)
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 	handler := auth.ForwardAuthMiddleware(store, auth.ForwardAuthConfig{
 		Enabled: true, UserHeader: cfg.Auth.ForwardAuth.UserHeader,
 		SharedSecret: cfg.Auth.ForwardAuth.SharedSecret, SecretHeader: cfg.Auth.ForwardAuth.SecretHeader,
@@ -73,7 +73,7 @@ func TestForwardAuthIntegration_TrustedPeerAuthenticates(t *testing.T) {
 	}
 
 	store := newTestStore(t) // defined in workers_test.go (package api)
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 
 	// Mirror the main.go wiring: ForwardAuthMiddleware wraps the chi router at
 	// the top-level mux so it covers all paths (/api and /app/*). The chi
@@ -117,7 +117,7 @@ func TestForwardAuthAuditSessionRefusalAndRole(t *testing.T) {
 	}
 	trusted := []*net.IPNet{network}
 	store := newTestStore(t)
-	srv := New(&config.Config{TrustedProxyNets: trusted}, store, nil, nil)
+	srv := NewStandalone(&config.Config{TrustedProxyNets: trusted}, store, nil, nil)
 	cfg := auth.ForwardAuthConfig{
 		Enabled: true, UserHeader: "Remote-User", GroupsHeader: "Remote-Groups", RequireGroupsHeader: true,
 		SecretHeader: "X-Proxy-Credential", SharedSecret: "test-gateway", SessionSecret: "test-session",

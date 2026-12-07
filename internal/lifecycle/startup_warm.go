@@ -22,7 +22,7 @@ func (w *Watcher) RestoreWarmFloors(ctx context.Context, previouslyRunning []*db
 	for len(pending) > 0 {
 		var retry []*db.App
 		for _, prior := range pending {
-			if ctx.Err() != nil || w.isOwner != nil && !w.isOwner() {
+			if ctx.Err() != nil || !w.owner() {
 				return
 			}
 			if !isUpStatus(prior.Status) || prior.MinWarmReplicas < 1 {

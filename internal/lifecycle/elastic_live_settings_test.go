@@ -48,7 +48,7 @@ func TestLiveLifetimeIncreaseAndDisablePreserveWorker(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = mgr.Stop("app") })
-			s := &ElasticSpawner{Store: store, Manager: mgr, Proxy: p}
+			s := &ElasticSpawner{CanMutate: AlwaysOwner, AcquireAppOperation: NoAppOperationFence, Store: store, Manager: mgr, Proxy: p}
 			t.Cleanup(func() { s.CancelLifetime("app", 0) })
 			s.WarmSpareConsumed("app", 0, p.PoolEpoch("app"))
 			if limit < 0 {

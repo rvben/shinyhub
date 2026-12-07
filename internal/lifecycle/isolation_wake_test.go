@@ -59,7 +59,7 @@ func TestWakeIsolationChangePreservesSuspendedPolicyAndAdoptsColdPolicy(t *testi
 				// Wake must restore recorded routing if frozen ownership survives.
 				prx.SetPoolMode(app.Slug, config.IsolationGrouped, 4, 4)
 				var coldBoots, resumes atomic.Int32
-				watcher := lifecycle.New(lifecycle.Config{DefaultWorkerIsolation: defaultMode}, mgr, prx, store, func(context.Context, string, string, int) (*deploy.Result, error) {
+				watcher := lifecycle.NewStandalone(lifecycle.Config{DefaultWorkerIsolation: defaultMode}, mgr, prx, store, func(context.Context, string, string, int) (*deploy.Result, error) {
 					coldBoots.Add(1)
 					return nil, fmt.Errorf("unexpected fixed cold boot")
 				})

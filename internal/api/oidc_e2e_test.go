@@ -124,7 +124,7 @@ func TestOIDC_EndToEnd_LoginCallbackProvisionsAndReconciles(t *testing.T) {
 		},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 
 	provider, err := oauth.NewOIDCProvider(
 		context.Background(), idp.URL, clientID, "client-secret",
@@ -236,7 +236,7 @@ func TestOIDC_EndToEnd_AbsentGroupsClaimDoesNotDemote(t *testing.T) {
 		},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	provider, err := oauth.NewOIDCProvider(
 		context.Background(), idp.URL, clientID, "client-secret",
 		"http://app.example.test/api/auth/oidc/callback", "Company SSO", "groups", "",
@@ -312,7 +312,7 @@ func TestOIDC_EndToEnd_MalformedGroupsClaimRefusedWhenRequireValid(t *testing.T)
 		},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	provider, err := oauth.NewOIDCProvider(
 		context.Background(), idp.URL, clientID, "client-secret",
 		"http://app.example.test/api/auth/oidc/callback", "Company SSO", "groups", "",

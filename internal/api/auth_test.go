@@ -62,7 +62,7 @@ func newTestServerWithTrustedProxies(t *testing.T, cidrs []string) (*api.Server,
 		Storage:          config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 		TrustedProxyNets: nets,
 	}
-	srv := api.New(cfg, store, nil, nil) // no manager/proxy for auth tests
+	srv := api.NewStandalone(cfg, store, nil, nil) // no manager/proxy for auth tests
 	return srv, store
 }
 

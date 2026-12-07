@@ -30,7 +30,7 @@ func TestDeploy_GroupedHandoffPreservesClientsAndFailedCandidate(t *testing.T) {
 			}
 			old, _ := store.GetActiveDeploymentGeneration(app.ID)
 			oldDep, _ := store.GetDeploymentByID(old.DeploymentID)
-			spawner := &lifecycle.ElasticSpawner{Store: store, Manager: mgr, Proxy: srv.proxy, HealthCheck: func(string, time.Duration, http.RoundTripper) error { return nil }}
+			spawner := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence, Store: store, Manager: mgr, Proxy: srv.proxy, HealthCheck: func(string, time.Duration, http.RoundTripper) error { return nil }}
 			ready := make(chan struct{}, 1)
 			srv.proxy.SetSpawnFunc(func(slug string, slot int) { spawner.Spawn(slug, slot); ready <- struct{}{} })
 			srv.proxy.SetTerminateFunc(spawner.Terminate)
@@ -237,7 +237,8 @@ func TestDeploy_GroupedHandoffReplenishesWarmSparesWithoutTraffic(t *testing.T) 
 		t.Fatal(err)
 	}
 	spawner := &lifecycle.ElasticSpawner{
-		Store: store, Manager: mgr, Proxy: srv.proxy,
+		CanMutate: lifecycle.AlwaysOwner,
+		Store:     store, Manager: mgr, Proxy: srv.proxy,
 		AcquireAppOperation: srv.AcquireAppOperation,
 		HealthCheck:         func(string, time.Duration, http.RoundTripper) error { return nil },
 	}

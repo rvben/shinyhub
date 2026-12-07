@@ -22,7 +22,7 @@ func newBrandingTestServer(t *testing.T, branding config.BrandingConfig) (*Serve
 		Storage:  config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 		Branding: branding,
 	}
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 

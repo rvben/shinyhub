@@ -75,6 +75,7 @@ type Server struct {
 	providerLogs          *providerLogCoordinator
 	usagePolicy           *usage.Policy
 	router                chi.Router
+	routePolicies         map[string]RoutePolicy // "METHOD pattern" to policy, written once by buildRouter
 
 	// renderPacingCores/renderPacingSource record the effective host cores (and
 	// the source that won) used to size the render-pacing cap suggestion
@@ -100,13 +101,14 @@ type Server struct {
 	version string
 
 	// isOwner reports whether this instance currently holds the control-plane
-	// ownership lease. Set via SetOwnership; nil means "behave as owner" (tests
-	// and any caller that never wires single-writer gating).
+	// ownership lease. Set via SetOwnership; while nil every mutation is
+	// refused, so a boot path that forgets to wire it cannot mutate cluster
+	// state without the lease.
 	isOwner func() bool
 
 	// ownerLease reports the control-plane lease this instance holds, which
-	// fences settings redeploy claims and outcomes. Set via SetOwnerLease; nil
-	// runs those writes unfenced (tests).
+	// fences settings redeploy claims and outcomes. Set via SetOwnerLease; while
+	// nil those writes are fenced off (see currentOwnerLease).
 	ownerLease func() *db.OwnerLease
 
 	// nodeForTier resolves a tier name to the node identity backing it: a remote
@@ -251,8 +253,29 @@ func (s *Server) isRedeployInFlight(slug string) bool {
 	return s.redeployInFlight[slug] > 0
 }
 
+// AlwaysOwner is the ownership predicate of an instance that never contends
+// for the control-plane lease.
+func AlwaysOwner() bool { return true }
+
+// Unfenced is the lease source of an instance with no elector: lease-checked
+// writes run without a fence.
+func Unfenced() *db.OwnerLease { return nil }
+
+// NewStandalone constructs a Server that is permanently the control-plane
+// owner and writes unfenced. It is for a single process with no elector, which
+// is every test server; a server that takes part in leader election uses New
+// and wires SetOwnership and SetOwnerLease from its elector.
+func NewStandalone(cfg *config.Config, store *db.Store, manager *process.Manager, prx *proxy.Proxy) *Server {
+	s := New(cfg, store, manager, prx)
+	s.SetOwnership(AlwaysOwner)
+	s.SetOwnerLease(Unfenced)
+	return s
+}
+
 // New constructs a Server and wires up all routes. manager and prx may be nil
-// when running in test contexts that exercise only auth/data handlers.
+// when running in test contexts that exercise only auth/data handlers. The
+// returned server refuses every mutation until SetOwnership and SetOwnerLease
+// are called.
 func New(cfg *config.Config, store *db.Store, manager *process.Manager, prx *proxy.Proxy) *Server {
 	appsDir := cfg.Storage.AppsDir
 	if appsDir == "" {
@@ -748,7 +771,7 @@ func (s *Server) ownerGuard(next http.Handler) http.Handler {
 			return
 		}
 		defer releaseMutation()
-		if s.isOwner == nil || s.isOwner() {
+		if s.isOwner != nil && s.isOwner() {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -974,7 +997,13 @@ func (s *Server) revocationChecker() auth.RevocationChecker {
 }
 
 func (s *Server) buildRouter() chi.Router {
-	r := chi.NewRouter()
+	mux := chi.NewRouter()
+	// Every route registered through r records its transport policy. Ordinary
+	// endpoints take PolicyStandard; a route that streams, uploads or runs a
+	// pool swap says so with withPolicy where it is registered.
+	policies := newPolicyRouter(mux, PolicyStandard)
+	s.routePolicies = policies.table
+	var r chi.Router = policies
 	r.Use(s.accessLog)
 	r.Use(recoverAPI(slog.Default()))
 	r.Use(compressJSON)
@@ -1062,22 +1091,22 @@ func (s *Server) buildRouter() chi.Router {
 		r.Post("/api/apps/{slug}/deploy-preflight", s.handleDeployPreflight)
 		r.Patch("/api/apps/{slug}", s.handlePatchApp)
 		r.Delete("/api/apps/{slug}", s.handleDeleteApp)
-		r.With(rateLimitByUser(s.deployLimiter)).Post("/api/apps/{slug}/deploy", s.handleDeployApp)
-		r.With(rateLimitByUser(s.deployLimiter)).Post("/api/apps/{slug}/drafts", s.handleCreateDraft)
+		withPolicy(r, PolicyUpload).With(rateLimitByUser(s.deployLimiter)).Post("/api/apps/{slug}/deploy", s.handleDeployApp)
+		withPolicy(r, PolicyUpload).With(rateLimitByUser(s.deployLimiter)).Post("/api/apps/{slug}/drafts", s.handleCreateDraft)
 		r.Get("/api/apps/{slug}/drafts", s.handleListDrafts)
 		r.Delete("/api/apps/{slug}/drafts/{draftID}", s.handleDeleteDraft)
 		r.With(rateLimitByUser(s.deployLimiter)).Post("/api/apps/{slug}/drafts/{draftID}/preview", s.handlePreviewDraft)
 		r.With(rateLimitByUser(s.deployLimiter)).Post("/api/apps/{slug}/drafts/{draftID}/promote", s.handlePromoteDraft)
 		r.Post("/api/apps/{slug}/development-sessions/{sessionID}/heartbeat", s.handleHeartbeatDevelopmentSession)
 		r.Post("/api/apps/{slug}/development-sessions/{sessionID}/end", s.handleEndDevelopmentSession)
-		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/rollback", s.handleRollbackApp)
+		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/rollback", s.handleRollbackApp)
 		// Keep PUT for backwards compatibility.
-		r.With(rateLimitByUser(s.actionLimiter)).Put("/api/apps/{slug}/rollback", s.handleRollbackApp)
-		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/restart", s.handleRestartApp)
-		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/stop", s.handleStopApp)
+		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter)).Put("/api/apps/{slug}/rollback", s.handleRollbackApp)
+		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/restart", s.handleRestartApp)
+		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/stop", s.handleStopApp)
 		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/sleep", s.handleSleepApp)
 		r.Get("/api/apps/{slug}/logs/sources", s.handleLogSources)
-		r.Get("/api/apps/{slug}/logs", s.handleLogs)
+		withPolicy(r, PolicyStream).Get("/api/apps/{slug}/logs", s.handleLogs)
 		r.Get("/api/apps/{slug}/metrics", s.handleMetrics)
 		r.Get("/api/apps/{slug}/metrics/history", s.handleMetricsHistory)
 		r.Get("/api/apps/{slug}/usage", s.handleAppUsage)
@@ -1112,7 +1141,10 @@ func (s *Server) buildRouter() chi.Router {
 		r.Delete("/api/apps/{slug}/env/{key}", s.handleDeleteAppEnv)
 		r.Get("/api/apps/{slug}/data", s.handleDataList)
 		r.Get("/api/apps/{slug}/data/*", s.handleDataGet)
-		r.With(rateLimitByUser(s.dataLimiter)).Put("/api/apps/{slug}/data/*", s.handleDataPut)
+		withPolicy(r, PolicyUpload).With(rateLimitByUser(s.dataLimiter)).Put("/api/apps/{slug}/data/*", s.handleDataPut)
+		// An upload that names no file is refused by the handler, so it stays
+		// under the standard bounds instead of matching the wildcard above.
+		r.With(rateLimitByUser(s.dataLimiter)).Put("/api/apps/{slug}/data/", s.handleDataPut)
 		r.Delete("/api/apps/{slug}/data/*", s.handleDataDelete)
 		r.Delete("/api/apps/{slug}/cache", s.handleClearAppCache)
 
@@ -1139,7 +1171,7 @@ func (s *Server) buildRouter() chi.Router {
 		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/schedules/{id}/refresh-stale", s.handleRefreshStaleSchedule)
 		r.Get("/api/apps/{slug}/schedules/{id}/runs", s.handleListScheduleRuns)
 		r.Get("/api/apps/{slug}/schedules/{id}/runs/{run_id}", s.handleGetScheduleRun)
-		r.Get("/api/apps/{slug}/schedules/{id}/runs/{run_id}/logs", s.handleScheduleRunLogs)
+		withPolicy(r, PolicyStream).Get("/api/apps/{slug}/schedules/{id}/runs/{run_id}/logs", s.handleScheduleRunLogs)
 		r.Post("/api/apps/{slug}/schedules/{id}/runs/{run_id}/cancel", s.handleCancelScheduleRun)
 
 		r.Get("/api/apps/{slug}/shared-data", s.handleListSharedData)
@@ -1187,7 +1219,7 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/api/fleet/schedules/status", s.handleFleetScheduleStatus) // admin+operator: per-schedule freshness, scope-filtered
 	})
 
-	return r
+	return mux
 }
 
 // Observe wraps the API handler chain (timeout handler included) with server

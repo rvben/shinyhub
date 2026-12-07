@@ -56,7 +56,7 @@ func TestDeployApp_RefusesStaleUVLock(t *testing.T) {
 				},
 			}
 			mgr := process.NewManager(appsDir, process.NewNativeRuntime())
-			srv := api.New(cfg, store, mgr, proxy.New())
+			srv := api.NewStandalone(cfg, store, mgr, proxy.New())
 			errReached := errors.New("stub: deploy hook reached")
 			reached := false
 			srv.SetDeployRunForTest(func(deploy.Params) (*deploy.PoolResult, error) {

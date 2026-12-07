@@ -61,8 +61,10 @@ func TestElasticSpawner_PanicAfterReserveReleasesReservation(t *testing.T) {
 	}
 
 	spawner := &ElasticSpawner{
-		Manager: process.NewManager(t.TempDir(), &scriptedStopRuntime{}),
-		Proxy:   prx,
+		CanMutate:           AlwaysOwner,
+		AcquireAppOperation: NoAppOperationFence,
+		Manager:             process.NewManager(t.TempDir(), &scriptedStopRuntime{}),
+		Proxy:               prx,
 	}
 	spawner.testPanicAfterReserve = func() { panic("boom-after-reserve") }
 
@@ -87,6 +89,7 @@ func TestSpawn_PanicInAppOperationFenceReleasesReservation(t *testing.T) {
 	}
 
 	spawner := &ElasticSpawner{
+		CanMutate:           AlwaysOwner,
 		Manager:             process.NewManager(t.TempDir(), &scriptedStopRuntime{}),
 		Proxy:               prx,
 		AcquireAppOperation: func(string) (func(), error) { panic("boom-acquire-app-operation") },
@@ -136,6 +139,7 @@ func TestResume_PanicInAppOperationFenceStopsConfirmedAndReleasesSlot(t *testing
 	seedSuspendedElasticReplica(t, mgr, prx, "resumeconfirmed", slotID, 1, 1)
 
 	spawner := &ElasticSpawner{
+		CanMutate:           AlwaysOwner,
 		Manager:             mgr,
 		Proxy:               prx,
 		AcquireAppOperation: func(string) (func(), error) { panic("boom-resume-acquire") },
@@ -166,6 +170,7 @@ func TestResume_PanicInAppOperationFenceQueuesUnconfirmedStop(t *testing.T) {
 
 	queue := &fakePendingQueue{}
 	spawner := &ElasticSpawner{
+		CanMutate:           AlwaysOwner,
 		Manager:             mgr,
 		Proxy:               prx,
 		AcquireAppOperation: func(string) (func(), error) { panic("boom-resume-acquire") },

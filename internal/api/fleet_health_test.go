@@ -159,7 +159,7 @@ func newFleetHealthServer(t *testing.T) (*api.Server, *db.Store) {
 			{Name: "remote", Runtime: "remote_docker"},
 		}},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	srv.SetVersion("9.9.9")
 	reg, err := worker.NewRegistry(store)
 	if err != nil {

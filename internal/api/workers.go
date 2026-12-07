@@ -31,10 +31,9 @@ type WorkerAPI struct {
 	registerRL *keyedRateLimiter
 
 	// ownMu guards isOwner, the control-plane ownership-and-readiness predicate
-	// that gates the worker mutation endpoints (register/heartbeat). A nil
-	// predicate serves unconditionally (tests / single-node-without-elector); the
-	// production boot path sets a reject-all predicate before the listener serves
-	// and upgrades it to elector-and-ready once that exists.
+	// that gates the worker mutation endpoints (register/heartbeat). While it
+	// is nil those endpoints refuse; the boot path upgrades it to
+	// elector-and-ready once that exists.
 	ownMu   sync.RWMutex
 	isOwner func() bool
 }
@@ -55,23 +54,30 @@ func NewWorkerAPI(store *db.Store, reg *worker.Registry, ca *worker.CA, appsDir 
 	}
 }
 
+// NewStandaloneWorkerAPI constructs a worker API that always serves worker
+// mutations, for a single process with no elector (every test).
+func NewStandaloneWorkerAPI(store *db.Store, reg *worker.Registry, ca *worker.CA, appsDir string) *WorkerAPI {
+	a := NewWorkerAPI(store, reg, ca, appsDir)
+	a.SetOwnership(AlwaysOwner)
+	return a
+}
+
 // SetOwnership wires the control-plane ownership-and-readiness predicate. Until
-// it is set (tests, or a single-node build that never constructs an elector) the
-// worker mutation endpoints serve unconditionally; the production boot path sets
-// a reject-all predicate before the listener serves and upgrades it afterward.
+// it is set the worker mutation endpoints refuse with 503; a process with no
+// elector passes AlwaysOwner.
 func (a *WorkerAPI) SetOwnership(fn func() bool) {
 	a.ownMu.Lock()
 	a.isOwner = fn
 	a.ownMu.Unlock()
 }
 
-// owner reports whether this instance may handle worker mutations. A nil
-// predicate means "serve" (see SetOwnership).
+// owner reports whether this instance may handle worker mutations. An unwired
+// predicate means "refuse" (see SetOwnership).
 func (a *WorkerAPI) owner() bool {
 	a.ownMu.RLock()
 	fn := a.isOwner
 	a.ownMu.RUnlock()
-	return fn == nil || fn()
+	return fn != nil && fn()
 }
 
 func sourceHost(r *http.Request) string {

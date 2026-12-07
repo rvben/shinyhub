@@ -54,7 +54,7 @@ func TestWorkerCertRenewal_RoutingSurvivesPastOriginalExpiry(t *testing.T) {
 		t.Fatalf("new registry: %v", err)
 	}
 
-	wapi := NewWorkerAPI(store, reg, ca, "")
+	wapi := NewStandaloneWorkerAPI(store, reg, ca, "")
 	// Short TTL so the test exercises a full expiry-and-renewal cycle in seconds.
 	wapi.certTTL = 2 * time.Second
 

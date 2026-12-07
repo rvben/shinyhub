@@ -27,7 +27,7 @@ func newLimitEnforcementServer(t *testing.T) (*api.Server, *db.Store, *process.M
 		Storage: config.StorageConfig{AppsDir: appsDir, AppDataDir: t.TempDir()},
 	}
 	mgr := process.NewManager(appsDir, process.NewNativeRuntime())
-	return api.New(cfg, store, mgr, nil), store, mgr
+	return api.NewStandalone(cfg, store, mgr, nil), store, mgr
 }
 
 func seedLimitApp(t *testing.T, store *db.Store) (slug, token string) {

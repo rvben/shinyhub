@@ -23,7 +23,7 @@ func TestGetAppConfigurationDefaultsRemainSeparateFromOverrides(t *testing.T) {
 			Autoscale: config.AutoscaleConfig{DefaultTarget: .65},
 			Docker:    config.DockerRuntimeConfig{DefaultMemoryMB: 512, DefaultCPUPercent: 150}},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 	srv.SetHostCapacity(8, "affinity", 0, "")
 	_, token := seedAutoscaleApp(t, store)
 	patch := patchAutoscale(t, srv, token, []byte(`{"max_sessions_per_replica":99,"hibernate_timeout_minutes":5,"autoscale":{"enabled":true,"min_replicas":1,"max_replicas":2,"target":0.9}}`))

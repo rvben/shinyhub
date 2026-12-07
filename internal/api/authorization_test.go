@@ -20,7 +20,7 @@ func newAuthTestServer(t *testing.T) (*Server, *db.Store) {
 		Auth:    config.AuthConfig{Secret: "test-secret"},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := New(cfg, store, nil, nil)
+	srv := NewStandalone(cfg, store, nil, nil)
 	return srv, store
 }
 

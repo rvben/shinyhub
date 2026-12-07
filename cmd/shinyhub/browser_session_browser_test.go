@@ -84,7 +84,7 @@ func TestBrowserSessionRealBrowser(t *testing.T) {
 			// still requires at least one minute for each operator setting.
 			ttl, maxAge := 4*time.Second, 12*time.Second
 			cfg := &config.Config{Auth: config.AuthConfig{Secret: "browser-fixture-secret", SessionTTL: &ttl, SessionMaxAge: &maxAge}, Storage: config.StorageConfig{AppsDir: t.TempDir()}}
-			srv := api.New(cfg, store, nil, prx)
+			srv := api.NewStandalone(cfg, store, nil, prx)
 			mux := http.NewServeMux()
 			front := httptest.NewServer(mux)
 			defer front.Close()

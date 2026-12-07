@@ -123,7 +123,7 @@ username/password or token to authenticate afresh and save that credential.`,
 			return runConnect(cmd, args, f)
 		},
 	}
-	cmd.Flags().StringVar(&f.name, "name", "", "Short name for this server, usable with `shinyhub use <name>`")
+	cmd.Flags().StringVar(&f.name, "name", "", `Short name for this server, for use with "shinyhub use <name>"`)
 	cmd.Flags().StringVar(&f.token, "token", "", "API token (prefer --token-file so the secret stays out of shell history)")
 	cmd.Flags().StringVar(&f.tokenFile, "token-file", "", "Read an API token from a file")
 	cmd.Flags().StringVar(&f.username, "username", "", "Use local username/password login instead of browser authorization")

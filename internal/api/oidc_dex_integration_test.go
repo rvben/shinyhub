@@ -207,7 +207,7 @@ func TestOIDC_Dex_EndToEnd_RealProviderDrivesLoginAndGroupReconciliation(t *test
 		},
 		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
 	}
-	srv := api.New(cfg, store, nil, nil)
+	srv := api.NewStandalone(cfg, store, nil, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
