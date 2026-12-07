@@ -1,9 +1,10 @@
 """A report API and read-only MCP endpoint behind ShinyHub's app access gate."""
 from contextlib import asynccontextmanager
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI
+from pydantic import Field
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
@@ -29,8 +30,12 @@ def create_app():
         return {"reports": read_history(report_path())}
 
     @mcp.tool(annotations=read_only, structured_output=True)
-    def compare_report_dates(metric: Literal["p95_latency_ms", "error_rate_pct"],
-                             start_date: date, end_date: date) -> dict[str, object]:
+    def compare_report_dates(
+        metric: Annotated[Literal["p95_latency_ms", "error_rate_pct"],
+                          Field(description="Metric to compare: 95th percentile latency in ms, or error rate in percent")],
+        start_date: Annotated[date, Field(description="UTC report date to compare from, as YYYY-MM-DD")],
+        end_date: Annotated[date, Field(description="UTC report date to compare to, as YYYY-MM-DD")],
+    ) -> dict[str, object]:
         """Compare a metric on two UTC report dates, returning both values and the end minus start difference."""
         return compare_dates(read_history(report_path()), metric, start_date, end_date)
 

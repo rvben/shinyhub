@@ -94,6 +94,17 @@ def test_official_mcp_client(tmp_path, monkeypatch):
                         await session.initialize()
                         tools = await session.list_tools()
                         assert {t.name for t in tools.tools} == {"latest_report", "report_history", "compare_report_dates"}
+                        described = {
+                            (t.name, name): prop.get("description", "")
+                            for t in tools.tools
+                            for name, prop in t.inputSchema.get("properties", {}).items()
+                        }
+                        assert set(described) == {
+                            ("compare_report_dates", "metric"),
+                            ("compare_report_dates", "start_date"),
+                            ("compare_report_dates", "end_date"),
+                        }
+                        assert all(described.values()), described
                         result = await session.call_tool("latest_report", {})
                         assert not result.isError
                         assert result.structuredContent == {"status": "available", "report": report}
