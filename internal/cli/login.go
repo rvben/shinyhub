@@ -68,7 +68,7 @@ rotation with --refresh.`,
 	}
 	cmd.Flags().BoolVar(&browser, "browser", false, "Use the same browser sign-in and saved credential handling as connect")
 	cmd.Flags().StringVar(&f.host, "host", "", "ShinyHub server URL (e.g. https://shiny.example.com); defaults to SHINYHUB_HOST or the current host")
-	cmd.Flags().StringVar(&f.name, "name", "", "Short name for this server, usable as `shinyhub use <name>`")
+	cmd.Flags().StringVar(&f.name, "name", "", `Short name for this server, for use with "shinyhub use <name>"`)
 	cmd.Flags().StringVar(&f.token, "token", "", "API token (skips username/password)")
 	cmd.Flags().StringVar(&f.username, "username", "", "Username")
 	cmd.Flags().StringVar(&f.password, "password", "", "Password")
