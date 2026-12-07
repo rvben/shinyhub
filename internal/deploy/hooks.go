@@ -276,6 +276,12 @@ type ScheduleSpec struct {
 	// "bundle_change" requires a success from the exact promoted content digest.
 	DeployTrigger string `toml:"deploy_trigger"`
 
+	// OnFailure declares what a failed run means for the data the app serves.
+	// "quarantine" (default) stops the app until a run succeeds, because the
+	// run may have left a partial write. "keep_serving" states that the
+	// producer publishes atomically, so the earlier publication stays valid.
+	OnFailure string `toml:"on_failure"`
+
 	Command []string `toml:"-"`
 }
 
@@ -708,6 +714,10 @@ func resolveAndValidateSchedule(s *ScheduleSpec) error {
 		return err
 	}
 	s.DeployTrigger, err = schedulespec.NormalizeDeployTrigger(s.DeployTrigger)
+	if err != nil {
+		return err
+	}
+	s.OnFailure, err = schedulespec.ValidateOnFailure(s.OnFailure, s.DeployTrigger, s.OnSuccess)
 	if err != nil {
 		return err
 	}

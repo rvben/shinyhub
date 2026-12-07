@@ -207,7 +207,7 @@ func TestAppAvailabilityPlatformGates(t *testing.T) {
 	ready := make(chan struct{})
 	p := proxy.New()
 	store := availabilityStoreFunc(func(context.Context, string) (*db.AppAvailability, error) {
-		return &db.AppAvailability{Status: "hibernated", DeploymentID: 42}, nil
+		return &db.AppAvailability{Status: "hibernated", DeploymentID: 42, DataRefresh: db.DataRefreshFailed}, nil
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/app/{slug}/.shinyhub/availability", appAvailabilityHandler([]string{"demo"}, store, p, ready))
@@ -221,6 +221,10 @@ func TestAppAvailabilityPlatformGates(t *testing.T) {
 		}
 		if rec.Code != wantCode || body.Reason != reason || body.Basis != basis || body.Available != (wantCode == 200) {
 			t.Fatalf("%d %+v", rec.Code, body)
+		}
+		// A failed refresh stays reported while routing state is unknown.
+		if body.DataRefresh != db.DataRefreshFailed {
+			t.Fatalf("data refresh = %q with reason %q, want failed", body.DataRefresh, body.Reason)
 		}
 	}
 	check(503, "", "platform_unavailable")
@@ -402,5 +406,39 @@ func TestAppAvailabilityDeadlineReturnsUnknownStateAndReleasesBudget(t *testing.
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/app/demo/.shinyhub/availability", nil))
 	if rec.Code != 200 {
 		t.Fatalf("lookup did not recover after expiry: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A failed data refresh is reported beside the serving verdict and never
+// changes it: an app serving older data stays available.
+func TestAppAvailabilityReportsDataRefreshWithoutChangingAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		a         db.AppAvailability
+		available bool
+		wantJSON  string
+	}{
+		{"serving older data", db.AppAvailability{Status: "running", DeploymentID: 1, DataRefresh: db.DataRefreshFailed}, true,
+			`{"available":true,"status":"running","basis":"serving_route","data_refresh":"failed"}`},
+		{"serving fresh data", db.AppAvailability{Status: "running", DeploymentID: 1, DataRefresh: db.DataRefreshOK}, true,
+			`{"available":true,"status":"running","basis":"serving_route","data_refresh":"ok"}`},
+		{"no data-publishing run", db.AppAvailability{Status: "running", DeploymentID: 1}, true,
+			`{"available":true,"status":"running","basis":"serving_route"}`},
+		{"quarantined", db.AppAvailability{Status: "failed", DeploymentID: 1, ServingBlocked: true, DataRefresh: db.DataRefreshFailed}, false,
+			`{"available":false,"status":"quarantined","reason":"compatibility_blocked","data_refresh":"failed"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := evaluateAppAvailability(tc.a, true, true)
+			if got.Available != tc.available {
+				t.Errorf("available = %v, want %v", got.Available, tc.available)
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tc.wantJSON {
+				t.Errorf("response = %s, want %s", raw, tc.wantJSON)
+			}
+		})
 	}
 }

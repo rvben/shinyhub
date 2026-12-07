@@ -118,6 +118,31 @@ export function deployTriggerLabel(trigger) {
   }
 }
 
+// A schedule's runs publish data its app serves when it has a deploy obligation
+// or rolls the app on success. Only such a schedule can declare keep_serving.
+export function publishesData(deployTrigger, onSuccess) {
+  return (!!deployTrigger && deployTrigger !== 'never') || onSuccess === 'roll';
+}
+
+// True when the schedule's latest finished data-publishing run did not succeed
+// and nothing requires repair: the app is up, on the data of an earlier run.
+// An unmet deploy obligation is excluded, because then no data for the
+// deployed bundle exists to fall back on.
+function servingPreviousData(schedule) {
+  if (!schedule || schedule.data_refresh !== 'failed' || schedule.producer_repair_required) return false;
+  const tracked = !!schedule.deploy_trigger && schedule.deploy_trigger !== 'never';
+  return !tracked || schedule.deploy_trigger_satisfied === true;
+}
+
+export function afterFailureDetail(schedule) {
+  if (!schedule || !publishesData(schedule.deploy_trigger, schedule.on_success)) {
+    return 'A failed job is recorded. This schedule publishes no data the app depends on.';
+  }
+  return schedule.on_failure === 'keep_serving'
+    ? 'Keeps the app serving the data of the last successful run. Deploy-triggered runs still stop the app until one succeeds.'
+    : 'Stops the app until a run succeeds, because a failed run may have left partial data.';
+}
+
 // Producer compatibility is deliberately separate from cron/job freshness.
 // A successful run can still have produced data for an older bundle.
 export function producerCompatibilityState(schedule) {
@@ -125,6 +150,12 @@ export function producerCompatibilityState(schedule) {
     key: 'retired', label: 'Retired', tone: 'quiet', attention: false,
     detail: 'Removed from the bundle manifest. Run history is retained. Redeclare this name in shinyhub.toml to run it again.',
   };
+  if (servingPreviousData(schedule)) {
+    return {
+      key: 'previous', label: 'Serving previous data', tone: 'warning', attention: true,
+      detail: 'The last refresh did not complete. The app keeps serving the data it already had.',
+    };
+  }
   if (!schedule || schedule.deploy_trigger === 'never' || !schedule.deploy_trigger) {
     return {
       key: 'not-tracked', label: 'Not tracked', tone: 'quiet', attention: false,
@@ -186,9 +217,11 @@ export function scheduleDetailSignature(schedule) {
     active_run_id: schedule.active_run_id,
     freshness_error: schedule.freshness_error,
     on_success: schedule.on_success,
+    on_failure: schedule.on_failure,
     deploy_trigger: schedule.deploy_trigger,
     deploy_trigger_satisfied: schedule.deploy_trigger_satisfied,
     producer_repair_required: schedule.producer_repair_required,
+    data_refresh: schedule.data_refresh,
     current_deployment_id: schedule.current_deployment_id,
     current_app_version: schedule.current_app_version,
     current_content_digest: schedule.current_content_digest,

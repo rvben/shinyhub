@@ -70,6 +70,11 @@ next_slot, last_error, superseded_by_id, created_at, updated_at, started_at, fin
 type ScheduleRunCompletion struct {
 	Activation *ScheduleActivation
 	Transition *ScheduleRunTransition
+	// UnsafeWrite reports that the run ended without succeeding after it may
+	// have written data, so consumers of that data must stop. It is read from
+	// the stored run, and is therefore also set when a retry finds the run
+	// already terminal.
+	UnsafeWrite bool
 }
 
 // CompleteScheduleRunAndEnqueueActivation is CompleteScheduleRun for callers
@@ -107,18 +112,20 @@ func (s *Store) CompleteScheduleRun(p CompleteScheduleRunParams) (*ScheduleRunCo
 		}
 	}()
 
-	var currentStatus, action, appSlug, scheduleName, rollFallback, sourceDigest string
+	var currentStatus, action, appSlug, scheduleName, rollFallback, sourceDigest, onFailure string
 	var sourceVersion, producerFingerprint, producerCommandJSON, trigger string
 	var scheduleID, appID int64
 	var sourceDeploymentID, deployObligationID, triggeredBy sql.NullInt64
 	var minInterval, maxDeferAge, publishesData int
+	var storedWriteSequence int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT r.status, r.on_success, r.min_roll_interval_seconds,
 		       r.roll_fallback, r.max_defer_age_seconds,
 		       r.schedule_id, sc.name, sc.app_id, a.slug,
 		       r.deployment_id, r.app_version, r.content_digest,
 		       r.producer_fingerprint, r.producer_command_json, r.deploy_obligation_id,
-		       r.publishes_data, r.trigger, r.triggered_by_user_id
+		       r.publishes_data, r.trigger, r.triggered_by_user_id, r.on_failure,
+		       r.data_write_sequence
 		FROM schedule_runs r
 		JOIN app_schedules sc ON sc.id = r.schedule_id
 		JOIN apps a ON a.id = sc.app_id
@@ -127,7 +134,7 @@ func (s *Store) CompleteScheduleRun(p CompleteScheduleRunParams) (*ScheduleRunCo
 		&scheduleID, &scheduleName, &appID, &appSlug,
 		&sourceDeploymentID, &sourceVersion, &sourceDigest,
 		&producerFingerprint, &producerCommandJSON, &deployObligationID,
-		&publishesData, &trigger, &triggeredBy,
+		&publishesData, &trigger, &triggeredBy, &onFailure, &storedWriteSequence,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -145,7 +152,10 @@ func (s *Store) CompleteScheduleRun(p CompleteScheduleRunParams) (*ScheduleRunCo
 			return nil, fmt.Errorf("complete schedule run: commit idempotent read: %w", err)
 		}
 		committed = true
-		return &ScheduleRunCompletion{Activation: activation}, nil
+		return &ScheduleRunCompletion{
+			Activation:  activation,
+			UnsafeWrite: storedWriteSequence > 0 && currentStatus != "succeeded",
+		}, nil
 	}
 
 	transition := ScheduleRunTransition{
@@ -177,8 +187,13 @@ func (s *Store) CompleteScheduleRun(p CompleteScheduleRunParams) (*ScheduleRunCo
 	if p.ExitCode != nil {
 		ec = sql.NullInt64{Int64: int64(*p.ExitCode), Valid: true}
 	}
+	// A run admitted with on_failure=keep_serving publishes atomically: unless
+	// it succeeds it has written nothing consumers can see, so it allocates no
+	// write sequence and records no uncertainty. An uncertainty row left by an
+	// earlier run is untouched, and still needs a success to clear.
+	dataWriteAttempted := p.DataWriteAttempted && onFailure != ScheduleOnFailureKeepServing
 	dataWriteSequence := int64(0)
-	if publishesData != 0 && (p.Status == "succeeded" || p.DataWriteAttempted) {
+	if publishesData != 0 && (p.Status == "succeeded" || dataWriteAttempted) {
 		if err := tx.QueryRowContext(ctx, `
 			UPDATE apps SET data_write_sequence = data_write_sequence + 1,
 			                updated_at = CURRENT_TIMESTAMP
@@ -280,7 +295,7 @@ func (s *Store) CompleteScheduleRun(p CompleteScheduleRunParams) (*ScheduleRunCo
 			SELECT id, app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 			       overlap_policy, missed_policy, deploy_trigger, timezone, on_success,
 			       min_roll_interval_seconds, roll_fallback, max_defer_age_seconds,
-			       managed_by, retired, created_at, updated_at
+			       managed_by, retired, on_failure, created_at, updated_at
 			FROM app_schedules WHERE id = ?`, scheduleID))
 		if err != nil {
 			return nil, fmt.Errorf("complete schedule run: reload schedule: %w", err)
@@ -385,7 +400,10 @@ func (s *Store) CompleteScheduleRun(p CompleteScheduleRunParams) (*ScheduleRunCo
 			return nil, fmt.Errorf("complete schedule run: commit: %w", err)
 		}
 		committed = true
-		return &ScheduleRunCompletion{Transition: &transition}, nil
+		return &ScheduleRunCompletion{
+			Transition:  &transition,
+			UnsafeWrite: dataWriteSequence > 0 && p.Status != "succeeded",
+		}, nil
 	}
 
 	// Damping begins after the most recent completed activation. Queued work is

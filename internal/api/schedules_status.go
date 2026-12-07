@@ -24,7 +24,9 @@ type scheduleStatusItem struct {
 	ActiveRunContentDigest  string  `json:"active_run_content_digest"`
 	DeployTrigger           string  `json:"deploy_trigger"`
 	DeployTriggerSatisfied  bool    `json:"deploy_trigger_satisfied"`
+	OnFailure               string  `json:"on_failure"`
 	ProducerRepairRequired  bool    `json:"producer_repair_required"`
+	DataRefresh             string  `json:"data_refresh"`
 	ProducerFingerprint     string  `json:"producer_fingerprint"`
 	ProducerPublishedAt     *string `json:"producer_published_at"`
 	ConvergenceObligationID *int64  `json:"convergence_obligation_id"`
@@ -132,7 +134,9 @@ func (s *Server) handleFleetScheduleStatus(w http.ResponseWriter, r *http.Reques
 			ActiveRunContentDigest:  fr.ActiveRunContentDigest,
 			DeployTrigger:           fr.DeployTrigger,
 			DeployTriggerSatisfied:  fr.DeployTriggerSatisfied,
+			OnFailure:               fr.OnFailure,
 			ProducerRepairRequired:  fr.ProducerRepairRequired,
+			DataRefresh:             fr.DataRefresh,
 			ProducerFingerprint:     fr.ProducerFingerprint,
 			ConvergenceObligationID: fr.ConvergenceObligationID,
 			ConvergenceStatus:       fr.ConvergenceStatus,

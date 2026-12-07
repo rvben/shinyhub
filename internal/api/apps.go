@@ -720,6 +720,11 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	if producerRepairRequired {
 		scheduleConvergenceSatisfied = false
 	}
+	dataRefreshFailed, err := s.store.FailedDataRefreshSchedules(app.ID)
+	if err != nil {
+		writeInternal(w, r, "failed to load data refresh state", err)
+		return
+	}
 	app.CompatibilityQuarantined = compatibilityQuarantined
 	app.ProducerRepairRequired = producerRepairRequired
 	app.ProducerRepairSchedules = producer.RepairProducers
@@ -762,6 +767,7 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 		"producer_repair_required":            producerRepairRequired,
 		"producer_repair_schedules":           producer.RepairProducers,
 		"running_data_producers":              producer.RunningProducers,
+		"data_refresh_failed_schedules":       dataRefreshFailed,
 		"deploy_trigger_schedules":            deployScheduleState,
 		// Schedule capabilities are computed server-side because app-manager
 		// membership can come from direct or group grants the browser cannot

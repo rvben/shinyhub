@@ -206,6 +206,7 @@ func runAppsShow(cmd *cobra.Command, args []string, f *appsShowFlags) error {
 		ProducerRepairSchedules      []string `json:"producer_repair_schedules"`
 		RunningDataProducers         []string `json:"running_data_producers"`
 		ProducerRepairRequired       bool     `json:"producer_repair_required"`
+		DataRefreshFailedSchedules   []string `json:"data_refresh_failed_schedules"`
 		DeployTriggerSchedules       []struct {
 			Name                   string `json:"name"`
 			DeployTrigger          string `json:"deploy_trigger"`
@@ -296,6 +297,19 @@ func runAppsShow(cmd *cobra.Command, args []string, f *appsShowFlags) error {
 	}
 	if len(resp2.RunningDataProducers) > 0 {
 		fmt.Fprintf(w, "Active data producers: %s\n", strings.Join(resp2.RunningDataProducers, ", "))
+	}
+	// A quarantined schedule is already listed with its repair command above.
+	if stale := withoutNames(resp2.DataRefreshFailedSchedules, resp2.ProducerRepairSchedules); len(stale) > 0 {
+		// The earlier data is intact unless another schedule's uncertain write
+		// quarantined the app. Whether the app serves it is the Status line.
+		serving := " (the earlier data is still in place)"
+		if resp2.CompatibilityQuarantined {
+			serving = ""
+		}
+		fmt.Fprintf(w, "Data refresh failed: %s%s\n", strings.Join(stale, ", "), serving)
+		for _, name := range stale {
+			fmt.Fprintf(w, "  Retry: shinyhub schedule run %s %s --follow\n", a.Slug, name)
+		}
 	}
 	if a.DesiredStatus != "" && a.DesiredStatus != a.Status {
 		fmt.Fprintf(w, "Desired:     %s\n", stylerFor(w).status(a.DesiredStatus))
@@ -2513,4 +2527,19 @@ func runTokensRevoke(cmd *cobra.Command, args []string, f *tokensRevokeFlags) er
 	return renderAction(cmd, "revoked",
 		map[string]any{"token_id": tokenID},
 		fmt.Sprintf("token %s: revoked", tokenID))
+}
+
+// withoutNames returns the names that are not in exclude, in order.
+func withoutNames(names, exclude []string) []string {
+	skip := make(map[string]bool, len(exclude))
+	for _, name := range exclude {
+		skip[name] = true
+	}
+	var kept []string
+	for _, name := range names {
+		if !skip[name] {
+			kept = append(kept, name)
+		}
+	}
+	return kept
 }

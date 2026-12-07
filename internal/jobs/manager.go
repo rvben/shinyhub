@@ -1618,6 +1618,7 @@ func (m *Manager) insertRunRow(sched *db.Schedule, app *db.App, deployment *db.D
 		MinRollIntervalSeconds: sched.MinRollIntervalSeconds,
 		RollFallback:           sched.RollFallback,
 		MaxDeferAgeSeconds:     sched.MaxDeferAgeSeconds,
+		OnFailure:              sched.OnFailure,
 		DeploymentID:           &deploymentID,
 		AppVersion:             deployment.Version,
 		ContentDigest:          deployment.ContentDigest,
@@ -1680,6 +1681,7 @@ func (m *Manager) recordSkipped(sched *db.Schedule, deployment *db.Deployment, t
 		MinRollIntervalSeconds: sched.MinRollIntervalSeconds,
 		RollFallback:           sched.RollFallback,
 		MaxDeferAgeSeconds:     sched.MaxDeferAgeSeconds,
+		OnFailure:              sched.OnFailure,
 		DeploymentID:           &deploymentID,
 		AppVersion:             deployment.Version,
 		ContentDigest:          deployment.ContentDigest,
@@ -2273,7 +2275,10 @@ func (m *Manager) finishRun(sched *db.Schedule, runID int64, status string, exit
 	// Ended here, not earlier, so the span's end time is the moment the row
 	// turned terminal.
 	m.endRunSpan(runID, status, exitCode, nil)
-	if dataWriteAttempted && status != "succeeded" && m.onUnsafePublication != nil {
+	// The store decides whether the failure invalidated the data: a run
+	// admitted with on_failure=keep_serving records no unsafe write, and its
+	// app keeps serving the earlier publication.
+	if completion != nil && completion.UnsafeWrite && m.onUnsafePublication != nil {
 		if app, appErr := m.store.GetAppByID(sched.AppID); appErr == nil {
 			m.onUnsafePublication(app.ID, app.Slug, status)
 		}

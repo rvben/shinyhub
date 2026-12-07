@@ -468,6 +468,7 @@ mirrors the CLI fields.
 | `min_roll_interval` | no | Minimum duration between completed successful rolls, such as `1h`. |
 | `roll_fallback` | no | `defer` (default) retries when a surge cannot fit; `restart` accepts downtime and replaces the pool stop-first. Requires `on_success = "roll"`. |
 | `max_defer_age` | no | Capacity-deferral deadline such as `6h`; `0` means unlimited. Requires `on_success = "roll"`. |
+| `on_failure` | no | `quarantine` (default) stops the app when a cron or manual run fails after it may have written data. `keep_serving` keeps the app on the data of the last successful run, for a job that replaces its output atomically. Deployment runs always quarantine. Requires `deploy_trigger != "never"` or `on_success = "roll"`. See [Keeping the app up when a refresh fails](schedules.md#keeping-the-app-up-when-a-refresh-fails). |
 
 `run_on_register` is intentionally no longer accepted. Use `deploy_trigger =
 "bundle_change"` for data that must track producer code, or `first_deploy` for

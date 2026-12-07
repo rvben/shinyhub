@@ -213,6 +213,7 @@ type serverCaps struct {
 	ScheduleRefreshStale      bool   `json:"schedule_refresh_stale"`
 	ScheduleReconciliation    bool   `json:"schedule_reconciliation"`
 	DeployPreflight           bool   `json:"deploy_preflight"`
+	ScheduleOnFailure         bool   `json:"schedule_on_failure"`
 	StaleUVLockRefusal        bool   `json:"stale_uv_lock_refusal"`
 	RedeployOutcome           bool   `json:"redeploy_outcome"`
 	DeploymentRepairState     bool   `json:"deployment_repair_state"`

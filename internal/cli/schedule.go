@@ -103,6 +103,7 @@ type scheduleDTO struct {
 	MinRollIntervalSeconds  int                     `json:"min_roll_interval_seconds"`
 	RollFallback            string                  `json:"roll_fallback"`
 	MaxDeferAgeSeconds      int                     `json:"max_defer_age_seconds"`
+	OnFailure               string                  `json:"on_failure"`
 	Timezone                *string                 `json:"timezone"`
 	EffectiveTimezone       string                  `json:"effective_timezone"`
 	TimezoneInherited       bool                    `json:"timezone_inherited"`
@@ -125,6 +126,7 @@ type scheduleDTO struct {
 	ProducerContentDigest   string                  `json:"producer_content_digest"`
 	DeployTriggerSatisfied  *bool                   `json:"deploy_trigger_satisfied"`
 	ProducerRepairRequired  *bool                   `json:"producer_repair_required"`
+	DataRefresh             string                  `json:"data_refresh"`
 	ProducerFingerprint     string                  `json:"producer_fingerprint"`
 	ProducerPublishedAt     *string                 `json:"producer_published_at"`
 	ConvergenceObligationID *int64                  `json:"convergence_obligation_id"`
@@ -182,6 +184,25 @@ func requireScheduleDeployConvergence(cfg *cliConfig, policy string) error {
 		fmt.Sprintf("server %s does not support --deploy-trigger=%s; upgrade the ShinyHub server before retrying (no schedule was changed)",
 			displayVersion(info.Version), policy),
 		"Upgrade the ShinyHub server to a release that advertises schedule_deploy_convergence, then retry the command.",
+	)
+}
+
+// requireScheduleOnFailure keeps --on-failure from reaching a server that
+// predates the field, so the outcome is a clear upgrade instruction and never
+// a schedule whose failures mean something other than what was asked.
+func requireScheduleOnFailure(cfg *cliConfig, policy string) error {
+	info, err := probeServer(cfg)
+	if err != nil {
+		return fmt.Errorf("cannot verify server support for --on-failure=%s before changing the schedule (no schedule was changed; upgrade the ShinyHub server if it is older): %w",
+			policy, err)
+	}
+	if info.Capabilities.ScheduleOnFailure {
+		return nil
+	}
+	return validationErr(
+		fmt.Sprintf("server %s does not support --on-failure=%s; upgrade the ShinyHub server before retrying (no schedule was changed)",
+			displayVersion(info.Version), policy),
+		"Upgrade the ShinyHub server to a release that advertises schedule_on_failure, then retry the command.",
 	)
 }
 
@@ -305,15 +326,7 @@ func newScheduleLsCmd() *cobra.Command {
 				if latest, ok := item["latest_activation"].(map[string]any); ok {
 					activation = strOrDash(latest["status"])
 				}
-				dataState := dimTxt("-")
-				if repair, ok := item["producer_repair_required"].(bool); ok && repair {
-					dataState = alertTxt("repair")
-				} else if trigger, _ := item["deploy_trigger"].(string); trigger != "" && trigger != "never" {
-					dataState = txt("ready")
-					if satisfied, ok := item["deploy_trigger_satisfied"].(bool); !ok || !satisfied {
-						dataState = alertTxt("needs run")
-					}
-				}
+				dataState := scheduleDataState(item)
 				cmdParts, _ := item["command"].([]string)
 				t.row(dimTxt(item["id"]), txt(item["name"]), txt(item["cron_expr"]),
 					enabled, txt(action), statusTxt(activation), dataState, statusTxt(strOrDash(item["last_run_status"])),
@@ -342,6 +355,7 @@ func newScheduleAddCmd() *cobra.Command {
 		onSuccess       string
 		minRollInterval time.Duration
 		rollFallback    string
+		onFailure       string
 		maxDeferAge     time.Duration
 	}
 
@@ -366,6 +380,7 @@ func newScheduleAddCmd() *cobra.Command {
 	addCmd.Flags().DurationVar(&flags.minRollInterval, "min-roll-interval", 0, "Minimum interval between successful replica rolls (for example 1h)")
 	addCmd.Flags().StringVar(&flags.rollFallback, "roll-fallback", "defer", "When a roll surge does not fit: defer|restart")
 	addCmd.Flags().DurationVar(&flags.maxDeferAge, "max-defer-age", 0, "Fail a capacity-deferred activation after this age (0 retries indefinitely)")
+	addCmd.Flags().StringVar(&flags.onFailure, "on-failure", "quarantine", "When a data-publishing run fails: quarantine (stop the app until a run succeeds) | keep_serving (the producer publishes atomically; keep serving the earlier data)")
 	_ = addCmd.MarkFlagRequired("name")
 	_ = addCmd.MarkFlagRequired("cron")
 
@@ -425,6 +440,14 @@ func newScheduleAddCmd() *cobra.Command {
 			"min_roll_interval_seconds": int(flags.minRollInterval / time.Second),
 			"roll_fallback":             flags.rollFallback,
 			"max_defer_age_seconds":     int(flags.maxDeferAge / time.Second),
+		}
+		// Sent only when asked for, so the command keeps working against a
+		// server that predates the field.
+		if cmd.Flags().Changed("on-failure") {
+			if err := requireScheduleOnFailure(cfg, flags.onFailure); err != nil {
+				return err
+			}
+			payload["on_failure"] = flags.onFailure
 		}
 		body, err := json.Marshal(payload)
 		if err != nil {
@@ -542,6 +565,7 @@ func newScheduleUpdateCmd() *cobra.Command {
 		onSuccess       string
 		minRollInterval time.Duration
 		rollFallback    string
+		onFailure       string
 		maxDeferAge     time.Duration
 	}
 
@@ -574,6 +598,7 @@ Timezone is tri-state:
 	updateCmd.Flags().DurationVar(&flags.minRollInterval, "min-roll-interval", 0, "Minimum interval between successful replica rolls")
 	updateCmd.Flags().StringVar(&flags.rollFallback, "roll-fallback", "", "When a roll surge does not fit: defer|restart")
 	updateCmd.Flags().DurationVar(&flags.maxDeferAge, "max-defer-age", 0, "Fail a capacity-deferred activation after this age (0 retries indefinitely)")
+	updateCmd.Flags().StringVar(&flags.onFailure, "on-failure", "", "When a data-publishing run fails: quarantine|keep_serving")
 
 	updateCmd.RunE = func(cmd *cobra.Command, args []string) error {
 		slug, name := args[0], args[1]
@@ -640,6 +665,9 @@ Timezone is tri-state:
 		if changed("max-defer-age") {
 			payload["max_defer_age_seconds"] = int(flags.maxDeferAge / time.Second)
 		}
+		if changed("on-failure") {
+			payload["on_failure"] = flags.onFailure
+		}
 		switch {
 		case flags.clearTZ:
 			payload["timezone"] = nil
@@ -655,6 +683,11 @@ Timezone is tri-state:
 		cfg, err := loadConfig()
 		if err != nil {
 			return err
+		}
+		if changed("on-failure") {
+			if err := requireScheduleOnFailure(cfg, flags.onFailure); err != nil {
+				return err
+			}
 		}
 		if changed("deploy-trigger") {
 			if err := requireScheduleDeployConvergence(cfg, flags.deployTrigger); err != nil {
@@ -1171,15 +1204,7 @@ func newScheduleStatusCmd() *cobra.Command {
 				if b, ok := r["refreshing"].(bool); ok && b {
 					refreshing = txt("yes")
 				}
-				dataState := dimTxt("-")
-				if repair, ok := r["producer_repair_required"].(bool); ok && repair {
-					dataState = alertTxt("repair")
-				} else if trigger, _ := r["deploy_trigger"].(string); trigger != "" && trigger != "never" {
-					dataState = txt("ready")
-					if satisfied, ok := r["deploy_trigger_satisfied"].(bool); !ok || !satisfied {
-						dataState = alertTxt("needs run")
-					}
-				}
+				dataState := scheduleDataState(r)
 				t.row(txt(r["slug"]), txt(r["schedule"]),
 					dataState, statusTxt(strOrDash(r["last_run_status"])), lastSuccess, age, stale, refreshing)
 			}
@@ -1187,6 +1212,32 @@ func newScheduleStatusCmd() *cobra.Command {
 		})
 	}
 	return cmd
+}
+
+// scheduleDataState renders the DATA cell of the schedule tables: whether the
+// data this schedule publishes is in a state the app may serve.
+func scheduleDataState(item map[string]any) cell {
+	if repair, ok := item["producer_repair_required"].(bool); ok && repair {
+		return alertTxt("repair")
+	}
+	tracked := false
+	if trigger, _ := item["deploy_trigger"].(string); trigger != "" && trigger != "never" {
+		// An unmet deploy obligation means no data for this bundle exists yet,
+		// so there is no earlier data to fall back on.
+		if satisfied, ok := item["deploy_trigger_satisfied"].(bool); !ok || !satisfied {
+			return alertTxt("needs run")
+		}
+		tracked = true
+	}
+	// A failed refresh that requires no repair leaves the app on the data of an
+	// earlier run, which would otherwise read as "ready".
+	if refresh, _ := item["data_refresh"].(string); refresh == "failed" {
+		return alertTxt("previous")
+	}
+	if tracked {
+		return txt("ready")
+	}
+	return dimTxt("-")
 }
 
 // strOrDash renders an empty/absent string field as a dash.

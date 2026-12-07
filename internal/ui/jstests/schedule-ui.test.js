@@ -16,7 +16,9 @@ import {
   scheduleTimingLabel,
   runDurationSeconds,
   deployTriggerLabel,
+  afterFailureDetail,
   producerCompatibilityState,
+  publishesData,
   scheduleDetailSignature,
   scheduleState,
   scheduleSummary,
@@ -282,4 +284,55 @@ test('retired schedules retain history without offering producer repair', () => 
   assert.equal(compatibility.key, 'retired');
   assert.match(compatibility.detail, /history is retained/);
   assert.notEqual(scheduleDetailSignature(retired), scheduleDetailSignature({ ...retired, retired: false }));
+});
+
+test('publishesData is true for a deploy trigger or a roll, and nothing else', () => {
+  assert.equal(publishesData('bundle_change', 'none'), true);
+  assert.equal(publishesData('first_deploy', 'none'), true);
+  assert.equal(publishesData('never', 'roll'), true);
+  assert.equal(publishesData('never', 'none'), false);
+  assert.equal(publishesData(undefined, undefined), false);
+});
+
+// A refresh that fails without requiring repair leaves the app up on older
+// data. Calling that "Matches current code" or "Not tracked" would hide it. The
+// server reports it as data_refresh, from the latest finished publishing run.
+test('a failed refresh that needs no repair reads as serving previous data', () => {
+  const failed = {deploy_trigger: 'bundle_change', deploy_trigger_satisfied: true, on_failure: 'keep_serving', data_refresh: 'failed'};
+  const state = producerCompatibilityState(failed);
+  assert.equal(state.key, 'previous');
+  assert.equal(state.attention, true);
+  assert.equal(state.tone, 'warning');
+  assert.equal(producerCompatibilityState({deploy_trigger: 'never', on_success: 'roll', data_refresh: 'failed'}).key, 'previous');
+  // The state follows the server's answer, not the run status or the current policy.
+  assert.equal(producerCompatibilityState({...failed, last_run_status: 'cancelled'}).key, 'previous');
+  assert.equal(producerCompatibilityState({...failed, on_failure: 'quarantine'}).key, 'previous');
+
+  // A deploy obligation that was never met has no earlier data to serve.
+  assert.notEqual(producerCompatibilityState({...failed, deploy_trigger_satisfied: false}).key, 'previous');
+
+  // Controls: the same schedule after a success, with no answer, in repair, and retired.
+  assert.equal(producerCompatibilityState({...failed, data_refresh: 'ok'}).key, 'ready');
+  assert.equal(producerCompatibilityState({...failed, data_refresh: 'ok', last_run_status: 'failed'}).key, 'ready');
+  assert.equal(producerCompatibilityState({...failed, data_refresh: undefined, last_run_status: 'failed'}).key, 'ready');
+  assert.equal(producerCompatibilityState({...failed, producer_repair_required: true}).key, 'repair');
+  assert.equal(producerCompatibilityState({...failed, retired: true}).key, 'retired');
+});
+
+test('a change in data_refresh changes the detail signature so an open detail re-renders', () => {
+  const base = {id: 1, name: 'refresh', deploy_trigger: 'bundle_change', data_refresh: 'ok'};
+  assert.notEqual(scheduleDetailSignature(base), scheduleDetailSignature({...base, data_refresh: 'failed'}));
+});
+
+test('afterFailureDetail describes the policy only where the schedule publishes data', () => {
+  assert.match(afterFailureDetail({deploy_trigger: 'bundle_change', on_failure: 'keep_serving'}), /Keeps the app serving/);
+  assert.match(afterFailureDetail({deploy_trigger: 'bundle_change', on_failure: 'quarantine'}), /Stops the app until a run succeeds/);
+  assert.match(afterFailureDetail({deploy_trigger: 'bundle_change'}), /Stops the app until a run succeeds/);
+  assert.match(afterFailureDetail({deploy_trigger: 'never', on_success: 'none', on_failure: 'quarantine'}), /publishes no data/);
+  assert.match(afterFailureDetail(null), /publishes no data/);
+});
+
+test('changing on_failure changes the detail signature so an open detail re-renders', () => {
+  const base = {id: 1, name: 'refresh', deploy_trigger: 'bundle_change', on_failure: 'quarantine'};
+  assert.notEqual(scheduleDetailSignature(base), scheduleDetailSignature({...base, on_failure: 'keep_serving'}));
 });

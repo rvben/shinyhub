@@ -19,7 +19,7 @@ const functions = [
 const existing = {
   id:7, name:'nightly-refresh', cron_expr:'0 5 * * *', command:['python', 'refresh.py', '--full'],
   timeout_seconds:900, overlap_policy:'queue', missed_policy:'run_once', enabled:false,
-  timezone:'Europe/Amsterdam', deploy_trigger:'never', on_success:'roll',
+  timezone:'Europe/Amsterdam', deploy_trigger:'never', on_failure:'keep_serving', on_success:'roll',
   min_roll_interval_seconds:1800, roll_fallback:'restart', max_defer_age_seconds:7200,
 };
 
@@ -51,7 +51,7 @@ function harness(t) {
 
 function assertSavedPolicies(h) {
   for (const [id, value] of [
-    ['sched-deploy-trigger', 'never'], ['sched-on-success', 'roll'],
+    ['sched-deploy-trigger', 'never'], ['sched-on-failure', 'keep_serving'], ['sched-on-success', 'roll'],
     ['sched-overlap', 'queue'], ['sched-missed', 'run_once'], ['sched-roll-fallback', 'restart'],
     ['sched-timeout', '900'], ['sched-min-roll-interval', '1800'], ['sched-max-defer-age', '7200'],
     ['sched-timezone', 'Europe/Amsterdam'],
@@ -101,7 +101,7 @@ test('switching from edit to create resets advanced values and submits a new sch
   h.open('another app', null);
   for (const id of ['sched-name', 'sched-command', 'sched-cron', 'sched-timezone']) assert.equal(h.field(id).value, '', id);
   for (const [id, value] of [
-    ['sched-deploy-trigger', 'bundle_change'], ['sched-on-success', 'none'],
+    ['sched-deploy-trigger', 'bundle_change'], ['sched-on-failure', 'quarantine'], ['sched-on-success', 'none'],
     ['sched-overlap', 'skip'], ['sched-missed', 'skip'], ['sched-roll-fallback', 'defer'],
     ['sched-timeout', '3600'], ['sched-min-roll-interval', '0'], ['sched-max-defer-age', '0'],
   ]) assert.equal(h.field(id).value, value, id);
@@ -122,7 +122,46 @@ test('switching from edit to create resets advanced values and submits a new sch
   assert.deepEqual(JSON.parse(h.requests[0].options.body), {
     name:'new-job', cron_expr:'0 8 * * *', command:['python', 'new.py'],
     timeout_seconds:3600, overlap_policy:'skip', missed_policy:'skip', enabled:true, timezone:'',
-    deploy_trigger:'bundle_change', on_success:'none', min_roll_interval_seconds:0,
+    deploy_trigger:'bundle_change', on_failure:'quarantine', on_success:'none', min_roll_interval_seconds:0,
     roll_fallback:'defer', max_defer_age_seconds:0,
   });
+});
+
+// keep_serving is only meaningful while the job publishes data. When an edit
+// removes both the deploy trigger and the roll, the saved policy must fall back
+// to quarantine in the form and in the request, never be sent stale.
+test('a schedule that stops publishing data loses keep_serving in the form and the request', async t => {
+  const h = harness(t);
+  h.open('forecast', existing);
+  const policy = h.field('sched-on-failure');
+  assert.equal(policy.value, 'keep_serving');
+  assert.equal(policy.disabled, false);
+  assert.match(h.field('sched-on-failure-help').textContent, /replaces its data in one step/);
+
+  h.field('sched-on-success').value = 'none';
+  h.field('sched-on-success').dispatchEvent(new h.doc.defaultView.Event('change', {bubbles:true}));
+  assert.equal(policy.value, 'quarantine');
+  assert.equal(policy.disabled, true);
+  assert.match(h.field('sched-on-failure-help').textContent, /only to a job that publishes data/);
+
+  h.submit();
+  await settle();
+  assert.equal(JSON.parse(h.requests[0].options.body).on_failure, 'quarantine');
+});
+
+test('a deploy-triggered schedule can choose keep_serving and submits it', async t => {
+  const h = harness(t);
+  h.open('forecast', null);
+  const policy = h.field('sched-on-failure');
+  assert.equal(policy.disabled, false, 'the default bundle_change trigger publishes data');
+  assert.match(h.field('sched-on-failure-help').textContent, /app stops until a run succeeds/);
+  policy.value = 'keep_serving';
+  policy.dispatchEvent(new h.doc.defaultView.Event('change', {bubbles:true}));
+  assert.match(h.field('sched-on-failure-help').textContent, /failed deployment run still stops the app/);
+  h.field('sched-name').value = 'refresh';
+  h.field('sched-command').value = 'true';
+  h.field('sched-cron').value = '0 8 * * *';
+  h.submit();
+  await settle();
+  assert.equal(JSON.parse(h.requests[0].options.body).on_failure, 'keep_serving');
 });

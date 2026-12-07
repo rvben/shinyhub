@@ -1218,6 +1218,31 @@ func TestScheduleSurfaceSafetyContracts(t *testing.T) {
 		"run history must label the backend cron-boundary trigger honestly")
 }
 
+// TestScheduleOnFailureContract guards the on_failure policy across the
+// dashboard: the form loads and submits the API field by its real name, and
+// the detail surface reads it, so a keep_serving schedule cannot be saved back
+// as quarantine by an unrelated edit or shown as healthy after a failed refresh.
+func TestScheduleOnFailureContract(t *testing.T) {
+	assertContains(t, "index.html", `<select id="sched-on-failure" name="on_failure"`,
+		"the schedule form must offer the on_failure policy")
+	assertContains(t, "index.html", `<option value="keep_serving">`,
+		"the schedule form must offer keep_serving under the value the API validates")
+	assertContains(t, "app.js", "getElementById('sched-on-failure').value = existing.on_failure || 'quarantine'",
+		"editing a schedule must load its saved on_failure policy, or saving resets it")
+	assertContains(t, "app.js", "on_failure: newForm.querySelector('#sched-on-failure').value",
+		"the schedule form must submit on_failure")
+	assertContains(t, "views/schedule-ui.js", "schedule.on_failure === 'keep_serving'",
+		"schedule helpers must read on_failure from the schedule DTO")
+	assertContains(t, "views/schedule-ui.js", "on_failure: schedule.on_failure,",
+		"an on_failure change must invalidate the selected schedule detail")
+	assertContains(t, "views/schedule-ui.js", "schedule.data_refresh !== 'failed'",
+		"the previous-data state must come from the server's per-schedule data_refresh, not from run status and current policy")
+	assertContains(t, "views/schedule-ui.js", "data_refresh: schedule.data_refresh,",
+		"a data_refresh change must invalidate the selected schedule detail")
+	assertContains(t, "views/schedule-surface.js", "afterFailureDetail(schedule)",
+		"schedule detail must state what a failed run does to the app")
+}
+
 // TestSharedDataReadOnlyHelpIsHonest guards the shared-data help text. Under the
 // native runtime the read-only mount is a convention only (the source data dir
 // is symlinked and writes through it are not blocked); the Docker runtime

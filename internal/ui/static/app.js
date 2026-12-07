@@ -6993,6 +6993,7 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('sched-timezone').value = existing.timezone || '';
       document.getElementById('sched-on-success').value = existing.on_success || 'none';
       document.getElementById('sched-deploy-trigger').value = existing.deploy_trigger || 'never';
+      document.getElementById('sched-on-failure').value = existing.on_failure || 'quarantine';
       document.getElementById('sched-min-roll-interval').value = existing.min_roll_interval_seconds || 0;
       document.getElementById('sched-roll-fallback').value = existing.roll_fallback || 'defer';
       document.getElementById('sched-max-defer-age').value = existing.max_defer_age_seconds || 0;
@@ -7039,6 +7040,25 @@ document.addEventListener('DOMContentLoaded', () => {
     newForm.querySelector('#sched-on-success').addEventListener('change', refreshConsequence);
     refreshConsequence();
 
+    // keep_serving is a claim about how the job publishes data, so it is only
+    // offered while the schedule publishes: a deploy trigger or a roll.
+    const refreshFailurePolicy = () => {
+      const publishes = newForm.querySelector('#sched-deploy-trigger').value !== 'never'
+        || newForm.querySelector('#sched-on-success').value === 'roll';
+      const policy = newForm.querySelector('#sched-on-failure');
+      if (!publishes) policy.value = 'quarantine';
+      policy.disabled = !publishes;
+      newForm.querySelector('#sched-on-failure-help').textContent = !publishes
+        ? 'Applies only to a job that publishes data: one that runs for deployments or rolls the app after success.'
+        : policy.value === 'keep_serving'
+          ? 'Choose this only when the job replaces its data in one step, so a failed run leaves the previous data intact. A failed deployment run still stops the app.'
+          : 'A failed run may have left partial data, so the app stops until a run succeeds.';
+    };
+    newForm.querySelector('#sched-deploy-trigger').addEventListener('change', refreshFailurePolicy);
+    newForm.querySelector('#sched-on-success').addEventListener('change', refreshFailurePolicy);
+    newForm.querySelector('#sched-on-failure').addEventListener('change', refreshFailurePolicy);
+    refreshFailurePolicy();
+
     newForm.addEventListener('submit', async e => {
       e.preventDefault();
       const name = newForm.querySelector('#sched-name').value.trim();
@@ -7064,7 +7084,7 @@ document.addEventListener('DOMContentLoaded', () => {
       setError(newErrEl, '');
 
       const timezone = newForm.querySelector('#sched-timezone').value.trim();
-      const body = JSON.stringify({name, cron_expr: cronExpr, command, timeout_seconds: timeoutSeconds, overlap_policy: overlapPolicy, missed_policy: missedPolicy, enabled, timezone, deploy_trigger: deployTrigger, on_success: onSuccess, min_roll_interval_seconds: minRollIntervalSeconds, roll_fallback: rollFallback, max_defer_age_seconds: maxDeferAgeSeconds});
+      const body = JSON.stringify({name, cron_expr: cronExpr, command, timeout_seconds: timeoutSeconds, overlap_policy: overlapPolicy, missed_policy: missedPolicy, enabled, timezone, deploy_trigger: deployTrigger, on_failure: newForm.querySelector('#sched-on-failure').value, on_success: onSuccess, min_roll_interval_seconds: minRollIntervalSeconds, roll_fallback: rollFallback, max_defer_age_seconds: maxDeferAgeSeconds});
       const submitBtn = newForm.querySelector('button[type="submit"]');
       if (submitBtn) submitBtn.disabled = true;
       try {

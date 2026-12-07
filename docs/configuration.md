@@ -466,6 +466,24 @@ Responses with `available:false` omit `basis`; an optional fixed `reason`
 explains the failure. `status` always describes lifecycle state, rather than
 inferring that a demand-driven app is idle from its worker policy.
 
+A response may also carry `data_refresh`, which reports on the app's data
+separately from whether it can serve. It looks at the latest finished run of
+each data-publishing schedule (`deploy_trigger != "never"` or
+`on_success = "roll"`) that is not retired:
+
+| `data_refresh` | Meaning |
+| --- | --- |
+| `"ok"` | Every such schedule's latest finished run succeeded. |
+| `"failed"` | At least one such schedule's latest finished run failed, timed out, was interrupted or was cancelled. With `available:true` the app is serving the data of an earlier run, which is what `on_failure = "keep_serving"` permits. |
+| omitted | The app has no data-publishing schedule, or none has finished a run. |
+
+`data_refresh` never changes `available` or the HTTP status, and the fleet
+snapshot carries it per app. Alert on it separately when stale data matters:
+
+```json
+{"available":true,"status":"running","basis":"serving_route","data_refresh":"failed"}
+```
+
 `stopped_by_operator` requires a recorded, confirmed stop operation; `stopped`
 alone does not prove intent. A failed first deployment or restart may also
 leave an app stopped. An accepted activation attempt clears the intent before

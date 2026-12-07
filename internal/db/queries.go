@@ -2643,10 +2643,10 @@ func (s *Store) BeginDeploymentWithOrigin(appID int64, version, bundleDir, runID
 		INSERT INTO deployment_prior_schedule_snapshots
 			(deployment_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 			 overlap_policy, missed_policy, deploy_trigger, timezone, on_success,
-			 min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired)
+			 min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure)
 		SELECT ?, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success,
-		       min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired
+		       min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure
 		FROM app_schedules WHERE app_id = ?`, id, appID); err != nil {
 		return nil, fmt.Errorf("begin deployment: snapshot prior schedule declarations: %w", err)
 	}

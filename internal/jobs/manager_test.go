@@ -260,6 +260,10 @@ func (f *fakeStore) InsertScheduleRun(p db.InsertScheduleRunParams) (int64, erro
 		PublishesData:     p.PublishesData,
 		StartedAt:         p.StartedAt,
 		LogPath:           p.LogPath,
+		OnFailure:         p.OnFailure,
+	}
+	if p.Trigger == "deploy" || p.DeployObligationID != nil {
+		run.OnFailure = db.ScheduleOnFailureQuarantine
 	}
 	f.runs[id] = run
 	inserted := f.inserted
@@ -342,7 +346,8 @@ func (f *fakeStore) CompleteScheduleRun(p db.CompleteScheduleRunParams) (*db.Sch
 	f.finishCalls = append(f.finishCalls, db.FinishScheduleRunParams{
 		RunID: p.RunID, Status: p.Status, ExitCode: p.ExitCode, FinishedAt: p.FinishedAt,
 	})
-	return &db.ScheduleRunCompletion{Transition: &db.ScheduleRunTransition{
+	unsafe := p.DataWriteAttempted && p.Status != "succeeded" && r.OnFailure != db.ScheduleOnFailureKeepServing
+	return &db.ScheduleRunCompletion{UnsafeWrite: unsafe, Transition: &db.ScheduleRunTransition{
 		RunID: r.ID, ScheduleID: f.schedule.ID, ScheduleName: f.schedule.Name,
 		AppID: f.app.ID, AppSlug: f.app.Slug, Status: p.Status, Trigger: r.Trigger,
 		TriggeredByUserID: r.TriggeredByUserID, ExitCode: p.ExitCode,
@@ -2503,10 +2508,11 @@ func TestManager_RequiredProducerAdmissionDoesNotBlockDispatcher(t *testing.T) {
 type noTransitionStore struct{ *fakeStore }
 
 func (s noTransitionStore) CompleteScheduleRun(p db.CompleteScheduleRunParams) (*db.ScheduleRunCompletion, error) {
-	if _, err := s.fakeStore.CompleteScheduleRun(p); err != nil {
+	completion, err := s.fakeStore.CompleteScheduleRun(p)
+	if err != nil {
 		return nil, err
 	}
-	return &db.ScheduleRunCompletion{}, nil
+	return &db.ScheduleRunCompletion{UnsafeWrite: completion.UnsafeWrite}, nil
 }
 
 // captureSlog routes the default logger to a JSON buffer for one test and

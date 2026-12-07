@@ -4,6 +4,7 @@ import {
   canCancelActivation,
   deletedScheduleActivations,
   deployTriggerLabel,
+  afterFailureDetail,
   afterSuccessDetail,
   afterSuccessLabel,
   dstAdvisoryMarkup,
@@ -438,6 +439,7 @@ export function createScheduleSurface({
           <div><dt>Overlapping runs</dt><dd>${escapeHtml(schedule.overlap_policy || 'skip')}</dd></div>
           <div><dt>Missed runs</dt><dd>${escapeHtml(schedule.missed_policy || 'skip')}</dd></div>
           <div class="schedule-activation-wide"><dt>After success</dt><dd>${escapeHtml(afterSuccessDetail(schedule))}</dd></div>
+          <div class="schedule-activation-wide"><dt>After failure</dt><dd>${escapeHtml(afterFailureDetail(schedule))}</dd></div>
         </dl>
       </details>
       ${schedule.dst_advisory ? `<p class="schedule-roll-advisory">${escapeHtml(schedule.dst_advisory)}</p>` : ''}`;

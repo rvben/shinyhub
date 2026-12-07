@@ -62,6 +62,35 @@ func NormalizeDeployTrigger(value string) (string, error) {
 	}
 }
 
+const (
+	OnFailureQuarantine  = "quarantine"
+	OnFailureKeepServing = "keep_serving"
+)
+
+// PublishesData reports whether a schedule's cron and manual runs publish data
+// its app serves: it has a deploy obligation or rolls the app on success.
+func PublishesData(deployTrigger, onSuccess string) bool {
+	return (deployTrigger != "" && deployTrigger != DeployTriggerNever) || onSuccess == "roll"
+}
+
+// ValidateOnFailure normalizes and validates what a failed run means for the
+// app's data. Empty is the fail-closed default, quarantine. keep_serving is a
+// claim about how the producer publishes, so it is rejected on a schedule
+// whose runs publish nothing: there it would be accepted and never apply.
+func ValidateOnFailure(policy, deployTrigger, onSuccess string) (string, error) {
+	policy = strings.TrimSpace(policy)
+	if policy == "" {
+		policy = OnFailureQuarantine
+	}
+	if policy != OnFailureQuarantine && policy != OnFailureKeepServing {
+		return "", errors.New("on_failure: must be quarantine|keep_serving")
+	}
+	if policy == OnFailureKeepServing && !PublishesData(deployTrigger, onSuccess) {
+		return "", errors.New("on_failure: keep_serving requires a deploy_trigger other than never or on_success=roll")
+	}
+	return policy, nil
+}
+
 // Validate checks every field of a schedule. Mirrors the rules enforced by
 // the HTTP API (POST /api/apps/{slug}/schedules) so a manifest-driven deploy
 // and a direct API call cannot produce different on-disk states.
