@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -243,6 +244,79 @@ func TestPatchApp_WarmSparesDoesNotBootStoppedApp(t *testing.T) {
 	case slotID := <-spawned:
 		t.Fatalf("settings edit booted stopped app worker slot %d", slotID)
 	case <-time.After(30 * time.Millisecond):
+	}
+}
+
+// A worker-settings edit on an app that is not running is metadata only: the
+// next request must still take the wake path. An elastic pool created by the
+// edit would claim the request for an on-demand spawn, which is refused for
+// an app that is not running, so the app could never be woken by a visitor.
+func TestPatchApp_WorkerSettingsOnIdleAppKeepWakePath(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, stored, body string
+	}{
+		{"hibernated app switched to grouped", "hibernated", "",
+			`{"worker_isolation":"grouped","worker_grouped_size":5,"worker_max_workers":2,"worker_warm_spares":1}`},
+		{"hibernated elastic app given a warm spare", "hibernated", "per_session",
+			`{"worker_warm_spares":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const slug = "idle-settings"
+			store, app := newRedeployTestStore(t, slug, tc.status)
+			if tc.stored != "" {
+				if _, err := store.PatchAppSettings(db.PatchAppSettingsParams{
+					Slug: slug, SetWorkerIsolation: true, WorkerIsolation: tc.stored,
+					SetWorkerMaxWorkers: true, WorkerMaxWorkers: 3,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prx := proxy.New()
+			woken := make(chan string, 1)
+			prx.SetWakeTrigger(func(_ context.Context, s string) {
+				select {
+				case woken <- s:
+				default:
+				}
+			})
+			spawned := make(chan int, 1)
+			prx.SetSpawnFunc(func(_ string, slotID int) {
+				select {
+				case spawned <- slotID:
+				default:
+				}
+			})
+			s := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, prx)
+
+			token, _ := auth.IssueJWT(app.OwnerID, "bob", "admin", "test-secret")
+			req := httptest.NewRequest("PATCH", "/api/apps/"+slug, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			s.Router().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PATCH worker settings: got %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+
+			page := httptest.NewRequest("GET", "/app/"+slug+"/", nil)
+			page.Header.Set("Sec-Fetch-Dest", "document")
+			page.Header.Set("Accept", "text/html")
+			prx.ServeHTTP(httptest.NewRecorder(), page)
+
+			select {
+			case got := <-woken:
+				if got != slug {
+					t.Fatalf("woke %q, want %q", got, slug)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("a request for the idle app did not trigger a wake after the settings edit")
+			}
+			select {
+			case slotID := <-spawned:
+				t.Fatalf("request for an idle app spawned elastic worker slot %d instead of waking the app", slotID)
+			case <-time.After(30 * time.Millisecond):
+			}
+		})
 	}
 }
 

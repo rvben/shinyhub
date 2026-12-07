@@ -1757,11 +1757,16 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		s.proxy.SetPoolIdentityHeaders(slug,
 			deploy.ResolveIdentityHeaders(newIdentityHeaders, s.cfg.Auth.IdentityHeadersEnabled()))
 	}
-	// Admission changes update the current pool in place. An actual mode change
+	// Admission changes update the serving pool in place. An actual mode change
 	// waits for draining replacement: resetting an elastic pool here would
-	// discard bindings before its established sessions have finished.
+	// discard bindings before its established sessions have finished. An app
+	// that is not serving has no pool to update, and its settings stay
+	// metadata until it starts: a pool created here in an elastic mode would
+	// claim the next request for an on-demand spawn, which is refused for an
+	// app that is not running, instead of leaving it to the wake path.
+	servingPool := priorStatus == "running" || priorStatus == "degraded"
 	if (setWorkerIsolation || setWorkerGroupedSize || setWorkerMaxWorkers || setWorkerWarmSpares) && s.proxy != nil &&
-		!(isolationModeChanged && (priorStatus == "running" || priorStatus == "degraded")) {
+		servingPool && !isolationModeChanged {
 		effectiveIsolation := app.WorkerIsolation
 		if setWorkerIsolation {
 			effectiveIsolation = newWorkerIsolation
@@ -1784,9 +1789,7 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		s.proxy.SetPoolWarmSpares(slug, effectiveWarmSpares)
 		// Admission limits are hot: preserve assigned workers, including those
 		// above a lowered ceiling, and converge only pristine warm spares.
-		// Never provision from a settings edit while the app is stopped.
-		if (setWorkerWarmSpares || setWorkerMaxWorkers || setWorkerGroupedSize) && !isolationModeChanged &&
-			(priorStatus == "running" || priorStatus == "degraded") {
+		if setWorkerWarmSpares || setWorkerMaxWorkers || setWorkerGroupedSize {
 			s.proxy.ReconcileElasticWarmSpares(slug)
 		}
 	}

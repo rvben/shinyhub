@@ -191,6 +191,7 @@ func (s *ElasticSpawner) spawnFenced(slug string, slotID int) {
 		return
 	}
 	if app.Status != "running" && app.Status != "degraded" {
+		slog.Info("elastic spawn: refused, app is not running", "slug", slug, "slotID", slotID, "status", app.Status)
 		s.releaseReservation(slug, slotID)
 		return
 	}
@@ -236,10 +237,16 @@ func (s *ElasticSpawner) spawnFenced(slug string, slotID int) {
 
 	mode, policyErr := s.Store.ServingWorkerIsolation(app, s.RuntimeCfg.DefaultWorkerIsolation)
 	if policyErr != nil || !isElasticIsolation(mode) {
+		if policyErr != nil {
+			slog.Error("elastic spawn: serving worker isolation unavailable", "slug", slug, "slotID", slotID, "err", policyErr)
+		} else {
+			slog.Info("elastic spawn: refused, serving deployment is not elastic", "slug", slug, "slotID", slotID, "isolation", mode)
+		}
 		s.releaseReservation(slug, slotID)
 		return
 	}
 	if policyErr = s.Store.RecordDeploymentWorkerIsolation(app.ID, dep.ID, mode); policyErr != nil {
+		slog.Error("elastic spawn: record deployment worker isolation", "slug", slug, "slotID", slotID, "err", policyErr)
 		s.releaseReservation(slug, slotID)
 		return
 	}

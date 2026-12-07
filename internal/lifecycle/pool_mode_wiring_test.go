@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"testing"
@@ -85,6 +86,45 @@ func newPoolModeWatcher(cfg Config, prx *modeRecordingProxy, st *fakeStore,
 		lastCrash:       make(map[replicaKey]time.Time),
 		driving:         make(map[string]bool),
 		expandingWarm:   make(map[string]bool),
+	}
+}
+
+// A wake that cannot be finalized reverts the app to hibernated. The elastic
+// pool it configured must not outlive it: requests for a hibernated app with
+// an elastic pool are claimed by an on-demand spawn that is refused, so the
+// app would never be woken again.
+func TestWake_ElasticAbortRemovesPool(t *testing.T) {
+	prx := newModeRecordingProxy()
+	st := newFakeStore(
+		map[string]*db.App{"elastic-app": {
+			ID: 1, Slug: "elastic-app", Status: "hibernated", Replicas: 1,
+			WorkerIsolation: "grouped", WorkerGroupedSize: 5, WorkerMaxWorkers: 2,
+		}},
+		[]*db.Deployment{{BundleDir: "/bundles/v1"}},
+	)
+	st.finishWakeErr = errors.New("database unavailable")
+	w := newPoolModeWatcher(
+		Config{RestartMaxAttempts: 5, DefaultWorkerIsolation: "multiplex"},
+		prx, st,
+		func(_ context.Context, _, _ string, idx int) (*deploy.Result, error) {
+			return &deploy.Result{Index: idx, PID: 99, Port: 20099}, nil
+		},
+	)
+
+	w.WakeTrigger(context.Background(), "elastic-app")
+	waitNotWaking(t, st, "elastic-app")
+
+	st.mu.Lock()
+	status := st.apps["elastic-app"].Status
+	st.mu.Unlock()
+	if status != "hibernated" {
+		t.Fatalf("app status after aborted wake = %q, want hibernated", status)
+	}
+	prx.mu.Lock()
+	deregistered := append([]string(nil), prx.deregistered...)
+	prx.mu.Unlock()
+	if len(deregistered) != 1 || deregistered[0] != "elastic-app" {
+		t.Fatalf("pools deregistered by the aborted elastic wake = %v, want [elastic-app]", deregistered)
 	}
 }
 

@@ -3242,6 +3242,9 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 		// including on a panic. AbortWake is a conditional CAS (only acts while
 		// status is still waking), so it never clobbers a newer intent.
 		finalized := false
+		// elasticPoolConfigured records that this wake gave the proxy an
+		// elastic pool for the app.
+		elasticPoolConfigured := false
 		defer func() {
 			r := recover()
 			if r != nil {
@@ -3249,6 +3252,13 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 				slog.Error("watcher: wake panicked", "slug", slug, "panic", r)
 			}
 			if !finalized {
+				// An elastic pool routes requests to on-demand spawns, which are
+				// refused for an app that is not running. Left behind on a
+				// hibernated app it would keep every later request off the wake
+				// path, so it goes before the status reverts.
+				if elasticPoolConfigured {
+					w.prx.Deregister(slug)
+				}
 				if aerr := w.store.AbortWake(slug); aerr != nil {
 					slog.Warn("watcher: abort wake failed", "slug", slug, "err", aerr)
 				}
@@ -3307,6 +3317,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 			config.WorkerIsolationMode(resolvedIso),
 			app.WorkerGroupedSize, app.WorkerMaxWorkers)
 		w.prx.SetPoolWarmSpares(slug, app.WorkerWarmSpares)
+		elasticPoolConfigured = isElasticIsolation(resolvedIso)
 
 		// Phase 1: elastic apps (grouped or per_session) are demand-driven. Skip
 		// the replica boot loop; FinishWake transitions the app to running and

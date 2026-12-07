@@ -402,6 +402,7 @@ type fakeStore struct {
 	upsertHook        func(db.UpsertReplicaParams)
 	recordCrashErr    error // when set, RecordReplicaCrash returns this without writing
 	updateStatusErr   error // when set, UpdateAppStatus records the call then returns this
+	finishWakeErr     error // when set, FinishWake returns this without changing the status
 	quarantined       bool
 	reapCount         int // incremented by each ReapStaleReplicaSessions call
 
@@ -682,6 +683,9 @@ func (f *fakeStore) AbortWake(slug string) error {
 func (f *fakeStore) FinishWake(slug string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.finishWakeErr != nil {
+		return false, f.finishWakeErr
+	}
 	app, ok := f.apps[slug]
 	if !ok || app.Status != "waking" {
 		return false, nil
