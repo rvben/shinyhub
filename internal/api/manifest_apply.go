@@ -368,10 +368,13 @@ func (s *Server) applyManifestAppSettings(r *http.Request, app *db.App, m deploy
 // ManifestScheduleResult records the outcome of one [[schedule]] upsert so
 // callers can surface a per-schedule action in their response.
 type ManifestScheduleResult struct {
-	Name       string        `json:"name"`
-	Action     string        `json:"action"` // "created" or "updated"
-	ScheduleID int64         `json:"schedule_id,omitempty"`
-	DeployRun  *DeployRunRef `json:"deploy_run,omitempty"`
+	Name       string `json:"name"`
+	Action     string `json:"action"` // "created", "updated", "retired", or "edited" (preflight only)
+	ScheduleID int64  `json:"schedule_id,omitempty"`
+	// Fields names the manifest keys whose stored value differs from the
+	// declaration. Set only for "edited".
+	Fields    []string      `json:"fields,omitempty"`
+	DeployRun *DeployRunRef `json:"deploy_run,omitempty"`
 }
 
 // DeployRunRef points the CLI at the run dispatched by a schedule's
@@ -411,43 +414,12 @@ func (s *Server) applyManifestScheduleReconciliation(r *http.Request, app *db.Ap
 		if err := s.validateScheduleProducerTopology(app, deployTrigger, spec.OnSuccess); err != nil {
 			return nil, fmt.Errorf("schedule %q: %w", spec.Name, err)
 		}
-		cmdJSON, err := json.Marshal(spec.Command)
-		if err != nil {
-			return nil, fmt.Errorf("schedule %q: marshal command: %w", spec.Name, err)
-		}
-		timeout := 3600
-		if spec.TimeoutSeconds != nil {
-			timeout = *spec.TimeoutSeconds
-		}
-		// Convert empty timezone to nil (NULL = inherit server default).
-		var tzPtr *string
-		if spec.Timezone != "" {
-			tzPtr = &spec.Timezone
-		}
-		inputsJSON, err := json.Marshal(spec.Inputs)
+		p, err := manifestScheduleParams(app.ID, spec, deployTrigger)
 		if err != nil {
 			return nil, err
 		}
-		params = append(params, db.UpsertScheduleByNameParams{
-			AppID:                  app.ID,
-			ManagedBy:              db.ScheduleManagedByBundle,
-			Name:                   spec.Name,
-			CronExpr:               spec.Cron,
-			CommandJSON:            string(cmdJSON),
-			InputsJSON:             string(inputsJSON),
-			Enabled:                !spec.Disabled,
-			TimeoutSeconds:         timeout,
-			OverlapPolicy:          spec.Overlap,
-			MissedPolicy:           spec.Missed,
-			DeployTrigger:          deployTrigger,
-			Timezone:               tzPtr,
-			OnSuccess:              spec.OnSuccess,
-			MinRollIntervalSeconds: int(spec.MinRollInterval / time.Second),
-			RollFallback:           spec.RollFallback,
-			MaxDeferAgeSeconds:     int(spec.MaxDeferAge / time.Second),
-			OnFailure:              spec.OnFailure,
-		})
-		timezones = append(timezones, tzPtr)
+		params = append(params, p)
+		timezones = append(timezones, p.Timezone)
 	}
 	upserts, err := s.store.ReconcileManifestSchedules(app.ID, params, retirements, ownershipClaims)
 	if err != nil {
@@ -487,6 +459,49 @@ func (s *Server) applyManifestScheduleReconciliation(r *http.Request, app *db.Ap
 		}
 	}
 	return results, nil
+}
+
+// manifestScheduleParams is the stored form of one [[schedule]] declaration.
+// The deploy writes it and the deploy preflight compares live rows against it,
+// so both read a declaration the same way.
+func manifestScheduleParams(appID int64, spec deploy.ScheduleSpec, deployTrigger string) (db.UpsertScheduleByNameParams, error) {
+	cmdJSON, err := json.Marshal(spec.Command)
+	if err != nil {
+		return db.UpsertScheduleByNameParams{}, fmt.Errorf("schedule %q: marshal command: %w", spec.Name, err)
+	}
+	timeout := 3600
+	if spec.TimeoutSeconds != nil {
+		timeout = *spec.TimeoutSeconds
+	}
+	// Convert empty timezone to nil (NULL = inherit server default).
+	var tzPtr *string
+	if spec.Timezone != "" {
+		tz := spec.Timezone
+		tzPtr = &tz
+	}
+	inputsJSON, err := json.Marshal(spec.Inputs)
+	if err != nil {
+		return db.UpsertScheduleByNameParams{}, err
+	}
+	return db.UpsertScheduleByNameParams{
+		AppID:                  appID,
+		ManagedBy:              db.ScheduleManagedByBundle,
+		Name:                   spec.Name,
+		CronExpr:               spec.Cron,
+		CommandJSON:            string(cmdJSON),
+		InputsJSON:             string(inputsJSON),
+		Enabled:                !spec.Disabled,
+		TimeoutSeconds:         timeout,
+		OverlapPolicy:          spec.Overlap,
+		MissedPolicy:           spec.Missed,
+		DeployTrigger:          deployTrigger,
+		Timezone:               tzPtr,
+		OnSuccess:              spec.OnSuccess,
+		MinRollIntervalSeconds: int(spec.MinRollInterval / time.Second),
+		RollFallback:           spec.RollFallback,
+		MaxDeferAgeSeconds:     int(spec.MaxDeferAge / time.Second),
+		OnFailure:              spec.OnFailure,
+	}, nil
 }
 
 // reloadScheduler re-registers a schedule with the cron engine after a create or

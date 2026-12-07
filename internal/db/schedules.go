@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -1010,6 +1012,56 @@ RETURNING id`,
 		results = append(results, UpsertScheduleByNameResult{ID: id, Created: created})
 	}
 	return results, nil
+}
+
+// ScheduleDeclarationDrift names the manifest keys whose value in row differs
+// from what an upsert of p would store, in manifest order. It applies the
+// upsert's own normalization, so a row the upsert wrote reports no drift.
+func ScheduleDeclarationDrift(row *Schedule, p UpsertScheduleByNameParams) []string {
+	rowTZ, declaredTZ := "", ""
+	if row.Timezone != nil {
+		rowTZ = *row.Timezone
+	}
+	if p.Timezone != nil {
+		declaredTZ = *p.Timezone
+	}
+	var fields []string
+	differs := func(key string, changed bool) {
+		if changed {
+			fields = append(fields, key)
+		}
+	}
+	differs("cron", row.CronExpr != p.CronExpr)
+	differs("cmd", !sameJSON(row.CommandJSON, p.CommandJSON))
+	differs("inputs", !sameJSON(row.InputsJSON, p.InputsJSON))
+	differs("disabled", row.Enabled != p.Enabled)
+	differs("timeout_seconds", row.TimeoutSeconds != p.TimeoutSeconds)
+	differs("overlap", row.OverlapPolicy != p.OverlapPolicy)
+	differs("missed", row.MissedPolicy != p.MissedPolicy)
+	differs("deploy_trigger", normalizeDeployTrigger(row.DeployTrigger) != normalizeDeployTrigger(p.DeployTrigger))
+	differs("timezone", rowTZ != declaredTZ)
+	differs("on_success", normalizeScheduleAction(row.OnSuccess) != normalizeScheduleAction(p.OnSuccess))
+	differs("min_roll_interval", row.MinRollIntervalSeconds != p.MinRollIntervalSeconds)
+	differs("roll_fallback", normalizeRollFallback(row.RollFallback) != normalizeRollFallback(p.RollFallback))
+	differs("max_defer_age", row.MaxDeferAgeSeconds != p.MaxDeferAgeSeconds)
+	differs("on_failure", normalizeOnFailure(row.OnFailure) != normalizeOnFailure(p.OnFailure))
+	return fields
+}
+
+// sameJSON compares two stored JSON lists by value, so an absent list, null
+// and [] are one declaration however each writer spelled it.
+func sameJSON(a, b string) bool {
+	var x, y []any
+	if strings.TrimSpace(a) != "" && json.Unmarshal([]byte(a), &x) != nil {
+		return a == b
+	}
+	if strings.TrimSpace(b) != "" && json.Unmarshal([]byte(b), &y) != nil {
+		return a == b
+	}
+	if len(x) == 0 && len(y) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 // CheckScheduleRetirement is an advisory, read-only preflight. Publication

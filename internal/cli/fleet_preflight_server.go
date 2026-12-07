@@ -40,6 +40,9 @@ type deployPreflightRequest struct {
 	Manifest string                   `json:"manifest,omitempty"`
 	AppType  string                   `json:"app_type,omitempty"`
 	Settings *deployPreflightSettings `json:"settings,omitempty"`
+	// ScheduleEdits is sent only to a server advertising schedule_edit_report;
+	// any other rejects the unknown key.
+	ScheduleEdits bool `json:"schedule_edits,omitempty"`
 }
 
 type deployPreflightSettings struct {
@@ -52,9 +55,10 @@ type deployPreflightResponse struct {
 	AvailabilityExposure *availability.Exposure `json:"availability_exposure,omitempty"`
 	Warnings             []string               `json:"warnings"`
 	ScheduleChanges      []struct {
-		Name       string `json:"name"`
-		Action     string `json:"action"`
-		ScheduleID int64  `json:"schedule_id"`
+		Name       string   `json:"name"`
+		Action     string   `json:"action"`
+		ScheduleID int64    `json:"schedule_id"`
+		Fields     []string `json:"fields"`
 	} `json:"schedule_changes"`
 	Valid     bool   `json:"valid"`
 	Isolation string `json:"isolation"`
@@ -176,6 +180,9 @@ func fleetServerPreflight(cfg *cliConfig, caps serverCaps, m *fleet.Manifest, di
 			if err != nil {
 				return nil, err
 			}
+			// Only against the source the server already runs is a difference
+			// an edit made there; a changed source differs by intent.
+			req.ScheduleEdits = caps.ScheduleEditReport && d.LocalDigest != "" && d.LocalDigest == d.ServerDigest
 			reply, err := postDeployPreflight(cfg, d.Slug, req)
 			if err != nil {
 				return nil, err
@@ -185,6 +192,11 @@ func fleetServerPreflight(cfg *cliConfig, caps serverCaps, m *fleet.Manifest, di
 			}
 			d.Warnings = append(d.Warnings, reply.Warnings...)
 			for _, change := range reply.ScheduleChanges {
+				if change.Action == "edited" && req.ScheduleEdits {
+					d.Warnings = append(d.Warnings, fmt.Sprintf(
+						"schedule %q was edited on the server (%s) and no longer matches shinyhub.toml; the next deploy of this app resets it",
+						change.Name, strings.Join(change.Fields, ", ")))
+				}
 				if change.Action != "retired" {
 					continue
 				}
