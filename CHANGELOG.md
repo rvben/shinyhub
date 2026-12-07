@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.2](https://github.com/rvben/shinyhub/compare/v0.26.1...v0.26.2) - 2026-12-07
+
+### Added
+
+- **serve**: keep the first-run terminal to the guide until the example app is live ([d3952b2](https://github.com/rvben/shinyhub/commit/d3952b2d0f1f25476d702aaba829042927d9a18a))
+
+### Fixed
+
+- **mcp**: describe the inputs of describe_analytics and call_analytics ([83b6320](https://github.com/rvben/shinyhub/commit/83b632042493616f88b0d6394dd8843ee55b7cda))
+- **lifecycle**: keep a hibernated app wakeable after a worker-settings edit ([1bfd045](https://github.com/rvben/shinyhub/commit/1bfd0459c984fe639f36f2a02e2ef04f595944c6))
+- **cli**: show --name as taking one value in connect and login help ([cf82a9d](https://github.com/rvben/shinyhub/commit/cf82a9da3e302b2c3aed479247c0371049652d70))
+- **fleet**: keep a saved plan valid when an elastic worker spawns ([ce28795](https://github.com/rvben/shinyhub/commit/ce28795e0399af142dcaa659b2a24f874faddb36))
+
 ## [0.26.1](https://github.com/rvben/shinyhub/compare/v0.26.0...v0.26.1) - 2026-12-06
 
 ### Fixed
