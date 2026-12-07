@@ -681,6 +681,9 @@ func (s *Store) MarkRunningSchedulesInterrupted() ([]ScheduleRunTransition, erro
 	}
 	transitions := make([]ScheduleRunTransition, 0, len(inherited))
 	audits := make([]AuditEventParams, 0, len(inherited))
+	// A bound instant has the precision of the finish time a completing run
+	// records, so the two order by when each run ended.
+	interruptedAt := time.Now().UTC()
 	for _, run := range inherited {
 		t := run.transition
 		sequence := int64(0)
@@ -694,9 +697,9 @@ func (s *Store) MarkRunningSchedulesInterrupted() ([]ScheduleRunTransition, erro
 		}
 		res, err := tx.ExecContext(ctx, `
 			UPDATE schedule_runs
-			SET status = 'interrupted', finished_at = CURRENT_TIMESTAMP,
+			SET status = 'interrupted', finished_at = ?,
 			    data_write_sequence = CASE WHEN ? > 0 THEN ? ELSE data_write_sequence END
-			WHERE id = ? AND status = 'running'`, sequence, sequence, t.RunID)
+			WHERE id = ? AND status = 'running'`, interruptedAt, sequence, sequence, t.RunID)
 		if err != nil {
 			return nil, fmt.Errorf("mark interrupted: terminalize run %d: %w", t.RunID, err)
 		}
@@ -821,6 +824,8 @@ func (s *Store) ResolveLegacyUnfencedScheduleRuns() (int64, error) {
 		return 0, fmt.Errorf("resolve legacy schedule writers: close: %w", err)
 	}
 
+	// Bound for the same reason as in MarkRunningSchedulesInterrupted.
+	interruptedAt := time.Now().UTC()
 	for _, writer := range writers {
 		var sequence int64
 		if err := tx.QueryRowContext(ctx, `
@@ -832,9 +837,9 @@ func (s *Store) ResolveLegacyUnfencedScheduleRuns() (int64, error) {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE schedule_runs
 			SET status = CASE WHEN status = 'running' THEN 'interrupted' ELSE status END,
-			    finished_at = CASE WHEN status = 'running' THEN CURRENT_TIMESTAMP ELSE finished_at END,
+			    finished_at = CASE WHEN status = 'running' THEN ? ELSE finished_at END,
 			    data_write_sequence = ?
-			WHERE id = ?`, sequence, writer.runID); err != nil {
+			WHERE id = ?`, interruptedAt, sequence, writer.runID); err != nil {
 			return 0, fmt.Errorf("resolve legacy schedule writer %d: terminalize: %w", writer.runID, err)
 		}
 		if _, err := tx.ExecContext(ctx, `

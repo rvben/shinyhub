@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -666,4 +667,41 @@ func TestOnFailure_ScheduleFreshnessReportsDataRefresh(t *testing.T) {
 	if got := refreshOf(t); got != "" {
 		t.Errorf("schedule that no longer publishes: data refresh = %q, want empty", got)
 	}
+}
+
+// A run finished by the job manager and one closed by restart recovery within
+// the same second still order by the instant each ended.
+func TestOnFailure_RestartInterruptionOrdersAfterSameSecondFinish(t *testing.T) {
+	// The two finishes must share a wall-clock second for the order to be in
+	// question, so an attempt that crossed into the next one is repeated.
+	for attempt := 0; attempt < 20; attempt++ {
+		f := newOnFailureFixture(t, fmt.Sprintf("same-second-%d", attempt), db.ScheduleOnFailureKeepServing)
+		finished := f.run(t, "cron")
+		f.run(t, "cron")
+		zero := 0
+		// One nanosecond into the current second: later as text than a
+		// whole-second stamp of that second, earlier than any instant recovery
+		// can observe.
+		second := time.Now().UTC().Truncate(time.Second)
+		if _, err := f.store.CompleteScheduleRun(db.CompleteScheduleRunParams{
+			RunID: finished, Status: "succeeded", ExitCode: &zero, FinishedAt: second.Add(time.Nanosecond), DataWriteAttempted: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.MarkRunningSchedulesInterrupted(); err != nil {
+			t.Fatal(err)
+		}
+		if !time.Now().UTC().Truncate(time.Second).Equal(second) {
+			continue
+		}
+		a, err := f.store.GetAppAvailability(context.Background(), f.slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.DataRefresh != db.DataRefreshFailed {
+			t.Errorf("data refresh = %q, want failed: the interrupted run ended last", a.DataRefresh)
+		}
+		return
+	}
+	t.Fatal("no attempt finished both runs within one second")
 }
