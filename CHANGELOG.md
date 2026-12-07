@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.3](https://github.com/rvben/shinyhub/compare/v0.26.2...v0.26.3) - 2026-12-07
+
+### Added
+
+- **fleet**: warn in fleet plan when a bundle schedule was edited on the server ([e7bded0](https://github.com/rvben/shinyhub/commit/e7bded0f57ebef85085823eaf1d20c6f0cc6da15))
+- **schedules**: let a data producer keep the app serving after a failed run ([62dc048](https://github.com/rvben/shinyhub/commit/62dc048decfe791a01a77bdeec6a454cc96463d8))
+
+### Fixed
+
+- **examples**: describe the arguments of compare_report_dates ([2f2ad33](https://github.com/rvben/shinyhub/commit/2f2ad332251ea3548e68d7e7652c2ad3e3a73017))
+
 ## [0.26.2](https://github.com/rvben/shinyhub/compare/v0.26.1...v0.26.2) - 2026-12-07
 
 ### Added
