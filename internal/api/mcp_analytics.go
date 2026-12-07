@@ -21,8 +21,8 @@ import (
 func (s *Server) SetAnalyticsHandler(h http.Handler) { s.analyticsHandler = h }
 
 type analyticsTool struct {
-	Slug string `json:"slug"`
-	Tool string `json:"tool"`
+	Slug string `json:"slug" jsonschema:"Application slug from list_analytics"`
+	Tool string `json:"tool" jsonschema:"Analytical tool name from list_analytics"`
 }
 
 type analyticsCall struct {
@@ -68,9 +68,9 @@ func (s *Server) registerAnalyticsCalls(server *mcp.Server, u *auth.ContextUser,
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"slug":      map[string]string{"type": "string"},
-				"tool":      map[string]string{"type": "string"},
-				"arguments": map[string]string{"type": "object"},
+				"slug":      map[string]string{"type": "string", "description": "Application slug from list_analytics"},
+				"tool":      map[string]string{"type": "string", "description": "Analytical tool name from list_analytics"},
+				"arguments": map[string]string{"type": "object", "description": "Arguments for the tool, shaped by the schema describe_analytics returns. Omit when the tool takes none."},
 			},
 			"required":             []string{"slug", "tool"},
 			"additionalProperties": false,

@@ -120,6 +120,19 @@ func TestMCPDiscoveryAndScheduleAccess(t *testing.T) {
 		if !tool.Annotations.ReadOnlyHint {
 			t.Fatalf("not read only: %s", tool.Name)
 		}
+		// A client model chooses arguments from these descriptions alone.
+		raw, _ := json.Marshal(tool.InputSchema)
+		var schema struct {
+			Properties map[string]struct{ Description string }
+		}
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatalf("%s input schema: %v", tool.Name, err)
+		}
+		for name, property := range schema.Properties {
+			if property.Description == "" {
+				t.Errorf("%s: input %q has no description", tool.Name, name)
+			}
+		}
 	}
 	args := map[string]any{"slug": private.Slug, "tool": "latest_report", "arguments": map[string]string{"region": "west"}}
 	report := call(own, "call_analytics", args)
