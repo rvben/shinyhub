@@ -101,6 +101,31 @@ your browser. Sign in if prompted, check the requesting client and return
 address, then choose **Allow access**. The browser returns to the client
 automatically. Choosing **Deny** returns to the client without granting access.
 
+### Client setup
+
+Any client that meets the requirements above works. These are the steps for
+two command-line clients.
+
+**Claude Code.** Registering the server and signing in are two separate steps.
+The first command only saves the URL and succeeds without signing in:
+
+```bash
+claude mcp add --transport http shinyhub https://your-shinyhub.example.com/api/mcp
+```
+
+Then start a new Claude Code session, run `/mcp`, select `shinyhub` and choose
+**Authenticate**. That opens the consent page. Until you do, the server is
+listed as needing authentication and offers no tools.
+
+**Codex.** One command saves the server, detects OAuth and starts the sign-in:
+
+```bash
+codex mcp add shinyhub --url https://your-shinyhub.example.com/api/mcp
+```
+
+If the sign-in is interrupted, `codex mcp list` shows the server as
+`Not logged in`. Run `codex mcp login shinyhub` to start it again.
+
 ShinyHub advertises OAuth when `server.base_url` is a bare HTTPS origin
 (HTTP loopback also works for development). After a PKCE code exchange, the
 client can use published analytical tools through this instance's MCP
