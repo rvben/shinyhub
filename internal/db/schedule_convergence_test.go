@@ -417,15 +417,22 @@ func TestScheduleConvergence_FirstDeploySurvivesRunHistoryPruning(t *testing.T) 
 	scheduleID := createConvergenceSchedule(t, store, appID, `["producer"]`, schedulespec.DeployTriggerFirstDeploy)
 	finishProducerRun(t, store, insertProducerRun(t, store, scheduleID, v1, `["producer"]`), "succeeded")
 
-	// A newer ordinary run lets bounded history remove the deploy producer row.
+	// A newer publishing run lets bounded history remove the deploy producer
+	// row: pruning always retains the latest finished publishing run, so the
+	// first one is removable only once a later one has finished. It is
+	// cancelled before writing, so it neither proves nor fences any data.
 	ordinaryID, err := store.InsertScheduleRun(db.InsertScheduleRunParams{
 		ScheduleID: scheduleID, Status: "running", Trigger: "manual", StartedAt: time.Now().UTC().Add(time.Second),
-		OnSuccess: "none", RollFallback: "defer",
+		OnSuccess: "none", RollFallback: "defer", PublishesData: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	finishProducerRun(t, store, ordinaryID, "failed")
+	if _, err := store.CompleteScheduleRun(db.CompleteScheduleRunParams{
+		RunID: ordinaryID, Status: "cancelled", FinishedAt: time.Now().UTC().Add(2 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if deleted, err := store.PruneScheduleRuns(scheduleID, 1); err != nil || deleted == 0 {
 		t.Fatalf("prune = %d, %v", deleted, err)
 	}

@@ -29,6 +29,10 @@ type appAvailabilityResponse struct {
 	// is a synthetic app check or a reservation of capacity for a later request.
 	Basis  string `json:"basis,omitempty"`
 	Reason string `json:"reason,omitempty"`
+	// DataRefresh separates "serving older data" from "cannot serve": failed
+	// when the latest data refresh did not succeed, ok when it did, absent when
+	// the app has no finished data-publishing run. It never changes Available.
+	DataRefresh string `json:"data_refresh,omitempty"`
 }
 
 // Keep slow anonymous probes from occupying the database connection pool. The
@@ -95,7 +99,8 @@ func (m *availabilityMonitor) platformAvailable() bool {
 
 func (m *availabilityMonitor) evaluate(a db.AppAvailability) appAvailabilityResponse {
 	if !m.platformAvailable() {
-		return appAvailabilityResponse{Status: "unknown", Reason: "platform_unavailable"}
+		// The refresh state is a stored fact, known even while routing is not.
+		return appAvailabilityResponse{Status: "unknown", Reason: "platform_unavailable", DataRefresh: a.DataRefresh}
 	}
 	serving, eligible := m.routes.AvailabilityRoute(a.Slug, a.DeploymentID)
 	return evaluateAppAvailability(a, serving, eligible)
@@ -208,6 +213,12 @@ func writeAppAvailability(w http.ResponseWriter, r *http.Request, code int, resu
 }
 
 func evaluateAppAvailability(a db.AppAvailability, serving, eligible bool) appAvailabilityResponse {
+	result := evaluateAppServing(a, serving, eligible)
+	result.DataRefresh = a.DataRefresh
+	return result
+}
+
+func evaluateAppServing(a db.AppAvailability, serving, eligible bool) appAvailabilityResponse {
 	result := appAvailabilityResponse{Status: "unknown", Reason: "state_unavailable"}
 	if a.ServingBlocked {
 		return appAvailabilityResponse{Status: "quarantined", Reason: "compatibility_blocked"}

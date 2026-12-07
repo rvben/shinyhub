@@ -117,6 +117,7 @@ Fields:
 | `min_roll_interval` | Optional damper such as `1h`. Successful runs still advance job history and the target data generation, but queued activation is coalesced and cannot run before this interval after the last completed successful roll. CLI flag: `--min-roll-interval`. |
 | `roll_fallback` | Behavior when the temporary surge cannot be admitted: `defer` (default) keeps serving the old generation and retries, while `restart` stops the old pool first and accepts an availability gap to activate fresh data. CLI flag: `--roll-fallback`. |
 | `max_defer_age` | Optional capacity-deferral deadline such as `6h`. At expiry the activation fails visibly instead of retrying forever. `0` (default) retries indefinitely with backoff capped at 15 minutes; repeated capacity deferrals emit warning logs and never authorize downtime. CLI flag: `--max-defer-age`. |
+| `on_failure` | What a failed cron or manual run of a data-publishing schedule means for the app. `quarantine` (default) stops the app until a run succeeds. `keep_serving` leaves the app serving the data of the last successful run. Requires `deploy_trigger != "never"` or `on_success = "roll"`. See [Keeping the app up when a refresh fails](#keeping-the-app-up-when-a-refresh-fails). CLI flag: `--on-failure`. |
 
 > **Breaking upgrade:** `run_on_register` has been removed. Replace it with
 > `deploy_trigger = "bundle_change"` for a cache producer, or
@@ -179,6 +180,66 @@ successful rerun of every flagged producer (including an `on_success = "roll"`
 writer whose `deploy_trigger` is `never`) or a deployment that supplies and
 successfully runs a replacement producer policy. Merely deploying unrelated
 code or rolling back does not erase an uncertain physical write.
+
+### Keeping the app up when a refresh fails
+
+Quarantine is the default because ShinyHub cannot see how a job writes. A job
+that edits its output in place and then fails can leave half-written data, and
+serving that is worse than serving nothing. A job that builds its output in a
+temporary location and renames it into place as its last step has no such
+state: when it fails, the previous data is still complete.
+
+Declare that with `on_failure = "keep_serving"`:
+
+```toml
+[[schedule]]
+name = "refresh"
+cron = "0 5 * * *"
+cmd = ["uv", "run", "python", "helpers/refresh.py"]
+deploy_trigger = "bundle_change"
+on_failure = "keep_serving"
+```
+
+```bash
+shinyhub schedule update reports refresh --on-failure keep_serving
+```
+
+With this policy, a cron or manual run that fails, times out, is interrupted
+or is cancelled records its status and nothing else: no repair is required,
+the app keeps its lifecycle status and its running consumers, and visitors
+keep the data of the last successful run. The failure stays visible:
+
+- `schedule ls` and `schedule status` show `previous` in the `DATA` column,
+  and the dashboard labels the schedule **Serving previous data**. Their JSON
+  carries `data_refresh` per schedule: `ok` or `failed` for the latest
+  finished run that could publish data, empty when there is none.
+- `apps show` prints `Data refresh failed: <schedule>` with the command that
+  retries it; the JSON carries the names in `data_refresh_failed_schedules`.
+- The availability endpoint reports `"data_refresh":"failed"` while still
+  answering `available:true` (see [configuration](configuration.md)).
+- The run itself is `failed` in the run history, with its log, and the
+  schedule goes `stale` once it has missed its cron interval.
+
+The policy is a statement about how the job publishes, and ShinyHub does not
+verify it. Choose it only for a job that replaces its output atomically. It is
+limited in three ways:
+
+- **Deployment runs always quarantine.** A run started by a deployment
+  (`deploy_trigger`) builds data for new code. If it fails, the earlier data
+  belongs to the earlier bundle and proves nothing about the new one, so the
+  deploy fails closed whatever the policy says.
+- **It does not clear an existing repair.** If the app is already waiting for
+  a repair run from this schedule, a `keep_serving` failure leaves that in
+  place. Only a successful run clears it.
+- **It applies to runs started after the change.** A run snapshots the policy
+  when it starts; `schedule runs` shows it as `on_failure`.
+
+The policy is only accepted on a schedule that publishes data
+(`deploy_trigger != "never"` or `on_success = "roll"`). A later edit that
+makes the schedule stop publishing resets it to `quarantine`. The CLI requires
+the server capability `schedule_on_failure` before sending `--on-failure`;
+against an older server it fails before changing the schedule instead of
+sending a field that server would ignore.
 
 A producer waiting for consumer startup or an earlier process to release a
 publication lock can still be canceled. Operator cancellation records
@@ -678,7 +739,10 @@ generation-specific location, and atomically rename or switch the completed
 output into place immediately before exiting successfully. This also makes the
 recorded completion order faithfully represent writer order.
 
-A producer that fails after attempting a data write quarantines its app. Its
+A producer that fails after attempting a data write quarantines its app,
+unless the schedule declares `on_failure = "keep_serving"` and the run was not
+started by a deployment (see
+[Keeping the app up when a refresh fails](#keeping-the-app-up-when-a-refresh-fails)). Its
 status change is recorded as `app_status_changed` with the run ID and reason;
 `apps show` exposes the diagnostic. Repair every producer listed as requiring
 repair. Once all compatibility blockers clear, ShinyHub restores the lifecycle

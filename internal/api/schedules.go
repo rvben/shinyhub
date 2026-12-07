@@ -43,6 +43,10 @@ type scheduleDTO struct {
 	RollFallback           string   `json:"roll_fallback"`
 	MaxDeferAgeSeconds     int      `json:"max_defer_age_seconds"`
 	DeployTrigger          string   `json:"deploy_trigger"`
+	// OnFailure is what a failed run means for the app's data: quarantine
+	// stops the app until a run succeeds, keep_serving leaves it serving the
+	// earlier publication.
+	OnFailure string `json:"on_failure"`
 	// Timezone is the raw stored value; null/nil means "inherit server default".
 	Timezone *string `json:"timezone"`
 	// EffectiveTimezone is the resolved IANA zone name that will actually be
@@ -90,6 +94,7 @@ type scheduleDTO struct {
 	ProducerContentDigest   *string                `json:"producer_content_digest,omitempty"`
 	DeployTriggerSatisfied  *bool                  `json:"deploy_trigger_satisfied,omitempty"`
 	ProducerRepairRequired  *bool                  `json:"producer_repair_required,omitempty"`
+	DataRefresh             *string                `json:"data_refresh,omitempty"`
 	ProducerFingerprint     *string                `json:"producer_fingerprint,omitempty"`
 	ProducerPublishedAt     **string               `json:"producer_published_at,omitempty"`
 	ConvergenceObligationID **int64                `json:"convergence_obligation_id,omitempty"`
@@ -124,6 +129,7 @@ func (d *scheduleDTO) applyFreshness(fr db.ScheduleFreshness, def *time.Location
 	d.ProducerContentDigest = &fr.ProducerContentDigest
 	d.DeployTriggerSatisfied = &fr.DeployTriggerSatisfied
 	d.ProducerRepairRequired = &fr.ProducerRepairRequired
+	d.DataRefresh = &fr.DataRefresh
 	d.ProducerFingerprint = &fr.ProducerFingerprint
 	d.ConvergenceObligationID = &fr.ConvergenceObligationID
 	d.ConvergenceStatus = &fr.ConvergenceStatus
@@ -171,6 +177,7 @@ func toScheduleDTO(sc *db.Schedule, next *time.Time, serverDefaultLoc *time.Loca
 		DeployTrigger: sc.DeployTrigger,
 		OnSuccess:     sc.OnSuccess, MinRollIntervalSeconds: sc.MinRollIntervalSeconds,
 		RollFallback: sc.RollFallback, MaxDeferAgeSeconds: sc.MaxDeferAgeSeconds,
+		OnFailure:         sc.OnFailure,
 		Timezone:          sc.Timezone,
 		EffectiveTimezone: loc.String(),
 		TimezoneInherited: inherited,
@@ -264,6 +271,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		MinRollIntervalSeconds int      `json:"min_roll_interval_seconds"`
 		RollFallback           string   `json:"roll_fallback"`
 		MaxDeferAgeSeconds     int      `json:"max_defer_age_seconds"`
+		OnFailure              string   `json:"on_failure"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -290,6 +298,11 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	onSuccess, rollFallback, err := schedulespec.ValidateActivationPolicySeconds(
 		req.OnSuccess, int64(req.MinRollIntervalSeconds), req.RollFallback, int64(req.MaxDeferAgeSeconds))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	onFailure, err := schedulespec.ValidateOnFailure(req.OnFailure, deployTrigger, onSuccess)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -324,6 +337,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		MissedPolicy: req.MissedPolicy, DeployTrigger: deployTrigger, Timezone: storedTZ,
 		OnSuccess: onSuccess, MinRollIntervalSeconds: req.MinRollIntervalSeconds,
 		RollFallback: rollFallback, MaxDeferAgeSeconds: req.MaxDeferAgeSeconds,
+		OnFailure: onFailure,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrScheduleNameExists) {
@@ -351,6 +365,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 				existing.MinRollIntervalSeconds == req.MinRollIntervalSeconds &&
 				existing.RollFallback == rollFallback &&
 				existing.MaxDeferAgeSeconds == req.MaxDeferAgeSeconds &&
+				existing.OnFailure == onFailure &&
 				tzMatch {
 				// Identical config: idempotent no-op.
 				dto := toScheduleDTO(existing, nil, s.cfg.Scheduler.Location)
@@ -380,6 +395,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		"min_roll_interval_seconds": req.MinRollIntervalSeconds,
 		"roll_fallback":             rollFallback,
 		"max_defer_age_seconds":     req.MaxDeferAgeSeconds,
+		"on_failure":                onFailure,
 	}))
 
 	sc, _ := s.store.GetSchedule(id)
@@ -444,7 +460,7 @@ func (s *Server) handlePatchSchedule(w http.ResponseWriter, r *http.Request) {
 		"timeout_seconds": true, "overlap_policy": true, "missed_policy": true,
 		"timezone": true, "deploy_trigger": true, "on_success": true,
 		"min_roll_interval_seconds": true, "roll_fallback": true,
-		"max_defer_age_seconds": true,
+		"max_defer_age_seconds": true, "on_failure": true,
 	}
 	for field := range rawFields {
 		if !allowed[field] {
@@ -466,6 +482,7 @@ func (s *Server) handlePatchSchedule(w http.ResponseWriter, r *http.Request) {
 		MinRollIntervalSeconds *int      `json:"min_roll_interval_seconds,omitempty"`
 		RollFallback           *string   `json:"roll_fallback,omitempty"`
 		MaxDeferAgeSeconds     *int      `json:"max_defer_age_seconds,omitempty"`
+		OnFailure              *string   `json:"on_failure,omitempty"`
 	}
 	if err := json.Unmarshal(bodyBytes, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
@@ -584,6 +601,24 @@ func (s *Server) handlePatchSchedule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// keep_serving only applies to a schedule that publishes data. A PATCH
+	// that ends that (deploy_trigger=never without a roll) returns the policy
+	// to its default rather than fail on a field the client did not send.
+	onFailure := sc.OnFailure
+	if req.OnFailure != nil {
+		onFailure = *req.OnFailure
+	} else if !schedulespec.PublishesData(deployTrigger, normalizedAction) {
+		onFailure = schedulespec.OnFailureQuarantine
+	}
+	onFailure, err = schedulespec.ValidateOnFailure(onFailure, deployTrigger, normalizedAction)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var onFailureUpdate *string
+	if onFailure != sc.OnFailure {
+		onFailureUpdate = &onFailure
+	}
 	if err := s.validateScheduleActivationForApp(app, normalizedAction); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -618,6 +653,7 @@ func (s *Server) handlePatchSchedule(w http.ResponseWriter, r *http.Request) {
 		DeployTrigger: req.DeployTrigger,
 		OnSuccess:     req.OnSuccess, MinRollIntervalSeconds: req.MinRollIntervalSeconds,
 		RollFallback: req.RollFallback, MaxDeferAgeSeconds: req.MaxDeferAgeSeconds,
+		OnFailure: onFailureUpdate,
 	}
 	if tzPresent {
 		// Key was in the body: update the column regardless of value.
@@ -652,6 +688,7 @@ func (s *Server) handlePatchSchedule(w http.ResponseWriter, r *http.Request) {
 			"before": activationPolicyDetail(sc.OnSuccess, sc.MinRollIntervalSeconds, sc.RollFallback, sc.MaxDeferAgeSeconds),
 			"after":  activationPolicyDetail(fresh.OnSuccess, fresh.MinRollIntervalSeconds, fresh.RollFallback, fresh.MaxDeferAgeSeconds),
 		},
+		"on_failure": map[string]any{"before": sc.OnFailure, "after": fresh.OnFailure},
 	}))
 	dto := toScheduleDTO(fresh, nil, s.cfg.Scheduler.Location)
 	dto.Warning = postcommitWarning

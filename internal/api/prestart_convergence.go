@@ -369,6 +369,10 @@ func projectedManifestSchedule(appID int64, base *db.Schedule, spec deploy.Sched
 	}
 	out.MinRollIntervalSeconds = int(spec.MinRollInterval / time.Second)
 	out.MaxDeferAgeSeconds = int(spec.MaxDeferAge / time.Second)
+	out.OnFailure, err = schedulespec.ValidateOnFailure(spec.OnFailure, out.DeployTrigger, out.OnSuccess)
+	if err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 

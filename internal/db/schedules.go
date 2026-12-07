@@ -49,6 +49,7 @@ type Schedule struct {
 	MinRollIntervalSeconds int
 	RollFallback           string
 	MaxDeferAgeSeconds     int
+	OnFailure              string
 	// Timezone is the optional per-schedule IANA timezone. nil means "inherit
 	// the server default". A non-nil pointer to an empty string is normalised
 	// to nil at the API layer before reaching the DB (empty = inherit).
@@ -109,6 +110,7 @@ type CreateScheduleParams struct {
 	MinRollIntervalSeconds int
 	RollFallback           string
 	MaxDeferAgeSeconds     int
+	OnFailure              string
 }
 
 type UpdateScheduleParams struct {
@@ -125,6 +127,7 @@ type UpdateScheduleParams struct {
 	MinRollIntervalSeconds *int
 	RollFallback           *string
 	MaxDeferAgeSeconds     *int
+	OnFailure              *string
 	// Timezone uses a sentinel to distinguish three states:
 	//   nil       - field not provided; leave as-is.
 	//   non-nil pointer to empty string - clear to NULL (inherit).
@@ -146,12 +149,13 @@ func (s *Store) CreateSchedule(p CreateScheduleParams) (int64, error) {
 	err := s.db.QueryRow(`
 		INSERT INTO app_schedules
 			(app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds, overlap_policy, missed_policy, deploy_trigger, timezone,
-			 on_success, min_roll_interval_seconds, roll_fallback, max_defer_age_seconds)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 on_success, min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, on_failure)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
 		p.AppID, p.Name, p.CronExpr, p.CommandJSON, p.InputsJSON, boolToInt(p.Enabled), p.TimeoutSeconds, p.OverlapPolicy, p.MissedPolicy,
 		normalizeDeployTrigger(p.DeployTrigger), tz,
 		normalizeScheduleAction(p.OnSuccess), p.MinRollIntervalSeconds, normalizeRollFallback(p.RollFallback), p.MaxDeferAgeSeconds,
+		normalizeOnFailure(p.OnFailure),
 	).Scan(&id)
 	if err != nil {
 		if s.d.isUniqueViolation(err) {
@@ -166,7 +170,7 @@ func (s *Store) GetSchedule(id int64) (*Schedule, error) {
 	row := s.db.QueryRow(`
 		SELECT id, app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success, min_roll_interval_seconds,
-		       roll_fallback, max_defer_age_seconds, managed_by, retired, created_at, updated_at
+		       roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure, created_at, updated_at
 		FROM app_schedules WHERE id = ?`, id)
 	return scanSchedule(row)
 }
@@ -177,7 +181,7 @@ func (s *Store) GetScheduleByName(appID int64, name string) (*Schedule, error) {
 	row := s.db.QueryRow(`
 		SELECT id, app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success, min_roll_interval_seconds,
-		       roll_fallback, max_defer_age_seconds, managed_by, retired, created_at, updated_at
+		       roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure, created_at, updated_at
 		FROM app_schedules WHERE app_id = ? AND name = ?`, appID, name)
 	return scanSchedule(row)
 }
@@ -186,7 +190,7 @@ func (s *Store) ListSchedulesByApp(appID int64) ([]*Schedule, error) {
 	rows, err := s.db.Query(`
 		SELECT id, app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success, min_roll_interval_seconds,
-		       roll_fallback, max_defer_age_seconds, managed_by, retired, created_at, updated_at
+		       roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure, created_at, updated_at
 		FROM app_schedules WHERE app_id = ? ORDER BY name`, appID)
 	if err != nil {
 		return nil, err
@@ -207,7 +211,7 @@ func (s *Store) ListEnabledSchedules() ([]*Schedule, error) {
 	rows, err := s.db.Query(`
 		SELECT id, app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success, min_roll_interval_seconds,
-		       roll_fallback, max_defer_age_seconds, managed_by, retired, created_at, updated_at
+		       roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure, created_at, updated_at
 		FROM app_schedules WHERE enabled = 1`)
 	if err != nil {
 		return nil, err
@@ -278,6 +282,10 @@ func (s *Store) UpdateSchedule(id int64, p UpdateScheduleParams) error {
 	if p.MaxDeferAgeSeconds != nil {
 		sets = append(sets, "max_defer_age_seconds = ?")
 		args = append(args, *p.MaxDeferAgeSeconds)
+	}
+	if p.OnFailure != nil {
+		sets = append(sets, "on_failure = ?")
+		args = append(args, normalizeOnFailure(*p.OnFailure))
 	}
 	if p.SetTimezone {
 		sets = append(sets, "timezone = ?")
@@ -384,18 +392,21 @@ type ScheduleRun struct {
 	MinRollIntervalSeconds int    `json:"min_roll_interval_seconds"`
 	RollFallback           string `json:"roll_fallback"`
 	MaxDeferAgeSeconds     int    `json:"max_defer_age_seconds"`
-	DeploymentID           *int64 `json:"deployment_id"`
-	AppVersion             string `json:"app_version"`
-	ContentDigest          string `json:"content_digest"`
-	ProducerFingerprint    string `json:"producer_fingerprint"`
-	ProducerCommandJSON    string `json:"-"`
-	PublishesData          bool   `json:"publishes_data"`
-	DeployObligationID     *int64 `json:"deploy_obligation_id,omitempty"`
-	TargetGeneration       *int64 `json:"target_generation,omitempty"`
-	ActivationID           *int64 `json:"activation_id,omitempty"`
-	ActivationStatus       string `json:"activation_status,omitempty"`
-	ActivationPhase        string `json:"activation_phase,omitempty"`
-	ActivationError        string `json:"activation_error,omitempty"`
+	// OnFailure is the policy this run was admitted with, not the schedule's
+	// current one.
+	OnFailure           string `json:"on_failure"`
+	DeploymentID        *int64 `json:"deployment_id"`
+	AppVersion          string `json:"app_version"`
+	ContentDigest       string `json:"content_digest"`
+	ProducerFingerprint string `json:"producer_fingerprint"`
+	ProducerCommandJSON string `json:"-"`
+	PublishesData       bool   `json:"publishes_data"`
+	DeployObligationID  *int64 `json:"deploy_obligation_id,omitempty"`
+	TargetGeneration    *int64 `json:"target_generation,omitempty"`
+	ActivationID        *int64 `json:"activation_id,omitempty"`
+	ActivationStatus    string `json:"activation_status,omitempty"`
+	ActivationPhase     string `json:"activation_phase,omitempty"`
+	ActivationError     string `json:"activation_error,omitempty"`
 }
 
 type InsertScheduleRunParams struct {
@@ -409,6 +420,7 @@ type InsertScheduleRunParams struct {
 	MinRollIntervalSeconds int
 	RollFallback           string
 	MaxDeferAgeSeconds     int
+	OnFailure              string
 	DeploymentID           *int64
 	AppVersion             string
 	ContentDigest          string
@@ -434,13 +446,20 @@ func (s *Store) InsertScheduleRun(p InsertScheduleRunParams) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	var admitted int
+	var liveOnFailure string
 	// A pending deployment may revive a retired name through its immutable
 	// candidate declaration. Ordinary and queued runs must use the live policy.
-	err = tx.QueryRow(`SELECT 1 FROM app_schedules sc WHERE sc.id=? AND
-		(sc.retired=0 OR (?='deploy' AND EXISTS (SELECT 1 FROM deployments d WHERE d.id=? AND d.app_id=sc.app_id AND d.status='pending')))`, p.ScheduleID, p.Trigger, p.DeploymentID).Scan(&admitted)
+	err = tx.QueryRow(`SELECT sc.on_failure FROM app_schedules sc WHERE sc.id=? AND
+		(sc.retired=0 OR (?='deploy' AND EXISTS (SELECT 1 FROM deployments d WHERE d.id=? AND d.app_id=sc.app_id AND d.status='pending')))`, p.ScheduleID, p.Trigger, p.DeploymentID).Scan(&liveOnFailure)
 	if err != nil {
 		return 0, fmt.Errorf("schedule %d is retired or unavailable: %w", p.ScheduleID, err)
+	}
+	// The caller read the schedule before this transaction. keep_serving holds
+	// only if the schedule still declares it, so an edit to quarantine that
+	// commits in between governs the run.
+	onFailure := runOnFailure(p)
+	if normalizeOnFailure(liveOnFailure) != ScheduleOnFailureKeepServing {
+		onFailure = ScheduleOnFailureQuarantine
 	}
 	var uid sql.NullInt64
 	if p.TriggeredByUserID != nil {
@@ -452,14 +471,15 @@ func (s *Store) InsertScheduleRun(p InsertScheduleRunParams) (int64, error) {
 		                           on_success, min_roll_interval_seconds, roll_fallback, max_defer_age_seconds,
 		                           deployment_id, app_version, content_digest,
 		                           producer_fingerprint, producer_command_json, publishes_data, deploy_obligation_id,
-		                           provenance_admission)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+		                           on_failure, provenance_admission)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
 		RETURNING id`,
 		p.ScheduleID, p.Status, p.Trigger, uid, p.StartedAt, p.LogPath,
 		normalizeScheduleAction(p.OnSuccess), p.MinRollIntervalSeconds,
 		normalizeRollFallback(p.RollFallback), p.MaxDeferAgeSeconds,
 		p.DeploymentID, p.AppVersion, p.ContentDigest,
 		p.ProducerFingerprint, p.ProducerCommandJSON, boolToInt(p.PublishesData), p.DeployObligationID,
+		onFailure,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("insert schedule run: %w", err)
@@ -523,8 +543,9 @@ func (s *Store) ListAllScheduleIDs() ([]int64, error) {
 }
 
 // PruneScheduleRuns keeps the newest keep completed runs for the given schedule,
-// returning the number removed. Active runs and records referenced by activations
-// or write uncertainty are always retained. A non-positive keep disables pruning.
+// returning the number removed. Active runs, records referenced by activations
+// or write uncertainty, and the latest finished data-publishing run (the data
+// refresh state reads it) are always retained. A non-positive keep disables pruning.
 func (s *Store) PruneScheduleRuns(scheduleID int64, keep int) (int64, error) {
 	if keep <= 0 {
 		return 0, nil
@@ -542,11 +563,18 @@ func (s *Store) PruneScheduleRuns(scheduleID int64, keep int) (int64, error) {
 		    WHERE schedule_run_id IS NOT NULL
 		  )
 		  AND id NOT IN (
+		    SELECT r.id FROM schedule_runs r
+		    WHERE r.schedule_id = ? AND r.publishes_data = 1
+		      AND r.status IN ('succeeded','failed','timed_out','interrupted','cancelled')
+		    ORDER BY COALESCE(r.finished_at, r.started_at) DESC, r.id DESC
+		    LIMIT 1
+		  )
+		  AND id NOT IN (
 		    SELECT id FROM schedule_runs
 		    WHERE schedule_id = ? AND status <> 'running'
 		    ORDER BY started_at DESC, id DESC
 		    LIMIT ?
-		  )`, scheduleID, scheduleID, keep)
+		  )`, scheduleID, scheduleID, scheduleID, keep)
 	if err != nil {
 		return 0, fmt.Errorf("prune schedule runs: %w", err)
 	}
@@ -567,7 +595,7 @@ const scheduleRunSelectColumns = `
 	r.finished_at, r.exit_code, r.log_path, r.on_success, r.min_roll_interval_seconds,
 	r.roll_fallback, r.max_defer_age_seconds, r.deployment_id, r.app_version, r.content_digest,
 	r.producer_fingerprint, r.producer_command_json, r.publishes_data, r.deploy_obligation_id,
-	r.target_generation, a.id, COALESCE(a.status, ''), COALESCE(a.phase, ''), COALESCE(a.last_error, '')`
+	r.target_generation, r.on_failure, a.id, COALESCE(a.status, ''), COALESCE(a.phase, ''), COALESCE(a.last_error, '')`
 
 func (s *Store) ListScheduleRuns(scheduleID int64, limit, offset int) ([]*ScheduleRun, error) {
 	rows, err := s.db.Query(`SELECT `+scheduleRunSelectColumns+`
@@ -599,7 +627,9 @@ func (s *Store) GetScheduleRun(runID int64) (*ScheduleRun, error) {
 // MarkRunningSchedulesInterrupted terminalizes inherited rows after runtime
 // orphan fencing. Every potential data writer is conservatively assigned a
 // physical write sequence, because a crashed owner cannot prove whether that
-// process reached its mutable-data command before disappearing.
+// process reached its mutable-data command before disappearing. A run admitted
+// with on_failure=keep_serving is exempt: its producer publishes atomically, so
+// a process that died mid-run left the earlier publication in place.
 //
 // It returns one transition per run it terminalized, with each run's
 // schedule_run_interrupted audit event committed in the same transaction, so
@@ -617,7 +647,7 @@ func (s *Store) MarkRunningSchedulesInterrupted() ([]ScheduleRunTransition, erro
 	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT r.id, r.schedule_id, sc.name, sc.app_id, a.slug, r.trigger,
-		       r.triggered_by_user_id, r.publishes_data
+		       r.triggered_by_user_id, r.publishes_data, r.on_failure
 		FROM schedule_runs r
 		JOIN app_schedules sc ON sc.id = r.schedule_id
 		JOIN apps a ON a.id = sc.app_id
@@ -631,9 +661,10 @@ func (s *Store) MarkRunningSchedulesInterrupted() ([]ScheduleRunTransition, erro
 		var run inheritedRun
 		var triggeredBy sql.NullInt64
 		var publishesData int
+		var onFailure string
 		t := &run.transition
 		if err := rows.Scan(&t.RunID, &t.ScheduleID, &t.ScheduleName, &t.AppID, &t.AppSlug,
-			&t.Trigger, &triggeredBy, &publishesData); err != nil {
+			&t.Trigger, &triggeredBy, &publishesData, &onFailure); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("mark interrupted: scan run: %w", err)
 		}
@@ -642,7 +673,7 @@ func (s *Store) MarkRunningSchedulesInterrupted() ([]ScheduleRunTransition, erro
 			uid := triggeredBy.Int64
 			t.TriggeredByUserID = &uid
 		}
-		run.writer = publishesData != 0
+		run.writer = publishesData != 0 && onFailure != ScheduleOnFailureKeepServing
 		inherited = append(inherited, run)
 	}
 	if err := rows.Close(); err != nil {
@@ -868,6 +899,7 @@ type UpsertScheduleByNameParams struct {
 	MinRollIntervalSeconds int
 	RollFallback           string
 	MaxDeferAgeSeconds     int
+	OnFailure              string
 }
 
 type UpsertScheduleByNameResult struct {
@@ -941,14 +973,15 @@ func upsertSchedulesByNameTx(tx writeTx, params []UpsertScheduleByNameParams) ([
 		scanErr := tx.QueryRow(`
 INSERT INTO app_schedules
   (app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds, overlap_policy, missed_policy, deploy_trigger, timezone,
-   on_success, min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   on_success, min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(app_id, name) DO NOTHING
 RETURNING id`,
 			p.AppID, p.Name, p.CronExpr, p.CommandJSON, p.InputsJSON, boolToInt(p.Enabled),
 			p.TimeoutSeconds, p.OverlapPolicy, p.MissedPolicy, normalizeDeployTrigger(p.DeployTrigger), tz,
 			normalizeScheduleAction(p.OnSuccess), p.MinRollIntervalSeconds,
-			normalizeRollFallback(p.RollFallback), p.MaxDeferAgeSeconds, normalizeScheduleManager(p.ManagedBy), boolToInt(p.Retired)).Scan(&id)
+			normalizeRollFallback(p.RollFallback), p.MaxDeferAgeSeconds, normalizeScheduleManager(p.ManagedBy), boolToInt(p.Retired),
+			normalizeOnFailure(p.OnFailure)).Scan(&id)
 		created := scanErr == nil
 		if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
 			return nil, fmt.Errorf("insert schedule %q: %w", p.Name, scanErr)
@@ -958,14 +991,14 @@ RETURNING id`,
 UPDATE app_schedules
    SET cron_expr = ?, command_json = ?, inputs_json = ?, enabled = ?, timeout_seconds = ?,
 	   overlap_policy = ?, missed_policy = ?, deploy_trigger = ?, timezone = ?, on_success = ?,
-	   min_roll_interval_seconds = ?, roll_fallback = ?, max_defer_age_seconds = ?, managed_by = ?, retired = ?, updated_at = CURRENT_TIMESTAMP
+	   min_roll_interval_seconds = ?, roll_fallback = ?, max_defer_age_seconds = ?, managed_by = ?, retired = ?, on_failure = ?, updated_at = CURRENT_TIMESTAMP
  WHERE app_id = ? AND name = ?
 RETURNING id`,
 				p.CronExpr, p.CommandJSON, p.InputsJSON, boolToInt(p.Enabled), p.TimeoutSeconds,
 				p.OverlapPolicy, p.MissedPolicy, normalizeDeployTrigger(p.DeployTrigger), tz,
 				normalizeScheduleAction(p.OnSuccess), p.MinRollIntervalSeconds,
 				normalizeRollFallback(p.RollFallback), p.MaxDeferAgeSeconds, normalizeScheduleManager(p.ManagedBy), boolToInt(p.Retired),
-				p.AppID, p.Name).Scan(&id); err != nil {
+				normalizeOnFailure(p.OnFailure), p.AppID, p.Name).Scan(&id); err != nil {
 				return nil, fmt.Errorf("update schedule (app=%d, name=%q): %w", p.AppID, p.Name, err)
 			}
 		}
@@ -1029,10 +1062,10 @@ func (s *Store) RecordDeploymentScheduleSnapshot(deploymentID, appID int64) erro
 		INSERT INTO deployment_schedule_snapshots
 			(deployment_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 			 overlap_policy, missed_policy, deploy_trigger, timezone, on_success,
-			 min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired)
+			 min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure)
 		SELECT ?, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success,
-		       min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired
+		       min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure
 		FROM app_schedules WHERE app_id = ?`, deploymentID, appID); err != nil {
 		return fmt.Errorf("record deployment schedule snapshot rows: %w", err)
 	}
@@ -1067,7 +1100,7 @@ func (s *Store) DeploymentScheduleSnapshot(deploymentID int64) ([]*Schedule, err
 	rows, err := s.db.Query(`
 		SELECT name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success,
-		       min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired
+		       min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure
 		FROM deployment_schedule_snapshots WHERE deployment_id = ? ORDER BY name`, deploymentID)
 	if err != nil {
 		return nil, err
@@ -1082,7 +1115,7 @@ func (s *Store) DeploymentScheduleSnapshot(deploymentID int64) ([]*Schedule, err
 			&schedule.TimeoutSeconds, &schedule.OverlapPolicy, &schedule.MissedPolicy,
 			&schedule.DeployTrigger, &timezone, &schedule.OnSuccess,
 			&schedule.MinRollIntervalSeconds, &schedule.RollFallback,
-			&schedule.MaxDeferAgeSeconds, &schedule.ManagedBy, &retired); err != nil {
+			&schedule.MaxDeferAgeSeconds, &schedule.ManagedBy, &retired, &schedule.OnFailure); err != nil {
 			return nil, err
 		}
 		schedule.Enabled = enabled != 0
@@ -1114,7 +1147,7 @@ func (s *Store) RestoreDeploymentPriorScheduleSnapshot(deploymentID, appID int64
 	rows, err := s.db.Query(`
 		SELECT name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success,
-		       min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired
+		       min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure
 		FROM deployment_prior_schedule_snapshots WHERE deployment_id = ? ORDER BY name`, deploymentID)
 	if err != nil {
 		return nil, err
@@ -1129,7 +1162,7 @@ func (s *Store) RestoreDeploymentPriorScheduleSnapshot(deploymentID, appID int64
 			&schedule.TimeoutSeconds, &schedule.OverlapPolicy, &schedule.MissedPolicy,
 			&schedule.DeployTrigger, &timezone, &schedule.OnSuccess,
 			&schedule.MinRollIntervalSeconds, &schedule.RollFallback,
-			&schedule.MaxDeferAgeSeconds, &schedule.ManagedBy, &retired); err != nil {
+			&schedule.MaxDeferAgeSeconds, &schedule.ManagedBy, &retired, &schedule.OnFailure); err != nil {
 			return nil, err
 		}
 		schedule.Enabled = enabled != 0
@@ -1167,7 +1200,8 @@ func (s *Store) RestoreScheduleDeclarations(appID int64, snapshots []*Schedule) 
 	}
 	defer tx.Rollback() //nolint:errcheck
 	if _, err := tx.Exec(`
-		UPDATE app_schedules SET enabled = 0, retired = CASE WHEN managed_by = 'bundle' THEN 1 ELSE retired END, deploy_trigger = 'never', updated_at = CURRENT_TIMESTAMP
+		UPDATE app_schedules SET enabled = 0, retired = CASE WHEN managed_by = 'bundle' THEN 1 ELSE retired END, deploy_trigger = 'never',
+		       on_failure = CASE WHEN on_success = 'roll' THEN on_failure ELSE 'quarantine' END, updated_at = CURRENT_TIMESTAMP
 		WHERE app_id = ?`, appID); err != nil {
 		return nil, err
 	}
@@ -1180,8 +1214,8 @@ func (s *Store) RestoreScheduleDeclarations(appID int64, snapshots []*Schedule) 
 			INSERT INTO app_schedules
 				(app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 				 overlap_policy, missed_policy, deploy_trigger, timezone, on_success,
-				 min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 min_roll_interval_seconds, roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(app_id, name) DO UPDATE SET
 				cron_expr = excluded.cron_expr, command_json = excluded.command_json, inputs_json = excluded.inputs_json,
 				enabled = excluded.enabled, timeout_seconds = excluded.timeout_seconds,
@@ -1191,13 +1225,14 @@ func (s *Store) RestoreScheduleDeclarations(appID int64, snapshots []*Schedule) 
 				min_roll_interval_seconds = excluded.min_roll_interval_seconds,
 				roll_fallback = excluded.roll_fallback,
 				max_defer_age_seconds = excluded.max_defer_age_seconds,
- managed_by = excluded.managed_by, retired = excluded.retired,
+ managed_by = excluded.managed_by, retired = excluded.retired, on_failure = excluded.on_failure,
 				updated_at = CURRENT_TIMESTAMP`,
 			appID, schedule.Name, schedule.CronExpr, schedule.CommandJSON, schedule.InputsJSON, boolToInt(schedule.Enabled),
 			schedule.TimeoutSeconds, schedule.OverlapPolicy, schedule.MissedPolicy,
 			schedule.DeployTrigger, timezone, schedule.OnSuccess,
 			schedule.MinRollIntervalSeconds, schedule.RollFallback,
-			schedule.MaxDeferAgeSeconds, normalizeScheduleManager(schedule.ManagedBy), boolToInt(schedule.Retired)); err != nil {
+			schedule.MaxDeferAgeSeconds, normalizeScheduleManager(schedule.ManagedBy), boolToInt(schedule.Retired),
+			normalizeOnFailure(schedule.OnFailure)); err != nil {
 			return nil, fmt.Errorf("restore schedule %q: %w", schedule.Name, err)
 		}
 	}
@@ -1379,30 +1414,35 @@ func (s *Store) ListSharedDataSources(consumerAppID int64) ([]*SharedDataMount, 
 // joined to its app, plus the last run and last successful run. It feeds the
 // Prometheus collector, the `schedule status` CLI, and the admin banner.
 type ScheduleFreshness struct {
-	ScheduleID              int64
-	Slug                    string
-	Name                    string
-	Enabled                 bool
-	CronExpr                string
-	Timezone                *string
-	CreatedAt               time.Time
-	TimeoutSeconds          int
-	DeployTrigger           string
-	CurrentDeploymentID     *int64
-	CurrentAppVersion       string
-	CurrentContentDigest    string
-	LastRunID               *int64     // id of the most recent run, nil if never run
-	LastRunAt               *time.Time // started_at of the most recent run, nil if never run
-	LastRunStatus           string     // status of that run, "" if never run
-	LastSuccessAt           *time.Time // finished_at of the most recent succeeded run, nil if never
-	ProducerDeploymentID    *int64
-	ProducerAppVersion      string
-	ProducerContentDigest   string
-	ActiveRunID             *int64     // newest status=running row, nil when none is active
-	ActiveRunAt             *time.Time // started_at for ActiveRunID
-	ActiveRunContentDigest  string
-	DeployTriggerSatisfied  bool
-	ProducerRepairRequired  bool
+	ScheduleID             int64
+	Slug                   string
+	Name                   string
+	Enabled                bool
+	CronExpr               string
+	Timezone               *string
+	CreatedAt              time.Time
+	TimeoutSeconds         int
+	DeployTrigger          string
+	OnFailure              string
+	CurrentDeploymentID    *int64
+	CurrentAppVersion      string
+	CurrentContentDigest   string
+	LastRunID              *int64     // id of the most recent run, nil if never run
+	LastRunAt              *time.Time // started_at of the most recent run, nil if never run
+	LastRunStatus          string     // status of that run, "" if never run
+	LastSuccessAt          *time.Time // finished_at of the most recent succeeded run, nil if never
+	ProducerDeploymentID   *int64
+	ProducerAppVersion     string
+	ProducerContentDigest  string
+	ActiveRunID            *int64     // newest status=running row, nil when none is active
+	ActiveRunAt            *time.Time // started_at for ActiveRunID
+	ActiveRunContentDigest string
+	DeployTriggerSatisfied bool
+	ProducerRepairRequired bool
+	// DataRefresh is the outcome of the schedule's latest finished
+	// data-publishing run: DataRefreshOK, DataRefreshFailed, or empty when the
+	// schedule publishes no data, is retired, or has no such run yet.
+	DataRefresh             string
 	ProducerFingerprint     string
 	ProducerPublishedAt     *time.Time
 	ConvergenceObligationID *int64
@@ -1469,7 +1509,7 @@ func (s *Store) ScheduleFreshnessByApp(appID int64) ([]ScheduleFreshness, error)
 func (s *Store) scheduleFreshness(where string, args ...any) ([]ScheduleFreshness, error) {
 	rows, err := s.db.Query(`
 		SELECT sc.id, a.slug, sc.name, CASE WHEN sc.enabled = 1 THEN 1 ELSE 0 END,
-		  sc.cron_expr, sc.timezone, sc.created_at, sc.timeout_seconds, sc.deploy_trigger,
+		  sc.cron_expr, sc.timezone, sc.created_at, sc.timeout_seconds, sc.deploy_trigger, sc.on_failure,
 		  (SELECT id FROM deployments WHERE app_id=sc.app_id AND status='succeeded' ORDER BY id DESC LIMIT 1),
 		  (SELECT version FROM deployments WHERE app_id=sc.app_id AND status='succeeded' ORDER BY id DESC LIMIT 1),
 		  (SELECT content_digest FROM deployments WHERE app_id=sc.app_id AND status='succeeded' ORDER BY id DESC LIMIT 1),
@@ -1539,7 +1579,8 @@ func (s *Store) scheduleFreshness(where string, args ...any) ([]ScheduleFreshnes
 		  (SELECT finished_at FROM schedule_runs
 		   WHERE schedule_id=sc.id AND status IN ('failed','timed_out') ORDER BY id DESC LIMIT 1),
 		  (SELECT finished_at FROM schedule_runs
-		   WHERE schedule_id=sc.id AND status='interrupted' ORDER BY id DESC LIMIT 1)
+		   WHERE schedule_id=sc.id AND status='interrupted' ORDER BY id DESC LIMIT 1),
+		  `+scheduleDataRefreshSQL+`
 		FROM app_schedules sc JOIN apps a ON a.id = sc.app_id
 		LEFT JOIN schedule_activations sa ON sa.id = (
 			SELECT id FROM schedule_activations
@@ -1581,13 +1622,13 @@ func (s *Store) scheduleFreshness(where string, args ...any) ([]ScheduleFreshnes
 		var activationCapacityDeferred sql.NullTime
 		var lastFailure, lastInterrupted sql.NullTime
 		if err := rows.Scan(&fr.ScheduleID, &fr.Slug, &fr.Name, &enabled, &fr.CronExpr, &tz,
-			&fr.CreatedAt, &fr.TimeoutSeconds, &fr.DeployTrigger, &currentDeploymentID, &currentVersion, &currentDigest,
+			&fr.CreatedAt, &fr.TimeoutSeconds, &fr.DeployTrigger, &fr.OnFailure, &currentDeploymentID, &currentVersion, &currentDigest,
 			&lastRunID, &lastRunAt, &lastStatus, &lastSuccess, &producerDeploymentID, &producerVersion, &producerDigest,
 			&activeRunID, &activeRunAt, &activeRunDigest, &deploySatisfied, &producerRepairRequired,
 			&producerFingerprint, &producerPublishedAt, &obligationID, &convergenceStatus, &obligationRunID, &convergenceError,
 			&activationStatus, &activationPhase, &activationCreated,
 			&activationUpdated, &activationDue, &activationGeneration, &activationCapacityDeferred, &activationCapacityDeferrals, &activationError,
-			&fr.ConsecutiveFailures, &lastFailure, &lastInterrupted); err != nil {
+			&fr.ConsecutiveFailures, &lastFailure, &lastInterrupted, &fr.DataRefresh); err != nil {
 			return nil, err
 		}
 		fr.Enabled = enabled != 0
@@ -1698,7 +1739,7 @@ func scanSchedule(s rowScanner) (*Schedule, error) {
 	err := s.Scan(&sched.ID, &sched.AppID, &sched.Name, &sched.CronExpr, &sched.CommandJSON, &sched.InputsJSON,
 		&enabled, &sched.TimeoutSeconds, &sched.OverlapPolicy, &sched.MissedPolicy,
 		&sched.DeployTrigger, &tz, &sched.OnSuccess, &sched.MinRollIntervalSeconds, &sched.RollFallback,
-		&sched.MaxDeferAgeSeconds, &sched.ManagedBy, &retired, &sched.CreatedAt, &sched.UpdatedAt)
+		&sched.MaxDeferAgeSeconds, &sched.ManagedBy, &retired, &sched.OnFailure, &sched.CreatedAt, &sched.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1723,7 +1764,7 @@ func scanScheduleRun(s rowScanner) (*ScheduleRun, error) {
 		&r.StartedAt, &fin, &ex, &r.LogPath, &r.OnSuccess, &r.MinRollIntervalSeconds,
 		&r.RollFallback, &r.MaxDeferAgeSeconds, &deploymentID, &r.AppVersion, &r.ContentDigest,
 		&r.ProducerFingerprint, &r.ProducerCommandJSON, &publishesData, &deployObligationID,
-		&targetGeneration, &activationID, &r.ActivationStatus, &r.ActivationPhase, &r.ActivationError)
+		&targetGeneration, &r.OnFailure, &activationID, &r.ActivationStatus, &r.ActivationPhase, &r.ActivationError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1774,6 +1815,33 @@ func normalizeRollFallback(fallback string) string {
 		return "defer"
 	}
 	return strings.TrimSpace(fallback)
+}
+
+const (
+	// ScheduleOnFailureQuarantine treats a failed data-publishing run as a
+	// possibly partial write: the app stops serving until a run succeeds.
+	ScheduleOnFailureQuarantine = "quarantine"
+	// ScheduleOnFailureKeepServing records the operator's declaration that the
+	// producer publishes atomically, so a failed run leaves the earlier data
+	// intact and the app keeps serving it.
+	ScheduleOnFailureKeepServing = "keep_serving"
+)
+
+func normalizeOnFailure(policy string) string {
+	if strings.TrimSpace(policy) == "" {
+		return ScheduleOnFailureQuarantine
+	}
+	return strings.TrimSpace(policy)
+}
+
+// runOnFailure is the policy a run is admitted with. A run that proves a
+// deployment always quarantines on failure: its data is what makes the new
+// code safe to serve, so an earlier publication is no substitute for it.
+func runOnFailure(p InsertScheduleRunParams) string {
+	if p.Trigger == "deploy" || p.DeployObligationID != nil {
+		return ScheduleOnFailureQuarantine
+	}
+	return normalizeOnFailure(p.OnFailure)
 }
 
 func normalizeDeployTrigger(trigger string) string {

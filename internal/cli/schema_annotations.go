@@ -362,6 +362,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "producer_repair_required", Type: "boolean", Desc: "True when any schedule has an uncertain physical data write that requires successful producer repair"},
 		{Name: "producer_repair_schedules", Type: "array", Items: &typeSpec{Type: "string"}, Desc: "Schedule names requiring successful repair"},
 		{Name: "running_data_producers", Type: "array", Items: &typeSpec{Type: "string"}, Desc: "Schedule names currently writing shared data"},
+		{Name: "data_refresh_failed_schedules", Type: "array", Items: &typeSpec{Type: "string"}, Desc: "Data-publishing schedule names whose latest finished run did not succeed; with on_failure=keep_serving the app keeps serving earlier data"},
 		{Name: "deploy_trigger_schedules", Type: "array", Desc: "Per-schedule desired obligation and authoritative last-writer provenance"},
 		{Name: "resource_enforcement", Type: "object", Desc: "{memory,cpu} booleans: whether each per-app limit is actually enforced (native is best-effort, gated on cgroup delegation)"},
 		{Name: "worker_isolation", Type: "string", Desc: "Session isolation mode as stored: multiplex | grouped | per_session, or empty when the app inherits the fleet default"},
@@ -724,6 +725,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "overlap_policy", Type: "string"},
 		{Name: "missed_policy", Type: "string"},
 		{Name: "deploy_trigger", Type: "string", Desc: "never | first_deploy | bundle_change"},
+		{Name: "on_failure", Type: "string", Desc: "quarantine (a failed data-publishing run stops the app until a run succeeds) | keep_serving (the app keeps serving the earlier data)"},
 		{Name: "effective_timezone", Type: "string"},
 		{Name: "timezone_inherited", Type: "boolean"},
 		{Name: "last_run_id", Type: "integer", Desc: "id of the most recent run; absent if never run; resolved atomically with last_run_status"},
@@ -743,6 +745,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "producer_content_digest", Type: "string", Desc: "bundle whose producer most recently published data"},
 		{Name: "deploy_trigger_satisfied", Type: "boolean", Desc: "whether the deploy trigger policy is proven for the current bundle"},
 		{Name: "producer_repair_required", Type: "boolean", Desc: "true when an uncertain physical write requires successful producer repair, including deploy_trigger=never writers"},
+		{Name: "data_refresh", Type: "string", Desc: `"ok" when the latest finished data-publishing run succeeded, "failed" when it did not, empty when the schedule publishes no data or has no such run`},
 		{Name: "producer_fingerprint", Type: "string", Desc: "fingerprint of the command that last published shared data"},
 		{Name: "producer_published_at", Type: "string", Desc: "timestamp when the authoritative producer last published"},
 		{Name: "convergence_obligation_id", Type: "integer", Desc: "durable current desired-state obligation"},
@@ -765,6 +768,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "app_version", Type: "string", Desc: "exact app version executed by this run"},
 		{Name: "content_digest", Type: "string", Desc: "exact bundle digest executed by this run"},
 		{Name: "exit_code", Type: "integer", Desc: "null while running or interrupted; the command's exit code once finished"},
+		{Name: "on_failure", Type: "string", Desc: "policy this run was admitted with: quarantine | keep_serving; deploy runs are always quarantine"},
 		{Name: "started_at", Type: "string"},
 		{Name: "finished_at", Type: "string"},
 	}, EnvelopeFields: []fieldSpec{
@@ -788,7 +792,9 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "active_run_content_digest", Type: "string", Desc: "bundle executed by the active run"},
 		{Name: "deploy_trigger", Type: "string", Desc: "never | first_deploy | bundle_change"},
 		{Name: "deploy_trigger_satisfied", Type: "boolean", Desc: "whether the deploy trigger policy is proven for the current bundle"},
+		{Name: "on_failure", Type: "string", Desc: "quarantine | keep_serving"},
 		{Name: "producer_repair_required", Type: "boolean", Desc: "true when an uncertain physical write requires successful producer repair, including disabled writers"},
+		{Name: "data_refresh", Type: "string", Desc: `"ok" when the latest finished data-publishing run succeeded, "failed" when it did not, empty when the schedule publishes no data or has no such run`},
 		{Name: "current_deployment_id", Type: "integer", Nullable: true, Desc: "current successful deployment ID"},
 		{Name: "current_app_version", Type: "string", Desc: "current successful deployment version"},
 		{Name: "current_content_digest", Type: "string", Desc: "current successful deployment bundle"},
@@ -811,6 +817,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 	"schedule add": {
 		Mutating:            mut,
 		ExitCodePassthrough: true,
+		ArgEnums:            map[string][]string{"--on-failure": {"quarantine", "keep_serving"}},
 		OutputFields: []fieldSpec{
 			{Name: "status", Type: "string", Desc: "created | unchanged"},
 			{Name: "slug", Type: "string"},
@@ -822,7 +829,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 			{Name: "warning", Type: "string", Desc: "Present when schedule CRUD committed but scheduler/convergence repair remains asynchronous"},
 		},
 	},
-	"schedule update": {Mutating: mut, OutputFields: []fieldSpec{
+	"schedule update": {Mutating: mut, ArgEnums: map[string][]string{"--on-failure": {"quarantine", "keep_serving"}}, OutputFields: []fieldSpec{
 		{Name: "status", Type: "string", Desc: "updated"},
 		{Name: "slug", Type: "string"},
 		{Name: "name", Type: "string"},

@@ -445,6 +445,7 @@ func (s *Server) applyManifestScheduleReconciliation(r *http.Request, app *db.Ap
 			MinRollIntervalSeconds: int(spec.MinRollInterval / time.Second),
 			RollFallback:           spec.RollFallback,
 			MaxDeferAgeSeconds:     int(spec.MaxDeferAge / time.Second),
+			OnFailure:              spec.OnFailure,
 		})
 		timezones = append(timezones, tzPtr)
 	}

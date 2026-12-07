@@ -120,13 +120,13 @@ func publishHandoffSettingsTx(tx writeTx, id int64, revert bool) error {
 				return err
 			}
 		}
-		_, err := tx.Exec(`INSERT INTO app_schedules (app_id,name,cron_expr,command_json,inputs_json,enabled,timeout_seconds,overlap_policy,missed_policy,deploy_trigger,timezone,on_success,min_roll_interval_seconds,roll_fallback,max_defer_age_seconds,managed_by,retired)
-  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(app_id,name) DO UPDATE SET
+		_, err := tx.Exec(`INSERT INTO app_schedules (app_id,name,cron_expr,command_json,inputs_json,enabled,timeout_seconds,overlap_policy,missed_policy,deploy_trigger,timezone,on_success,min_roll_interval_seconds,roll_fallback,max_defer_age_seconds,managed_by,retired,on_failure)
+  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(app_id,name) DO UPDATE SET
   cron_expr=excluded.cron_expr,command_json=excluded.command_json,inputs_json=excluded.inputs_json,enabled=excluded.enabled,timeout_seconds=excluded.timeout_seconds,
   overlap_policy=excluded.overlap_policy,missed_policy=excluded.missed_policy,deploy_trigger=excluded.deploy_trigger,timezone=excluded.timezone,on_success=excluded.on_success,
-  min_roll_interval_seconds=excluded.min_roll_interval_seconds,roll_fallback=excluded.roll_fallback,max_defer_age_seconds=excluded.max_defer_age_seconds,managed_by=excluded.managed_by,retired=excluded.retired,updated_at=CURRENT_TIMESTAMP`,
+  min_roll_interval_seconds=excluded.min_roll_interval_seconds,roll_fallback=excluded.roll_fallback,max_defer_age_seconds=excluded.max_defer_age_seconds,managed_by=excluded.managed_by,retired=excluded.retired,on_failure=excluded.on_failure,updated_at=CURRENT_TIMESTAMP`,
 			app.ID, schedule.Name, schedule.CronExpr, schedule.CommandJSON, schedule.InputsJSON, boolToInt(schedule.Enabled), schedule.TimeoutSeconds, schedule.OverlapPolicy, schedule.MissedPolicy,
-			schedule.DeployTrigger, schedule.Timezone, schedule.OnSuccess, schedule.MinRollIntervalSeconds, schedule.RollFallback, schedule.MaxDeferAgeSeconds, normalizeScheduleManager(schedule.ManagedBy), boolToInt(schedule.Retired))
+			schedule.DeployTrigger, schedule.Timezone, schedule.OnSuccess, schedule.MinRollIntervalSeconds, schedule.RollFallback, schedule.MaxDeferAgeSeconds, normalizeScheduleManager(schedule.ManagedBy), boolToInt(schedule.Retired), normalizeOnFailure(schedule.OnFailure))
 		if err != nil {
 			return err
 		}
@@ -135,8 +135,8 @@ func publishHandoffSettingsTx(tx writeTx, id int64, revert bool) error {
 		if _, err := tx.Exec("DELETE FROM deployment_schedule_snapshots WHERE deployment_id=?", id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO deployment_schedule_snapshots (deployment_id,name,cron_expr,command_json,inputs_json,enabled,timeout_seconds,overlap_policy,missed_policy,deploy_trigger,timezone,on_success,min_roll_interval_seconds,roll_fallback,max_defer_age_seconds,managed_by,retired)
-  SELECT ?,name,cron_expr,command_json,inputs_json,enabled,timeout_seconds,overlap_policy,missed_policy,deploy_trigger,timezone,on_success,min_roll_interval_seconds,roll_fallback,max_defer_age_seconds,managed_by,retired FROM app_schedules WHERE app_id=?`, id, app.ID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO deployment_schedule_snapshots (deployment_id,name,cron_expr,command_json,inputs_json,enabled,timeout_seconds,overlap_policy,missed_policy,deploy_trigger,timezone,on_success,min_roll_interval_seconds,roll_fallback,max_defer_age_seconds,managed_by,retired,on_failure)
+  SELECT ?,name,cron_expr,command_json,inputs_json,enabled,timeout_seconds,overlap_policy,missed_policy,deploy_trigger,timezone,on_success,min_roll_interval_seconds,roll_fallback,max_defer_age_seconds,managed_by,retired,on_failure FROM app_schedules WHERE app_id=?`, id, app.ID); err != nil {
 			return err
 		}
 		_, err := tx.Exec("UPDATE deployments SET schedule_snapshot_recorded=1 WHERE id=?", id)

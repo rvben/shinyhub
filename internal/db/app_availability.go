@@ -22,6 +22,65 @@ type AppAvailability struct {
 	DeploymentID      int64
 	ServingBlocked    bool
 	ActivationBlocked bool
+	// DataRefresh is the outcome of the app's latest finished data-publishing
+	// runs: DataRefreshFailed when any schedule's newest one did not succeed,
+	// DataRefreshOK when all did, and empty when no such run has finished. It is
+	// independent of whether the app serves: a keep_serving schedule leaves the
+	// app available on its earlier data after a failed refresh.
+	DataRefresh string
+}
+
+const (
+	DataRefreshOK     = "ok"
+	DataRefreshFailed = "failed"
+)
+
+// latestPublishingRunSQL selects the status of the newest finished
+// data-publishing run of schedule sc. Runs still in flight and overlap skips
+// say nothing about the data, so they do not count as the latest outcome.
+const latestPublishingRunSQL = `(SELECT r.status FROM schedule_runs r
+   WHERE r.schedule_id = sc.id AND r.publishes_data = 1
+     AND r.status IN ('succeeded','failed','timed_out','interrupted','cancelled')
+   ORDER BY COALESCE(r.finished_at, r.started_at) DESC, r.id DESC LIMIT 1)`
+
+// appDataRefreshSQL considers only schedules that still publish data and are
+// not retired, so an outcome nobody can repair by rerunning does not linger.
+const appDataRefreshSQL = `CASE
+   WHEN EXISTS (SELECT 1 FROM app_schedules sc WHERE sc.app_id = apps.id AND ` + publishingScheduleSQL + `
+     AND ` + latestPublishingRunSQL + ` <> 'succeeded') THEN 'failed'
+   WHEN EXISTS (SELECT 1 FROM app_schedules sc WHERE sc.app_id = apps.id AND ` + publishingScheduleSQL + `
+     AND ` + latestPublishingRunSQL + ` = 'succeeded') THEN 'ok'
+   ELSE '' END`
+
+// scheduleDataRefreshSQL is the per-schedule form of appDataRefreshSQL.
+const scheduleDataRefreshSQL = `CASE
+   WHEN NOT (` + publishingScheduleSQL + `) THEN ''
+   WHEN ` + latestPublishingRunSQL + ` = 'succeeded' THEN 'ok'
+   WHEN ` + latestPublishingRunSQL + ` IS NULL THEN ''
+   ELSE 'failed' END`
+
+// publishingScheduleSQL selects the schedules whose outcome counts toward the
+// data refresh state.
+const publishingScheduleSQL = `sc.retired = 0 AND (sc.deploy_trigger <> 'never' OR sc.on_success = 'roll')`
+
+// FailedDataRefreshSchedules names the schedules behind a DataRefreshFailed
+// state, by the same rule the availability snapshot applies.
+func (s *Store) FailedDataRefreshSchedules(appID int64) ([]string, error) {
+	rows, err := s.db.Query(`SELECT sc.name FROM app_schedules sc WHERE sc.app_id = ? AND `+publishingScheduleSQL+`
+	   AND `+latestPublishingRunSQL+` <> 'succeeded' ORDER BY sc.name`, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }
 
 // availabilityColumns uses the published generation, with the same legacy
@@ -36,12 +95,13 @@ const availabilityColumns = `slug, availability, operator_stopped, status,
      AND latest.status = 'succeeded' AND latest.serving_activation_id IS NULL
      ORDER BY latest.id DESC LIMIT 1), 0),
  CASE WHEN (` + appCompatibilityFailuresSQL + `) THEN 1 ELSE 0 END,
- CASE WHEN (` + appCompatibilityBlockersSQL + `) THEN 1 ELSE 0 END`
+ CASE WHEN (` + appCompatibilityBlockersSQL + `) THEN 1 ELSE 0 END,
+ ` + appDataRefreshSQL
 
 func scanAppAvailability(row scanner) (*AppAvailability, error) {
 	var a AppAvailability
 	var stopped int
-	err := row.Scan(&a.Slug, &a.Availability, &stopped, &a.Status, &a.DeploymentID, &a.ServingBlocked, &a.ActivationBlocked)
+	err := row.Scan(&a.Slug, &a.Availability, &stopped, &a.Status, &a.DeploymentID, &a.ServingBlocked, &a.ActivationBlocked, &a.DataRefresh)
 	a.OperatorStopped = stopped != 0
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

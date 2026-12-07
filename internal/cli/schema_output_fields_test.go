@@ -62,6 +62,7 @@ func TestSchema_AppOutputFieldsBackedByStruct(t *testing.T) {
 		"compatibility_quarantined":          true,
 		"producer_repair_required":           true,
 		"deploy_trigger_schedules":           true,
+		"data_refresh_failed_schedules":      true,
 	}
 
 	for _, cmd := range []string{"apps list", "apps show"} {

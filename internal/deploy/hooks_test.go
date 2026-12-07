@@ -1317,3 +1317,42 @@ func TestManifestMCPTools(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadManifest_ScheduleOnFailure(t *testing.T) {
+	load := func(t *testing.T, body string) (*Manifest, error) {
+		t.Helper()
+		dir := t.TempDir()
+		writeManifest(t, dir, body)
+		return LoadManifest(dir)
+	}
+	const head = `
+[[schedule]]
+name = "refresh"
+cron = "0 5 * * *"
+cmd = "python fetch.py"
+`
+	m, err := load(t, head+`deploy_trigger = "bundle_change"`+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Schedules[0].OnFailure; got != "quarantine" {
+		t.Errorf("undeclared on_failure = %q, want the quarantine default", got)
+	}
+
+	for _, publishes := range []string{`deploy_trigger = "bundle_change"`, `on_success = "roll"`} {
+		m, err = load(t, head+publishes+"\n"+`on_failure = "keep_serving"`+"\n")
+		if err != nil {
+			t.Fatalf("%s: %v", publishes, err)
+		}
+		if got := m.Schedules[0].OnFailure; got != "keep_serving" {
+			t.Errorf("%s: on_failure = %q, want keep_serving", publishes, got)
+		}
+	}
+
+	if _, err := load(t, head+`on_failure = "keep_serving"`+"\n"); err == nil || !strings.Contains(err.Error(), "keep_serving requires") {
+		t.Errorf("keep_serving on a schedule that publishes nothing: error = %v", err)
+	}
+	if _, err := load(t, head+`deploy_trigger = "bundle_change"`+"\n"+`on_failure = "ignore"`+"\n"); err == nil || !strings.Contains(err.Error(), "quarantine|keep_serving") {
+		t.Errorf("unknown on_failure: error = %v", err)
+	}
+}

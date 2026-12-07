@@ -267,3 +267,54 @@ func TestValidate_UnknownMissed(t *testing.T) {
 		t.Errorf("expected missed_policy error, got: %v", err)
 	}
 }
+
+func TestPublishesData(t *testing.T) {
+	for _, tc := range []struct {
+		deployTrigger, onSuccess string
+		want                     bool
+	}{
+		{"", "", false},
+		{schedulespec.DeployTriggerNever, "none", false},
+		{schedulespec.DeployTriggerFirstDeploy, "none", true},
+		{schedulespec.DeployTriggerBundleChange, "none", true},
+		{schedulespec.DeployTriggerNever, "roll", true},
+		{"", "roll", true},
+	} {
+		if got := schedulespec.PublishesData(tc.deployTrigger, tc.onSuccess); got != tc.want {
+			t.Errorf("PublishesData(%q, %q) = %v, want %v", tc.deployTrigger, tc.onSuccess, got, tc.want)
+		}
+	}
+}
+
+func TestValidateOnFailure(t *testing.T) {
+	for _, tc := range []struct {
+		policy, deployTrigger, onSuccess string
+		want, wantErr                    string
+	}{
+		{"", schedulespec.DeployTriggerNever, "none", schedulespec.OnFailureQuarantine, ""},
+		{"  ", schedulespec.DeployTriggerBundleChange, "none", schedulespec.OnFailureQuarantine, ""},
+		{schedulespec.OnFailureQuarantine, schedulespec.DeployTriggerNever, "none", schedulespec.OnFailureQuarantine, ""},
+		{schedulespec.OnFailureKeepServing, schedulespec.DeployTriggerBundleChange, "none", schedulespec.OnFailureKeepServing, ""},
+		{schedulespec.OnFailureKeepServing, schedulespec.DeployTriggerFirstDeploy, "none", schedulespec.OnFailureKeepServing, ""},
+		{schedulespec.OnFailureKeepServing, schedulespec.DeployTriggerNever, "roll", schedulespec.OnFailureKeepServing, ""},
+		// keep_serving on a schedule that publishes nothing would be accepted
+		// and never apply, so it is refused.
+		{schedulespec.OnFailureKeepServing, schedulespec.DeployTriggerNever, "none", "", "keep_serving requires"},
+		{schedulespec.OnFailureKeepServing, "", "", "", "keep_serving requires"},
+		{"ignore", schedulespec.DeployTriggerBundleChange, "none", "", "quarantine|keep_serving"},
+		{"KEEP_SERVING", schedulespec.DeployTriggerBundleChange, "none", "", "quarantine|keep_serving"},
+	} {
+		got, err := schedulespec.ValidateOnFailure(tc.policy, tc.deployTrigger, tc.onSuccess)
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("ValidateOnFailure(%q, %q, %q) error = %v, want one containing %q",
+					tc.policy, tc.deployTrigger, tc.onSuccess, err, tc.wantErr)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("ValidateOnFailure(%q, %q, %q) = %q, %v; want %q",
+				tc.policy, tc.deployTrigger, tc.onSuccess, got, err, tc.want)
+		}
+	}
+}

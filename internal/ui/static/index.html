@@ -1791,6 +1791,12 @@
               <option value="never">Do not run because of deployments</option>
             </select>
             <p id="sched-deploy-trigger-help">The deploy waits for a successful producer result from the exact candidate bundle before its replicas start.</p>
+            <label for="sched-on-failure">When a scheduled or manual run fails</label>
+            <select id="sched-on-failure" name="on_failure" aria-describedby="sched-on-failure-help">
+              <option value="quarantine">Stop the app until a run succeeds</option>
+              <option value="keep_serving">Keep serving the previous data</option>
+            </select>
+            <p id="sched-on-failure-help"></p>
           </fieldset>
 
           <details class="schedule-advanced">

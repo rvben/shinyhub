@@ -1138,6 +1138,66 @@ func TestAppsShow_SurfacesCompatibilityQuarantineAndProducerRepair(t *testing.T)
 	}
 }
 
+// A keep_serving refresh failure leaves the app running, so apps show is where
+// the operator learns which schedule is behind. A quarantined schedule already
+// has its repair line and is not repeated.
+func TestAppsShow_SurfacesFailedDataRefresh(t *testing.T) {
+	_, _, setResp := setupCLITest(t)
+	setResp(200, `{"app":{"slug":"demo","name":"Demo","owner_id":1,"access":"private","status":"running","replicas":1},"replicas_status":[],"data_refresh_failed_schedules":["nightly"]}`)
+	out, err := execCLI(t, "apps", "show", "demo", "-o", "table")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Data refresh failed: nightly (the earlier data is still in place)\n",
+		"  Retry: shinyhub schedule run demo nightly --follow",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("apps show missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// A quarantined app serves nothing, so the line must not claim it serves the
+// earlier data of a schedule that happens not to be the one that stopped it.
+func TestAppsShow_FailedDataRefreshWhileQuarantined(t *testing.T) {
+	_, _, setResp := setupCLITest(t)
+	setResp(200, `{"app":{"slug":"demo","name":"Demo","owner_id":1,"access":"private","status":"running","replicas":1},"replicas_status":[],"compatibility_quarantined":true,"producer_repair_required":true,"producer_repair_schedules":["rebuild"],"data_refresh_failed_schedules":["nightly","rebuild"]}`)
+
+	out, err := execCLI(t, "apps", "show", "demo", "-o", "table")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Data refresh failed: nightly\n",
+		"  Retry: shinyhub schedule run demo nightly --follow",
+		"  Repair: shinyhub schedule run demo rebuild --follow",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("apps show missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "the earlier data is still in place") {
+		t.Fatalf("quarantined app described as having intact data:\n%s", out)
+	}
+	if strings.Contains(out, "Retry: shinyhub schedule run demo rebuild") {
+		t.Fatalf("quarantined schedule listed twice:\n%s", out)
+	}
+}
+
+func TestAppsShow_OmitsDataRefreshLineWhenNothingFailed(t *testing.T) {
+	_, _, setResp := setupCLITest(t)
+	setResp(200, `{"app":{"slug":"demo","name":"Demo","owner_id":1,"access":"private","status":"running","replicas":1},"replicas_status":[],"data_refresh_failed_schedules":[]}`)
+
+	out, err := execCLI(t, "apps", "show", "demo", "-o", "table")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Data refresh failed") {
+		t.Fatalf("unexpected data refresh line:\n%s", out)
+	}
+}
+
 func TestAppsShow_ReportsProducerProvenanceWhenConverged(t *testing.T) {
 	_, _, setResp := setupCLITest(t)
 	setResp(200, `{"app":{"slug":"demo","name":"Demo","owner_id":1,"access":"private","status":"running","replicas":1},"replicas_status":[],"schedule_convergence_satisfied":true,"deploy_trigger_schedules":[{"name":"refresh","deploy_trigger":"bundle_change","satisfied":true,"current_app_version":"v2","current_content_digest":"sha256:new","producer_app_version":"v2","producer_content_digest":"sha256:new","convergence_status":"satisfied"}]}`)
