@@ -70,6 +70,9 @@ type serverCapabilities struct {
 	// ScheduleOnFailure: schedules accept on_failure (quarantine|keep_serving)
 	// and runs honour it. A server without it rejects the field.
 	ScheduleOnFailure bool `json:"schedule_on_failure"`
+	// ScheduleEditReport: the deploy preflight accepts schedule_edits and
+	// answers it with "edited" schedule changes.
+	ScheduleEditReport bool `json:"schedule_edit_report"`
 	// StaleUVLockRefusal: a deploy whose uv.lock no longer records what its
 	// pyproject.toml declares is refused with 422, so a CLI can run the same
 	// check on the archive it is about to upload and report it at plan time.
@@ -119,6 +122,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 			ScheduleReconciliation:    true,
 			DeployPreflight:           true,
 			ScheduleOnFailure:         true,
+			ScheduleEditReport:        true,
 			StaleUVLockRefusal:        true,
 			RedeployOutcome:           true,
 			DeploymentRepairState:     true,

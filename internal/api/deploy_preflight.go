@@ -21,6 +21,11 @@ type deployPreflightRequest struct {
 	Manifest string                   `json:"manifest"`
 	AppType  string                   `json:"app_type"`
 	Settings *deployPreflightSettings `json:"settings"`
+	// ScheduleEdits asks for the bundle-owned schedules whose stored fields
+	// differ from the manifest. A client sets it when the manifest belongs to
+	// the bundle the server already runs, where a difference is an edit made
+	// on the server.
+	ScheduleEdits bool `json:"schedule_edits"`
 }
 
 // deployPreflightSettings is the subset of fleet [app.config] the server
@@ -228,7 +233,7 @@ func (s *Server) deployPreflight(app *db.App, req deployPreflightRequest) (deplo
 		if err != nil {
 			return reply, err
 		}
-		_, retirements, err := s.projectScheduleRetirements(app.ID, manifest, existing)
+		projected, retirements, err := s.projectScheduleRetirements(app.ID, manifest, existing)
 		if err != nil {
 			return reply, err
 		}
@@ -238,10 +243,57 @@ func (s *Server) deployPreflight(app *db.App, req deployPreflightRequest) (deplo
 				reply.Problems = append(reply.Problems, deployPreflightProblem{Stage: "deploy", Message: err.Error()})
 			}
 		}
+		if req.ScheduleEdits {
+			reply.ScheduleChanges = append(reply.ScheduleChanges, editedBundleSchedules(app.ID, manifest, projected)...)
+		}
 	}
 	reply.Valid = len(reply.Problems) == 0
 	reply.Isolation = deploy.ResolveWorkerIsolation(projected.WorkerIsolation, s.cfg.Runtime.DefaultWorkerIsolation)
 	return reply, nil
+}
+
+// editedBundleSchedules reports each live, bundle-owned schedule whose stored
+// fields differ from its declaration in manifest. Against the bundle that is
+// already deployed, a difference is an edit made on the server, which the next
+// deploy overwrites. existing carries the ownership the retirement projection
+// established. A declaration that cannot be read is skipped: the deploy
+// validators report it.
+func editedBundleSchedules(appID int64, manifest *deploy.Manifest, existing []*db.Schedule) []ManifestScheduleResult {
+	if manifest == nil {
+		return nil
+	}
+	rows := make(map[string]*db.Schedule, len(existing))
+	for _, schedule := range existing {
+		rows[schedule.Name] = schedule
+	}
+	var edited []ManifestScheduleResult
+	for _, spec := range manifest.Schedules {
+		row := rows[spec.Name]
+		if row == nil || row.Retired || row.ManagedBy != db.ScheduleManagedByBundle {
+			continue
+		}
+		deployTrigger, err := schedulespec.NormalizeDeployTrigger(spec.DeployTrigger)
+		if err != nil {
+			continue
+		}
+		declared, err := manifestScheduleParams(appID, spec, deployTrigger)
+		if err != nil {
+			continue
+		}
+		fields := db.ScheduleDeclarationDrift(row, declared)
+		if spec.CmdJSON != "" {
+			// Name the key the declaration spells its command with.
+			for i, field := range fields {
+				if field == "cmd" {
+					fields[i] = "cmd_json"
+				}
+			}
+		}
+		if len(fields) > 0 {
+			edited = append(edited, ManifestScheduleResult{Name: spec.Name, Action: "edited", ScheduleID: row.ID, Fields: fields})
+		}
+	}
+	return edited
 }
 
 // targetHasRepairProducer mirrors the declaration overlay in

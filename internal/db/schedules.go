@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -681,6 +683,9 @@ func (s *Store) MarkRunningSchedulesInterrupted() ([]ScheduleRunTransition, erro
 	}
 	transitions := make([]ScheduleRunTransition, 0, len(inherited))
 	audits := make([]AuditEventParams, 0, len(inherited))
+	// A bound instant has the precision of the finish time a completing run
+	// records, so the two order by when each run ended.
+	interruptedAt := time.Now().UTC()
 	for _, run := range inherited {
 		t := run.transition
 		sequence := int64(0)
@@ -694,9 +699,9 @@ func (s *Store) MarkRunningSchedulesInterrupted() ([]ScheduleRunTransition, erro
 		}
 		res, err := tx.ExecContext(ctx, `
 			UPDATE schedule_runs
-			SET status = 'interrupted', finished_at = CURRENT_TIMESTAMP,
+			SET status = 'interrupted', finished_at = ?,
 			    data_write_sequence = CASE WHEN ? > 0 THEN ? ELSE data_write_sequence END
-			WHERE id = ? AND status = 'running'`, sequence, sequence, t.RunID)
+			WHERE id = ? AND status = 'running'`, interruptedAt, sequence, sequence, t.RunID)
 		if err != nil {
 			return nil, fmt.Errorf("mark interrupted: terminalize run %d: %w", t.RunID, err)
 		}
@@ -821,6 +826,8 @@ func (s *Store) ResolveLegacyUnfencedScheduleRuns() (int64, error) {
 		return 0, fmt.Errorf("resolve legacy schedule writers: close: %w", err)
 	}
 
+	// Bound for the same reason as in MarkRunningSchedulesInterrupted.
+	interruptedAt := time.Now().UTC()
 	for _, writer := range writers {
 		var sequence int64
 		if err := tx.QueryRowContext(ctx, `
@@ -832,9 +839,9 @@ func (s *Store) ResolveLegacyUnfencedScheduleRuns() (int64, error) {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE schedule_runs
 			SET status = CASE WHEN status = 'running' THEN 'interrupted' ELSE status END,
-			    finished_at = CASE WHEN status = 'running' THEN CURRENT_TIMESTAMP ELSE finished_at END,
+			    finished_at = CASE WHEN status = 'running' THEN ? ELSE finished_at END,
 			    data_write_sequence = ?
-			WHERE id = ?`, sequence, writer.runID); err != nil {
+			WHERE id = ?`, interruptedAt, sequence, writer.runID); err != nil {
 			return 0, fmt.Errorf("resolve legacy schedule writer %d: terminalize: %w", writer.runID, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -1005,6 +1012,56 @@ RETURNING id`,
 		results = append(results, UpsertScheduleByNameResult{ID: id, Created: created})
 	}
 	return results, nil
+}
+
+// ScheduleDeclarationDrift names the manifest keys whose value in row differs
+// from what an upsert of p would store, in manifest order. It applies the
+// upsert's own normalization, so a row the upsert wrote reports no drift.
+func ScheduleDeclarationDrift(row *Schedule, p UpsertScheduleByNameParams) []string {
+	rowTZ, declaredTZ := "", ""
+	if row.Timezone != nil {
+		rowTZ = *row.Timezone
+	}
+	if p.Timezone != nil {
+		declaredTZ = *p.Timezone
+	}
+	var fields []string
+	differs := func(key string, changed bool) {
+		if changed {
+			fields = append(fields, key)
+		}
+	}
+	differs("cron", row.CronExpr != p.CronExpr)
+	differs("cmd", !sameJSON(row.CommandJSON, p.CommandJSON))
+	differs("inputs", !sameJSON(row.InputsJSON, p.InputsJSON))
+	differs("disabled", row.Enabled != p.Enabled)
+	differs("timeout_seconds", row.TimeoutSeconds != p.TimeoutSeconds)
+	differs("overlap", row.OverlapPolicy != p.OverlapPolicy)
+	differs("missed", row.MissedPolicy != p.MissedPolicy)
+	differs("deploy_trigger", normalizeDeployTrigger(row.DeployTrigger) != normalizeDeployTrigger(p.DeployTrigger))
+	differs("timezone", rowTZ != declaredTZ)
+	differs("on_success", normalizeScheduleAction(row.OnSuccess) != normalizeScheduleAction(p.OnSuccess))
+	differs("min_roll_interval", row.MinRollIntervalSeconds != p.MinRollIntervalSeconds)
+	differs("roll_fallback", normalizeRollFallback(row.RollFallback) != normalizeRollFallback(p.RollFallback))
+	differs("max_defer_age", row.MaxDeferAgeSeconds != p.MaxDeferAgeSeconds)
+	differs("on_failure", normalizeOnFailure(row.OnFailure) != normalizeOnFailure(p.OnFailure))
+	return fields
+}
+
+// sameJSON compares two stored JSON lists by value, so an absent list, null
+// and [] are one declaration however each writer spelled it.
+func sameJSON(a, b string) bool {
+	var x, y []any
+	if strings.TrimSpace(a) != "" && json.Unmarshal([]byte(a), &x) != nil {
+		return a == b
+	}
+	if strings.TrimSpace(b) != "" && json.Unmarshal([]byte(b), &y) != nil {
+		return a == b
+	}
+	if len(x) == 0 && len(y) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 // CheckScheduleRetirement is an advisory, read-only preflight. Publication

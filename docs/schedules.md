@@ -101,6 +101,17 @@ work before retrying. The server advertises `schedule_reconciliation` for this
 behavior. Older servers retain their previous behavior; CLI verification still
 reports undeclared enabled schedules when ownership metadata is unavailable.
 
+A bundle-owned schedule can still be edited on the server (dashboard, API or
+`shinyhub schedule`), for example to disable it during an incident. Such an
+edit lasts until the next deployment, which stores the declaration again. While
+the deployed source is unchanged, `fleet plan` lists each edited schedule and
+the manifest keys that differ as a warning, for example
+`schedule "nightly" was edited on the server (cron, disabled)`. The warning does
+not change the plan: `fleet apply` leaves the edit in place until the source
+changes. To keep an edit, make it in `shinyhub.toml`. The server advertises
+`schedule_edit_report` for this; against an older server the plan carries no
+such warning.
+
 Fields:
 
 | Field | Meaning |
