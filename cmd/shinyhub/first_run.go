@@ -14,9 +14,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
 	"strings"
+	"syscall"
 	"time"
+
+	"golang.org/x/term"
 
 	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/cli"
@@ -40,7 +44,22 @@ type serveOptions struct {
 	FirstRun  *setupResult
 	NoBrowser bool
 	ErrOut    io.Writer
+	// EndGuide restores full logging once the first-run guide has finished.
+	EndGuide func()
 }
+
+// guidesFirstRun reports whether this serve gets the guided terminal instead
+// of the full server log: the same fresh loopback setup that installs the
+// example app. An explicit SHINYHUB_LOG_LEVEL is a request for the full log
+// and is honoured, and a log redirected away from the terminal is left whole
+// because it does not compete with the guide.
+func guidesFirstRun(setup *setupResult, cfg *config.Config) bool {
+	return eligibleForFirstRunExample(setup, cfg) && os.Getenv("SHINYHUB_LOG_LEVEL") == "" && serveLogIsTerminal()
+}
+
+// serveLogIsTerminal reports whether the server log, written to stdout, is
+// shown on a terminal.
+var serveLogIsTerminal = func() bool { return term.IsTerminal(int(syscall.Stdout)) }
 
 // startFirstRunExperience is intentionally narrower than "database is empty".
 // It only runs after this process created a fresh local config and administrator,
@@ -67,6 +86,9 @@ func startFirstRunExperience(
 	}
 
 	return services.Go("first-run example", firstRunStopBudget, func(ctx context.Context) {
+		if opts.EndGuide != nil {
+			defer opts.EndGuide()
+		}
 		if opts.NoBrowser {
 			fmt.Fprintf(opts.ErrOut, "Open ShinyHub: %s\n", opts.FirstRun.URL)
 		} else if err := cli.OpenBrowserURL(opts.FirstRun.URL); err != nil {
@@ -91,7 +113,7 @@ func startFirstRunExperience(
 			return
 		}
 		appURL := strings.TrimRight(opts.FirstRun.URL, "/") + "/app/" + firstRunExampleSlug + "/"
-		fmt.Fprintf(opts.ErrOut, "✓ %s is live: %s\n", firstRunExampleName, appURL)
+		fmt.Fprintf(opts.ErrOut, "✓ %s is live: %s\n\nThe server log follows. Press Ctrl+C to stop ShinyHub.\n", firstRunExampleName, appURL)
 	})
 }
 

@@ -1083,6 +1083,14 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 	if err != nil {
 		return &cli.ExitCodeError{Code: 1, Kind: cli.KindValidation, Err: fmt.Errorf("load config: %w", err)}
 	}
+	if guidesFirstRun(serveOpts.FirstRun, cfg) {
+		notes := serveOpts.ErrOut
+		if notes == nil {
+			notes = io.Discard
+		}
+		logger, serveOpts.EndGuide = newGuidedLogger(logger, notes)
+		slog.SetDefault(logger)
+	}
 
 	// Record the configured build interpreter policy (build.python_preference,
 	// build.python, build.python_install_mirror) so it is applied as the
@@ -2416,6 +2424,9 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 	}
 	reloadStartupReady.Store(true)
 	firstRun := startFirstRunExperience(logger, services, srv.Router(), store, cfg, ownerAndReady, serveOpts)
+	if firstRun == nil && serveOpts.EndGuide != nil {
+		serveOpts.EndGuide()
+	}
 
 	select {
 	case err := <-serveErr:
