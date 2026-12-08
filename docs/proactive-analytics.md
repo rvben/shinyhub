@@ -67,8 +67,8 @@ mcp_snapshot_tool = "report_history"
 | `report_history` | Bounded history, including new exception notifications |
 | `compare_report_dates` | Two dated metric values, their units and provenance, and the difference between them |
 
-Find the app with the instance tool `list_analytics`, then call a function
-with `call_analytics`:
+Find the app with the instance tool `list_app_tools`, then call a function
+with `call_app_tool`:
 
 ```json
 {"slug":"operations-reports","tool":"latest_report","arguments":{}}
@@ -167,6 +167,8 @@ tool call, error, elapsed time and Ollama's reported prompt tokens.
 ### Results on the ten-report fixture
 
 On December 6, 2026 a single Qwen 3.5 9B run on macOS produced these results.
+The instance tools were then named `list_analytics`, `describe_analytics` and
+`call_analytics`. Rerun the target to measure the current names.
 
 | Condition | Correct answers | Reported prompt tokens across turns | Total seconds |
 | --- | ---: | ---: | ---: |

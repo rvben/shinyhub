@@ -38,9 +38,9 @@ AI client --> /api/mcp (ShinyHub) --> /app/<slug>/mcp (the app)
 - **Everything is read-only.** The instance tools change nothing, and an app
   publishes only functions its author has listed by name.
 
-The manifest key is `mcp_tools`. The instance tools call the same set
-"analytics": `list_analytics`, `describe_analytics` and `call_analytics` list,
-describe and call exactly the functions named in `mcp_tools`.
+An app's manifest names its published functions in `mcp_tools`. The instance
+tools `list_app_tools`, `describe_app_tool` and `call_app_tool` list, describe
+and call exactly those functions.
 
 ## Connect a client
 
@@ -101,9 +101,9 @@ the normal CSRF requirements.
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `list_apps` | optional `limit` (1 to 100), `offset` | Visible apps, names, descriptions, links and pagination |
-| `list_analytics` | optional `limit` (1 to 100), `offset` | Apps with published functions, filtered to explicit access; follow `next_offset` even when the current page has no functions |
-| `describe_analytics` | `slug`, `tool` | The published function's input schema |
-| `call_analytics` | `slug`, `tool`, optional `arguments` object | The published function's structured result, including any source metadata it supplies |
+| `list_app_tools` | optional `limit` (1 to 100), `offset` | Apps with published functions, filtered to explicit access; follow `next_offset` even when the current page has no functions |
+| `describe_app_tool` | `slug`, `tool` | The published function's input schema |
+| `call_app_tool` | `slug`, `tool`, optional `arguments` object | The published function's structured result, including any source metadata it supplies |
 | `get_report_snapshot` | `slug` | The app's designated structured report export |
 | `schedule_status` | `slug` | Schedule names, enabled flags and the last run and success timestamps |
 | `app_mcp_endpoint` | `slug` | The app's own MCP URL for the serving bundle, or an explicit unavailable or not-declared result |
@@ -124,7 +124,7 @@ fresh.
 
 ### Call a published function
 
-After finding an app with `list_analytics`, call `call_analytics` on the same
+After finding an app with `list_app_tools`, call `call_app_tool` on the same
 connection:
 
 ```json
@@ -132,7 +132,7 @@ connection:
 ```
 
 For functions with parameters, pass the slug and function name to
-`describe_analytics` first. Both operations route to the app deployment that
+`describe_app_tool` first. Both operations route to the app deployment that
 published the name.
 
 ShinyHub allows 30 seconds per call and up to 1 MiB for the app's complete
@@ -142,7 +142,7 @@ JSON response. A cold or busy app can temporarily return an unavailable error.
 
 For a question about a known dashboard, pass the slug from its `/app/<slug>/`
 link to `get_report_snapshot`. One request returns the app's designated report
-export. `list_analytics` advertises `has_report_snapshot: true` for apps that
+export. `list_app_tools` advertises `has_report_snapshot: true` for apps that
 offer one.
 
 If the snapshot result has `isError: true` and its `structuredContent` is
