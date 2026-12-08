@@ -33,6 +33,35 @@ The launch flags are `--vanilla` minus `--no-init-file`: the workspace and
 host-environment isolation is kept, but the bundle's own `.Rprofile` is sourced,
 which is what makes a full renv project work (see below).
 
+An app that runs only on Docker or remote Docker tiers gets no restore
+step. (A detected R app placed on a `fargate` tier is rejected at deploy.) The
+deploy-time restore runs on the native runtime only: a Docker or remote
+Docker tier starts a detected R app with the same `Rscript` command inside an
+R image, and nothing installs the packages `renv.lock` names. When the same
+app also has a native replica, the restore runs on the host. Local Docker
+replicas mount that bundle at `/app`, but they can use the restored packages
+only if those match the container's R installation and their cache links
+resolve inside it, so do not rely on it. The image is `runtime.docker.images.r` for
+local Docker, and the `--r-image` flag of `shinyhub worker` on each remote
+worker. A package found in no library on the container's `.libPaths()`
+raises an error when the app first loads it, which can be at startup or later
+in a session.
+
+Build an image with the app's packages installed and use it as the R image.
+Install them in a library outside `/app`, because the bundle is mounted over
+`/app` at startup and hides anything the image put there, and check that the
+library is still on `.libPaths()` after the bundle's `.Rprofile` has run.
+The alternative is a launch command that restores at startup, as under
+[Bundles with their own launch command](#bundles-with-their-own-launch-command),
+and it has two requirements of its own: `renv` must be available, from the
+image or from the project's own `renv/activate.R` bootstrapping it, and the
+command must restore into a library the container user can write, such as a
+directory under the bundle that is on `.libPaths()` before Shiny starts.
+A cold restore also counts against the readiness deadline, by default 120
+seconds for fixed replicas and 60 seconds for workers spawned on demand: set
+`startup_timeout_seconds` in the bundle's `[app]` table high enough for
+restore and startup together.
+
 ## Two bundle layouts
 
 Both are supported, and the difference is only in who owns the project library.
