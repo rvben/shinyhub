@@ -46,102 +46,12 @@ draft bundles cannot declare schedules.
 
 ## Connect an MCP client
 
-The Streamable HTTP endpoint is
-`https://your-shinyhub.example.com/app/operations-reports/mcp`.
-It publishes these read-only tools.
+Connect the client to the instance, not to the app. One connection to
+`https://your-shinyhub.example.com/api/mcp` discovers this app and calls its
+functions as the signed-in user. [MCP endpoint](mcp.md) covers client setup,
+sign-in, the instance tools and access rules.
 
-| Tool | Result |
-| --- | --- |
-| `latest_report` | Latest report or explicit unavailable status |
-| `report_history` | Bounded history, including new exception notifications |
-| `compare_report_dates` | Two dated metric values, their units and provenance, and the difference between them |
-
-The reports and the HTTP API read exactly the same published data. There are no
-tools to edit reports, launch schedules, execute code, or read arbitrary files.
-The MCP server does not store client sessions.
-
-Keep the example private. Use the instance endpoint below to discover and call
-the tools with one connection. Clients connecting directly to the hosted
-app endpoint need an authorized ShinyHub browser session.
-
-For real data, replace the synthetic producer with an authorized data source,
-record its actual capture time, define the refresh and staleness policy, and
-review which data is appropriate for app viewers before publishing reports.
-
-See [scheduled jobs](schedules.md), [persistent data](data.md) and
-[publishing APIs](apis.md) for the underlying runtime features.
-
-## Instance MCP endpoint
-
-The native discovery features and the example manifest require a ShinyHub
-build that supports native MCP.
-
-The platform endpoint is `https://your-shinyhub.example.com/api/mcp` (Streamable
-HTTP). It is stateless and uses the same authenticated identity, live role,
-app visibility and credential scope as the REST API. Its tools are:
-
-| Tool | Arguments | Result |
-| --- | --- | --- |
-| `list_apps` | optional `limit` (1 to 100), `offset` | Visible apps, names, descriptions, links and pagination |
-| `list_analytics` | optional `limit` (1 to 100), `offset` | Apps with explicitly published analytical tools, filtered to explicit access; follow `next_offset` even when the current page has no tools |
-| `describe_analytics` | `slug`, `tool` | The published function's input schema |
-| `call_analytics` | `slug`, `tool`, optional `arguments` object | The published function's structured result, including any source metadata it supplies |
-| `get_report_snapshot` | `slug` | The app's designated structured report export |
-| `schedule_status` | `slug` | Schedule names, enabled flags and the last run and success timestamps |
-| `app_mcp_endpoint` | `slug` | The declared MCP URL for the serving bundle, or an explicit unavailable/not-declared result |
-
-Schedule details require explicit membership, ownership or an appropriate
-operator/service identity, just like the schedules REST API. Public visibility
-alone is not enough. A successful job is not proof that its underlying source
-data is fresh.
-
-In an OAuth-capable AI client that supports public dynamic client registration,
-enter the instance's `/api/mcp` URL and choose **Connect**. ShinyHub opens in
-your browser. Sign in if prompted, check the requesting client and return
-address, then choose **Allow access**. The browser returns to the client
-automatically. Choosing **Deny** returns to the client without granting access.
-
-### Client setup
-
-Any client that meets the requirements above works. These are the steps for
-two command-line clients.
-
-**Claude Code.** Registering the server and signing in are two separate steps.
-The first command only saves the URL and succeeds without signing in:
-
-```bash
-claude mcp add --transport http shinyhub https://your-shinyhub.example.com/api/mcp
-```
-
-Then start a new Claude Code session, run `/mcp`, select `shinyhub` and choose
-**Authenticate**. That opens the consent page. Until you do, the server is
-listed as needing authentication and offers no tools.
-
-**Codex.** One command saves the server, detects OAuth and starts the sign-in:
-
-```bash
-codex mcp add shinyhub --url https://your-shinyhub.example.com/api/mcp
-```
-
-If the sign-in is interrupted, `codex mcp list` shows the server as
-`Not logged in`. Run `codex mcp login shinyhub` to start it again.
-
-ShinyHub advertises OAuth when `server.base_url` is a bare HTTPS origin
-(HTTP loopback also works for development). After a PKCE code exchange, the
-client can use published analytical tools through this instance's MCP
-endpoint. Its token expires after one hour or when the authorizing session
-expires, whichever comes first. Session revocation takes effect on the next
-request. Reconnect for fresh consent when the token expires.
-
-For clients that accept custom HTTP headers, create a personal token from a
-dedicated least-privilege viewer account and configure
-`Authorization: Token YOUR_TOKEN`. A valid login JWT can also be sent as
-`Authorization: Bearer YOUR_JWT`. Tokens retain their existing platform
-permissions outside MCP; do not hand a privileged deployment credential to
-an MCP client. Revocation is checked on every request. Browser sessions use
-the normal CSRF requirements.
-
-App authors can advertise their own MCP endpoint by declaring:
+The example's manifest publishes three read-only functions:
 
 ```toml
 [app]
@@ -151,71 +61,42 @@ mcp_tools = ["latest_report", "report_history", "compare_report_dates"]
 mcp_snapshot_tool = "report_history"
 ```
 
-The Python registry offers `analytics.manifest_settings()` and the R registry
-offers `registry$manifest_settings()` to obtain the corresponding manifest values
-from registered functions. Use these values when preparing the deployment manifest.
+| Function | Result |
+| --- | --- |
+| `latest_report` | Latest report or explicit unavailable status |
+| `report_history` | Bounded history, including new exception notifications |
+| `compare_report_dates` | Two dated metric values, their units and provenance, and the difference between them |
 
-List up to 32 read-only analytical functions in `mcp_tools`. The optional
-`[app.mcp_tool_descriptions]` table maps names to descriptions. ShinyHub reads
-the serving bundle for discovery without waking the app. A pending deployment
-does not change the catalog.
-
-For a question about a known dashboard, pass the slug from its
-`/app/<slug>/` link to `get_report_snapshot`. For example, a client opened
-from `/app/operations-reports/` can call the instance tool with
-`{"slug":"operations-reports"}`. One request returns the same report object
-as the example's authorized `/reports` export. The app author designates
-the zero-required-argument function with `mcp_snapshot_tool`.
-`list_analytics` advertises `has_report_snapshot: true` for eligible apps.
-
-If the snapshot result has `isError: true` and its `structuredContent` is
-`{"status":"unavailable","retryable":false}`, stop this lookup and tell the
-user the report is unavailable. The same result covers a missing app, denied
-access, and a serving bundle without a snapshot designation. An upstream
-failure has its own error. Check `isError` first because a successful export
-can contain app-defined fields named `status` or `retryable`.
-
-A dashboard-aware Python client can fetch the export before it asks the model.
-Pass its already authenticated MCP `ClientSession` and the selected app's slug.
-The helper makes exactly one tool call. In the answer step, give the model the
-same JSON you would attach from an export and omit the tool menu.
-
-```python
-import json
-from shinyhub_agent import read_report_snapshot
-
-report = await read_report_snapshot(session, slug="operations-reports")
-if report is None:
-    print("Report unavailable.")
-else:
-    # Supply this JSON to the existing export-based answer flow.
-    evidence = json.dumps(report, ensure_ascii=False, allow_nan=False)
-```
-
-For a comparison with known dates and metric, the example's `compare_report_dates`
-tool returns the operands and the signed `difference` (`end.value - start.value`).
-Display `difference` with `difference_unit` directly when the status is
-`available`. This preserves a computed zero or negative change. A missing
-observation produces a null difference.
-
-For example, after finding the `operations-reports` app with `list_analytics`,
-call `call_analytics` with the following arguments on the same connection.
+Find the app with the instance tool `list_app_tools`, then call a function
+with `call_app_tool`:
 
 ```json
 {"slug":"operations-reports","tool":"latest_report","arguments":{}}
 ```
 
-For functions with parameters, pass the slug and tool name to
-`describe_analytics` first. Both operations require explicit access and route
-to the app deployment that published the name. ShinyHub sends the authenticated
-app identity through its normal access middleware and proxy. The caller's
-platform token and cookies stay on the control plane.
+`get_report_snapshot` with `{"slug":"operations-reports"}` returns the same
+report object as the example's authorized `/reports` export in one request,
+because the manifest designates `report_history` as the snapshot.
 
-The app endpoint must support stateless MCP POST requests with JSON responses
-and return an object in `structuredContent`. The bridge allows 30 seconds per
-request and up to 1 MiB for the app's complete JSON response. A cold or busy
-app can temporarily return an unavailable error. The app author is responsible
-for read-only behavior, row-level permissions and source provenance.
+For a comparison with known dates and metric, `compare_report_dates` returns
+the operands and the signed `difference` (`end.value - start.value`). Display
+`difference` with `difference_unit` directly when the status is `available`.
+This preserves a computed zero or negative change. A missing observation
+produces a null difference.
+
+The reports and the HTTP API read exactly the same published data. There are no
+functions to edit reports, launch schedules, execute code, or read arbitrary
+files. The app's MCP route does not store client sessions.
+
+Keep the example private. For real data, replace the synthetic producer with
+an authorized data source, record its actual capture time, define the refresh
+and staleness policy, and review which data is appropriate for app viewers
+before publishing reports.
+
+See [scheduled jobs](schedules.md), [persistent data](data.md) and
+[publishing APIs](apis.md) for the underlying runtime features, and
+[publish functions from an app](mcp.md#publish-functions-from-an-app) to do
+the same from a Python or R Shiny app.
 
 ## Local benchmarks
 
@@ -262,67 +143,6 @@ bytes (+3.2%) with the native MCP SDK. Release artifact checks pass with the
 measured size allowance, package initialization within budget and the existing
 AWS linking allowlist unchanged.
 
-### Publish a Python Shiny analytical function
-
-Install the optional `shinyhub-agent[mcp]` extra (from a build containing
-`Analytics`). Register only app-wide, read-only functions, before attaching
-the app. They do not receive a browser session; any narrower data permissions
-must be enforced by the function itself.
-
-```python
-from shiny import App, ui
-from shinyhub_agent import Analytics, analytical_result
-
-analytics = Analytics()
-
-@analytics.tool
-def current_latency() -> dict[str, object]:
-    """Illustrative current latency with its unit."""
-    return analytical_result(
-        148, unit="ms", definition="95th percentile request latency",
-        source="Illustrative fixture", source_captured_at=None, synthetic=True,
-    )
-
-app = analytics.attach(App(ui.page_fluid("Dashboard"), lambda input: None))
-```
-
-The result helper includes a generation timestamp and dashboard path. Supply
-the actual source capture time as a timezone-aware datetime, or None when
-unknown. Missing values and capture timestamps remain null.
-
-The decorator preserves the original function for direct use in Shiny.
-The same application serves the MCP endpoint at `/mcp`. Copy the
-`analytics.manifest_settings()` values to the manifest's `[app]` section.
-For this function, the tool list is `mcp_tools = ["current_latency"]`.
-
-### Publish an R Shiny analytical function
-
-Install the local `packaging/r-agent` package from the ShinyHub source tree.
-The registry accepts explicitly named functions and named scalar arguments.
-
-```r
-library(shiny)
-library(shinyhubagent)
-
-registry <- analytics()
-registry$tool(
-  function(period) c(list(period = period), analytical_result(
-    148, "ms", "95th percentile latency", "Illustrative fixture",
-    source_captured_at = NULL, synthetic = TRUE
-  )),
-  name = "current_latency",
-  description = "Illustrative latency for a period",
-  arguments = list(period = "string")
-)
-app <- registry$attach(shinyApp(fluidPage("Dashboard"), function(input, output) {}))
-```
-
-Copy `registry$manifest_settings()` to the manifest's `[app]` section to
-publish `current_latency` through the instance endpoint. The app also serves
-its own MCP endpoint. The registry does not evaluate code supplied by clients
-or expose functions that were not explicitly registered. It accepts only
-machine-client requests (no browser Origin header).
-
 ## Local model evaluation
 
 Run `make eval-mcp-reports` with Ollama and its `qwen3.5:9b` model installed,
@@ -347,6 +167,8 @@ tool call, error, elapsed time and Ollama's reported prompt tokens.
 ### Results on the ten-report fixture
 
 On December 6, 2026 a single Qwen 3.5 9B run on macOS produced these results.
+The instance tools were then named `list_analytics`, `describe_analytics` and
+`call_analytics`. Rerun the target to measure the current names.
 
 | Condition | Correct answers | Reported prompt tokens across turns | Total seconds |
 | --- | ---: | ---: | ---: |

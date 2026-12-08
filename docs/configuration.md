@@ -663,6 +663,28 @@ reference it. To restore cached delivery for the updated script, advance
 together to a release that already serves the updated asset. The release
 check verifies the pinned asset on the rollback binary over HTTP.
 
+## MCP endpoint
+
+The instance serves a read-only Model Context Protocol endpoint at `/api/mcp`,
+so an AI client can sign in as a ShinyHub user, list the apps that user may
+open and call the functions those apps publish. See [MCP endpoint](mcp.md).
+
+```yaml
+server:
+  mcp: false   # SHINYHUB_SERVER_MCP
+```
+
+On by default. Browser sign-in for clients is advertised only when
+`server.base_url` is a bare HTTPS origin (HTTP loopback also works for
+development); without it, clients must send a token header.
+
+Set it to `false` to serve no MCP endpoint. Off is absent rather than idle:
+`/api/mcp`, the sign-in routes under `/api/mcp/oauth/` and both OAuth
+discovery documents under `/.well-known/` answer 404, and tokens issued to
+MCP clients stop working. Apps are unchanged: a manifest that declares
+`mcp = true` still deploys, and the app keeps serving its own `/mcp` route to
+visitors who can open it.
+
 ## Response compression
 
 R and Python Shiny serve their pages and dependencies uncompressed. A typical

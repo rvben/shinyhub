@@ -21,8 +21,8 @@ import (
 func (s *Server) SetAnalyticsHandler(h http.Handler) { s.analyticsHandler = h }
 
 type analyticsTool struct {
-	Slug string `json:"slug" jsonschema:"Application slug from list_analytics"`
-	Tool string `json:"tool" jsonschema:"Analytical tool name from list_analytics"`
+	Slug string `json:"slug" jsonschema:"Application slug from list_app_tools"`
+	Tool string `json:"tool" jsonschema:"Analytical tool name from list_app_tools"`
 }
 
 type analyticsCall struct {
@@ -33,8 +33,8 @@ type analyticsCall struct {
 
 func (s *Server) registerAnalyticsCalls(server *mcp.Server, u *auth.ContextUser, annotations *mcp.ToolAnnotations) {
 	describe := &mcp.Tool{
-		Name:        "describe_analytics",
-		Description: "Read the input schema for one registered analytical tool from list_analytics.",
+		Name:        "describe_app_tool",
+		Description: "Read the input schema for one registered analytical tool from list_app_tools.",
 		Annotations: annotations,
 	}
 	mcp.AddTool(server, describe, func(ctx context.Context, _ *mcp.CallToolRequest, in analyticsTool) (*mcp.CallToolResult, any, error) {
@@ -62,15 +62,15 @@ func (s *Server) registerAnalyticsCalls(server *mcp.Server, u *auth.ContextUser,
 		return nil, nil, errors.New("analytical tool schema unavailable")
 	})
 	call := &mcp.Tool{
-		Name:        "call_analytics",
-		Description: "Run one explicitly published analytical tool from list_analytics. Use describe_analytics for its arguments. Returns the app's structured data.",
+		Name:        "call_app_tool",
+		Description: "Run one explicitly published analytical tool from list_app_tools. Use describe_app_tool for its arguments. Returns the app's structured data.",
 		Annotations: annotations,
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"slug":      map[string]string{"type": "string", "description": "Application slug from list_analytics"},
-				"tool":      map[string]string{"type": "string", "description": "Analytical tool name from list_analytics"},
-				"arguments": map[string]string{"type": "object", "description": "Arguments for the tool, shaped by the schema describe_analytics returns. Omit when the tool takes none."},
+				"slug":      map[string]string{"type": "string", "description": "Application slug from list_app_tools"},
+				"tool":      map[string]string{"type": "string", "description": "Analytical tool name from list_app_tools"},
+				"arguments": map[string]string{"type": "object", "description": "Arguments for the tool, shaped by the schema describe_app_tool returns. Omit when the tool takes none."},
 			},
 			"required":             []string{"slug", "tool"},
 			"additionalProperties": false,

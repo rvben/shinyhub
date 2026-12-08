@@ -65,7 +65,7 @@ func (s *Server) mcpOrigin() string {
 
 func (s *Server) registerMCPOAuth(r chi.Router) {
 	origin := s.mcpOrigin()
-	if origin == "" {
+	if origin == "" || !s.cfg.Server.MCPEnabled() {
 		return
 	}
 	resource := origin + "/api/mcp"

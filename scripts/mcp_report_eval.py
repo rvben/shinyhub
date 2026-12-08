@@ -45,7 +45,7 @@ def rpc(client, headers, method, params, *, allow_error=False):
 
 def available_tools(instance, headers):
     tools = rpc(instance, headers, "tools/list", {})["tools"]
-    assert {"call_analytics", "list_analytics"} <= {t["name"] for t in tools}
+    assert {"call_app_tool", "list_app_tools"} <= {t["name"] for t in tools}
     return [
         {"type": "function", "function": {
             "name": tool["name"], "description": tool["description"], "parameters": tool["inputSchema"],
@@ -105,10 +105,10 @@ def evaluate(model, client, headers, restricted_headers):
         tools = available_tools(instance, headers)
         restricted_tools = available_tools(instance, restricted_headers)
         args = {"slug": SLUG, "tool": "latest_report", "arguments": {}}
-        positive = rpc(instance, headers, "tools/call", {"name": "call_analytics", "arguments": args})
+        positive = rpc(instance, headers, "tools/call", {"name": "call_app_tool", "arguments": args})
         assert not positive.get("isError"), positive
         assert positive["structuredContent"]["report"]["checks"]["p95_latency_ms"]["value"] == 164
-        denied = rpc(instance, restricted_headers, "tools/call", {"name": "call_analytics", "arguments": args})
+        denied = rpc(instance, restricted_headers, "tools/call", {"name": "call_app_tool", "arguments": args})
         assert denied.get("isError") and "164" not in json.dumps(denied), denied
         # The app route authenticates using browser sessions. Test restricted export access
         # separately from the token-only MCP connection.
@@ -135,8 +135,8 @@ def evaluate(model, client, headers, restricted_headers):
                              answer_tools if condition == "instance_mcp" else [])
                 trace = result["trace"]
                 selected = [
-                    c["arguments"].get("tool") if c["name"] == "call_analytics" else c["name"]
-                    for c in trace if c["name"] in ("call_analytics", "get_report_snapshot")
+                    c["arguments"].get("tool") if c["name"] == "call_app_tool" else c["name"]
+                    for c in trace if c["name"] in ("call_app_tool", "get_report_snapshot")
                 ]
                 expected_calls = [expected_tool] if expected_tool else []
                 row = {**result, "case": label, "condition": condition, "expected": expected,

@@ -18,7 +18,7 @@ SYSTEM = (
 )
 CONDITIONS = ["attached_export", "known_snapshot", "discovered_snapshot"]
 CONTEXT = 4096
-TOOLS = {"snapshot": "get_report_snapshot", "catalog": "list_analytics"}
+TOOLS = {"snapshot": "get_report_snapshot", "catalog": "list_app_tools"}
 SMALL_CASES = [
     ("dated_value", "What was p95 latency in ms on December 29, 2025?", 171),
     ("change", "Subtract p95 latency on December 27 from December 31, 2025. Give the signed change in ms.", -15),
@@ -130,7 +130,7 @@ def run_case(model, local, instance, headers, schemas, condition, question, evid
                     ):
                         result["outcome"] = "client_unavailable"
                         break
-                elif name == "call_analytics":
+                elif name == "call_app_tool":
                     if restricted:
                         raise AssertionError("restricted viewer received an analytical result")
                     result["evidence_read"] = True
@@ -231,13 +231,13 @@ def evaluate(model, owner, headers, viewer_headers, path, *, profile="paired"):
             label, question, expected = LARGE_CASES[-1]
             start = time.monotonic()
             arguments = {"metric": "p95_latency_ms", "start_date": "2026-01-03", "end_date": "2026-01-22"}
-            compared = call(instance, headers, "call_analytics",
+            compared = call(instance, headers, "call_app_tool",
                             {"slug": SLUG, "tool": "compare_report_dates", "arguments": arguments})
             assert not compared.get("isError"), compared
             value = compared["structuredContent"]
             assert (value["start"]["value"], value["end"]["value"], value["difference"]) == (119, 195, expected)
             row = run_case(model, local, instance, headers, {}, "bounded_comparison", question, encode(value), False)
-            row["trace"].append({"name": "call_analytics", "tool": "compare_report_dates", "client_selected": True,
+            row["trace"].append({"name": "call_app_tool", "tool": "compare_report_dates", "client_selected": True,
                                  "arguments": arguments, "start": value["start"]["value"],
                                  "end": value["end"]["value"], "difference": value["difference"]})
             row["seconds"] = round(time.monotonic() - start, 3)

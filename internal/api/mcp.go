@@ -153,7 +153,7 @@ func (s *Server) mcpHandler() http.Handler {
 				}
 				return nil, page, nil
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "list_analytics", Description: "Discover analytical tools explicitly published by apps you have access to. Follow next_offset until null, even if apps is empty.", Annotations: annotations},
+		mcp.AddTool(server, &mcp.Tool{Name: "list_app_tools", Description: "Discover analytical tools explicitly published by apps you have access to. Follow next_offset until null, even if apps is empty.", Annotations: annotations},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in mcpAppQuery) (*mcp.CallToolResult, mcpAnalyticsPage, error) {
 				limit := in.Limit
 				if limit == 0 {
