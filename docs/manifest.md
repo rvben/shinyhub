@@ -211,16 +211,34 @@ inference. See [Publish APIs](apis.md).
 
 ### `[app] mcp`
 
-Set `mcp = true` to declare that the app serves a Streamable HTTP MCP endpoint
-at `/mcp`. The native discovery tool reads this declaration from the serving
-bundle and returns the app's endpoint to callers who can view it. Omission
-means the app does not declare an endpoint. The declaration does not start a
-new server, change app visibility, or grant credentials to the hosted app.
-List explicitly published read-only functions in `mcp_tools`. To offer a
-one-call report export, set `mcp_snapshot_tool` to one of those names. The
-function must accept an empty arguments object and return structured JSON.
-ShinyHub reads the designation from the serving deployment and calls the
-function with the viewer's app identity. See [the instance MCP endpoint](proactive-analytics.md#instance-mcp-endpoint).
+Set `mcp = true` and list function names in `mcp_tools` to publish read-only
+functions through the instance's [MCP endpoint](mcp.md). Clients connect to
+the instance at `/api/mcp`, not to the app; ShinyHub forwards each call to the
+app's own `/mcp` route with the caller's app identity.
+
+```toml
+[app]
+mcp = true
+mcp_tools = ["latest_report", "report_history"]
+mcp_snapshot_tool = "report_history"
+
+[app.mcp_tool_descriptions]
+latest_report = "Latest report or an explicit unavailable status"
+```
+
+- `mcp` declares that the app serves a Streamable HTTP MCP route at `/mcp`.
+  The other keys require it. Omission means the app declares no endpoint.
+- `mcp_tools` names up to 32 published functions (lowercase letters, digits
+  and underscores, starting with a letter). Without it nothing is published;
+  the instance only reports the app's own MCP URL.
+- `mcp_tool_descriptions` optionally describes names listed in `mcp_tools`.
+- `mcp_snapshot_tool` optionally names one `mcp_tools` entry as the app's
+  one-call report export. The function must accept an empty arguments object
+  and return structured JSON.
+
+The declaration does not start a server, change app visibility, or grant
+credentials to the app. ShinyHub reads it from the serving deployment. See
+[publish functions from an app](mcp.md#publish-functions-from-an-app).
 
 ### `[app] command`
 
