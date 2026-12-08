@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.6](https://github.com/rvben/shinyhub/compare/v0.26.5...v0.26.6) - 2026-12-08
+
+### Added
+
+- **mcp**: publish an app's registered read-only tools without a manifest change ([e555825](https://github.com/rvben/shinyhub/commit/e5558256c0b53d769bc846004a1eb5081c264a68))
+
 ## [0.26.5](https://github.com/rvben/shinyhub/compare/v0.26.4...v0.26.5) - 2026-12-08
 
 ### Breaking Changes
