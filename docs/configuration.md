@@ -167,13 +167,9 @@ warning. The snapshot itself needs no sidecars, being a self-contained
 `VACUUM INTO` copy.
 
 A **backup archive** from `shinyhub backup` is a `.tar.gz` containing the
-database plus the apps and app-data trees, and is restored with the command:
-
-```bash
-systemctl stop shinyhub
-shinyhub restore /var/backups/shinyhub-20260819.tar.gz
-systemctl start shinyhub
-```
+database plus the apps and app-data trees. It is restored with
+`shinyhub restore`, run offline as the service account with the service's
+configuration; follow the [restore procedure](backup.md#restore).
 
 The two are not interchangeable: handing a snapshot to `shinyhub restore` is
 rejected, with the move-it-into-place instructions above. Note the difference in

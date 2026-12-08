@@ -59,6 +59,7 @@ nav = [
   ]},
   { "Operate ShinyHub" = [
     { "Configuration" = "configuration.md" },
+    { "Backup and restore" = "backup.md" },
     { "Scaling" = "scaling.md" },
     { "Application performance" = "app-performance.md" },
     { "Isolation" = "isolation.md" },
