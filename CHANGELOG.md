@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.5](https://github.com/rvben/shinyhub/compare/v0.26.4...v0.26.5) - 2026-12-08
+
+### Breaking Changes
+
+- **mcp**: name the instance tools after the manifest key they serve ([6960918](https://github.com/rvben/shinyhub/commit/6960918157aea9cb7577bae185af4fad1984eac8))
+
+### Added
+
+- **server**: add server.mcp to turn the instance MCP endpoint off ([7c95661](https://github.com/rvben/shinyhub/commit/7c95661e6bab13030f773bf278aa08869d106a79))
+
 ## [0.26.4](https://github.com/rvben/shinyhub/compare/v0.26.3...v0.26.4) - 2026-12-08
 
 ### Added
