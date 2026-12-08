@@ -36,7 +36,7 @@ out of date.
 | --- | --- | --- | --- |
 | License | MIT | Apache-2.0 | Proprietary, three tiers |
 | Price | Free | Free | Not published; contact sales |
-| Commercial support | None | Available from the vendor | Included |
+| Commercial support | On request from the maintainer | Available from the vendor | Included |
 | Managed service | None | None documented; the vendor offers assisted deployment | Posit Connect Cloud, a separate hosted product with its own plans |
 | What you run | One Go binary and a SQLite file; for native apps, `uv` or R on the host | A Java 21 application and a container backend | Connect and the runtimes your content uses; Postgres for containerized and multi-server installs, plus shared storage for load balancing or Kubernetes execution |
 | How an app is packaged | Source bundle | Docker image | Source bundle |
@@ -79,7 +79,8 @@ application and proxies that user to it.
   operator ships nine Grafana dashboards. ShinyHub exposes Prometheus metrics, traces, and its own usage
   analytics, and ships no Grafana dashboards.
 - **Commercial support.** Open Analytics sells support and paid feature
-  development. ShinyHub has no paid support.
+  development as a published offering. For ShinyHub, paid support is
+  arranged individually: write to [ruben@am8.nl](mailto:ruben@am8.nl).
 
 ### Where ShinyHub is the better choice
 
@@ -147,8 +148,8 @@ commercial publishing platform for R and Python.
   can run as the signed-in user's own system account.
 - **A vendor behind it.** A commercial license with support, and a managed
   service (Posit Connect Cloud) if you do not want to run servers at all.
-  ShinyHub is offered with no SLA, no support contract, and no managed
-  service.
+  ShinyHub has no SLA and no managed service; paid support is available on
+  request from its maintainer ([ruben@am8.nl](mailto:ruben@am8.nl)), who is one person.
 - **Track record.** Posit publishes customer examples of Connect in production
   at large organizations. ShinyHub is young and maintained by one person.
 
@@ -199,7 +200,8 @@ Stated in one place, so you do not find out later:
   tenants who do not trust each other, use separate hosts, and read
   [Security](security.md) before deciding.
 - No R applications on AWS Fargate.
-- No SLA, no paid support, and no managed service.
+- No SLA and no managed service. Paid support is not a published plan; it
+  is arranged on request with the maintainer ([ruben@am8.nl](mailto:ruben@am8.nl)).
 
 ## Sources
 

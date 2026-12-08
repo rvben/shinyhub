@@ -414,7 +414,8 @@ Docker containers and are proxied per slug.
 ## Status
 
 Active development. ShinyHub is self-hosted and run in production by the
-maintainer, offered with no SLA or support guarantees. It runs single-node on
+maintainer, offered with no SLA or support guarantees. Paid support can be
+arranged on request: write to [ruben@am8.nl](mailto:ruben@am8.nl). It runs single-node on
 SQLite by default; an optional high-availability mode (multiple control-plane
 instances behind a shared Postgres, with an ownership lease and off-host worker
 tiers) is also supported - see
