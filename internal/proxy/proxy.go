@@ -3822,7 +3822,8 @@ routeLookup:
 			p.mu.RUnlock()
 			p.connOpened(slug)
 			defer p.connClosed(slug)
-			p.RecordActivity(slug)
+			// No RecordActivity: a probe is not traffic, so it must not hold
+			// off the idle reaper or hibernation.
 			p.serveBackend(upstream, rec, r, slug)
 			return
 		}
@@ -4158,7 +4159,8 @@ routeLookup:
 		rejectSupportBackendMismatch(rec, r, slug, routedAppID)
 		return
 	}
-	if !isStickyHit {
+	probe := IsPlatformProbe(r.Context())
+	if !isStickyHit && !probe {
 		http.SetCookie(rec, p.routingCookie(r, slug, p.stickyCookieValue(slug, picked.index, picked.deploymentID)))
 	}
 	newConns := picked.activeConns.Add(1)
@@ -4185,7 +4187,11 @@ routeLookup:
 		}
 	}
 
-	p.RecordActivity(slug)
+	// A platform probe only observes: counted as traffic it would wake a
+	// warm-parked replica and postpone hibernation.
+	if !probe {
+		p.RecordActivity(slug)
+	}
 	// Thread the recorder through the request context only while tracing is on
 	// so the transport's body wrapper can attribute a mid-stream read error to
 	// this span. When tracing is off the value is absent and the body is never

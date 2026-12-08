@@ -232,3 +232,57 @@ func TestPlatformProbe_PrefersAWorkerWithoutClients(t *testing.T) {
 		t.Fatalf("the probe was bound to the worker it asked (%d clients)", assigned)
 	}
 }
+
+// A probe answered by a running replica is not traffic: counted as activity it
+// would wake a warm-parked replica (the watcher reads LastSeen as resumed
+// demand) and postpone hibernation. Both pool kinds are checked.
+func TestPlatformProbe_IsNotActivity(t *testing.T) {
+	probe := func(p *Proxy, path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", path, nil)
+		p.ServeHTTP(rec, r.WithContext(WithPlatformProbe(r.Context())))
+		return rec
+	}
+
+	t.Run("replica pool", func(t *testing.T) {
+		srv, got := startEchoBackend(t)
+		p := newIdentityProxy(t, srv.URL, true)
+		rec := probe(p, "/app/demo/mcp")
+		if got() == nil {
+			t.Fatalf("setup: the probe did not reach the replica (status %d)", rec.Code)
+		}
+		if seen := p.LastSeen("demo"); !seen.IsZero() {
+			t.Fatalf("a platform probe was recorded as activity at %s", seen)
+		}
+		if cookies := rec.Result().Cookies(); len(cookies) != 0 {
+			t.Fatalf("the probe was given cookies %v; it is not a client", cookies)
+		}
+		// Control: a visitor is activity.
+		p.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/app/demo/", nil))
+		if p.LastSeen("demo").IsZero() {
+			t.Fatal("control: a visitor was not recorded as activity")
+		}
+	})
+
+	t.Run("elastic pool", func(t *testing.T) {
+		var served atomic.Int32
+		backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served.Add(1) }))
+		defer backend.Close()
+		p := New()
+		p.SetPoolMode("iso", config.IsolationPerSession, 1, 2)
+		p.SetSpawnFunc(func(string, int) {})
+		if err := p.RegisterElasticWorker("iso", 0, backend.URL, nil, 7); err != nil {
+			t.Fatal(err)
+		}
+		if rec := probe(p, "/app/iso/mcp"); served.Load() != 1 {
+			t.Fatalf("setup: the probe did not reach the worker (status %d)", rec.Code)
+		}
+		if seen := p.LastSeen("iso"); !seen.IsZero() {
+			t.Fatalf("a platform probe was recorded as activity at %s", seen)
+		}
+		p.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/app/iso/", nil))
+		if served.Load() != 2 || p.LastSeen("iso").IsZero() {
+			t.Fatal("control: a visitor was not served or not recorded as activity")
+		}
+	})
+}
