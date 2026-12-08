@@ -2027,3 +2027,105 @@ func TestSchedules_RenameForgetsOldNameSeries(t *testing.T) {
 		t.Fatalf("same-name patch reset the schedule's counters:\n%s", scrape())
 	}
 }
+
+// A triggered run's id reaches the caller before the job manager has created
+// the log file and recorded its path, so `schedule run --follow` asks for the
+// stream inside that window. The follower must wait for the log, not be told
+// the run has none.
+func TestSchedules_RunLogs_FollowWaitsForALogNotYetRecorded(t *testing.T) {
+	srv, store, _ := newManagerTestServer(t)
+
+	hash, _ := testHashPassword("pass")
+	_ = store.CreateUser(db.CreateUserParams{Username: "owner", PasswordHash: hash, Role: "developer"})
+	if _, err := store.CreateApp(db.CreateAppParams{Slug: "fetch", Name: "fetch", OwnerID: 1}); err != nil {
+		t.Fatalf("create app: %v", err)
+	}
+	app, _ := store.GetAppBySlug("fetch")
+	token, _ := auth.IssueJWT(1, "owner", "developer", "test-secret")
+	schedID, _ := store.CreateSchedule(db.CreateScheduleParams{
+		AppID: app.ID, Name: "x", CronExpr: "* * * * *", CommandJSON: `["true"]`,
+		Enabled: true, TimeoutSeconds: 10, OverlapPolicy: "skip", MissedPolicy: "skip",
+	})
+	runID, err := store.InsertScheduleRun(db.InsertScheduleRunParams{
+		ScheduleID: schedID, Status: "running", Trigger: "manual", StartedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+
+	// The log is created only after the request has been answered or has been
+	// waiting well past the handler's first look, so a handler that does not
+	// wait has already returned its 404 by then.
+	logPath := filepath.Join(t.TempDir(), "run.log")
+	requestSent := make(chan struct{})
+	go func() {
+		<-requestSent
+		time.Sleep(400 * time.Millisecond)
+		_ = os.WriteFile(logPath, []byte("late-line\n"), 0o644)
+		_ = store.SetScheduleRunLogPath(runID, logPath)
+		time.Sleep(200 * time.Millisecond)
+		exit := 0
+		_ = store.FinishScheduleRun(db.FinishScheduleRunParams{
+			RunID: runID, Status: "succeeded", ExitCode: &exit, FinishedAt: time.Now().UTC(),
+		})
+	}()
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	req, _ := http.NewRequest("GET", fmt.Sprintf("%s/api/apps/fetch/schedules/%d/runs/%d/logs?follow=true", ts.URL, schedID, runID), nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	close(requestSent)
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatalf("GET logs: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s, want the stream once the log exists", resp.StatusCode, body)
+	}
+	if !strings.Contains(string(body), "late-line") {
+		t.Errorf("stream is missing the log written after the request arrived: %q", body)
+	}
+}
+
+// Waiting is only for a run that can still gain a log. A finished run without
+// one is answered at once, as is a one-shot (follow=false) read.
+func TestSchedules_RunLogs_NoWaitWhenNoLogCanAppear(t *testing.T) {
+	srv, store, _ := newManagerTestServer(t)
+
+	hash, _ := testHashPassword("pass")
+	_ = store.CreateUser(db.CreateUserParams{Username: "owner", PasswordHash: hash, Role: "developer"})
+	if _, err := store.CreateApp(db.CreateAppParams{Slug: "fetch", Name: "fetch", OwnerID: 1}); err != nil {
+		t.Fatalf("create app: %v", err)
+	}
+	app, _ := store.GetAppBySlug("fetch")
+	token, _ := auth.IssueJWT(1, "owner", "developer", "test-secret")
+	schedID, _ := store.CreateSchedule(db.CreateScheduleParams{
+		AppID: app.ID, Name: "x", CronExpr: "* * * * *", CommandJSON: `["true"]`,
+		Enabled: true, TimeoutSeconds: 10, OverlapPolicy: "skip", MissedPolicy: "skip",
+	})
+	finished, _ := store.InsertScheduleRun(db.InsertScheduleRunParams{
+		ScheduleID: schedID, Status: "failed", Trigger: "manual", StartedAt: time.Now().UTC(),
+	})
+	running, _ := store.InsertScheduleRun(db.InsertScheduleRunParams{
+		ScheduleID: schedID, Status: "running", Trigger: "manual", StartedAt: time.Now().UTC(),
+	})
+
+	for name, path := range map[string]string{
+		"finished run, follow":  fmt.Sprintf("/api/apps/fetch/schedules/%d/runs/%d/logs?follow=true", schedID, finished),
+		"running run, one-shot": fmt.Sprintf("/api/apps/fetch/schedules/%d/runs/%d/logs?follow=false", schedID, running),
+	} {
+		start := time.Now()
+		rr := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rr, authedRequest(t, "GET", path, nil, token))
+		if rr.Code != http.StatusNotFound {
+			t.Errorf("%s: status=%d, want 404", name, rr.Code)
+		}
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("%s: answered after %s, want an immediate 404", name, took)
+		}
+	}
+}

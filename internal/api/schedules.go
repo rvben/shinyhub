@@ -1186,15 +1186,6 @@ func (s *Server) handleScheduleRunLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	if run.LogPath == "" {
-		writeError(w, http.StatusNotFound, "not found")
-		return
-	}
-	if _, err := os.Stat(run.LogPath); err != nil {
-		writeError(w, http.StatusNotFound, "log file not found")
-		return
-	}
-
 	// follow selects the response shape, mirroring GET /api/apps/{slug}/logs:
 	// follow=false returns a one-shot plain-text body (no SSE framing) for
 	// scripted callers; follow=true (the default) returns an event stream.
@@ -1211,6 +1202,17 @@ func (s *Server) handleScheduleRunLogs(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "follow must be true or false")
 			return
 		}
+	}
+	if follow {
+		run = s.awaitRunLog(r.Context(), run)
+	}
+	if run.LogPath == "" {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if _, err := os.Stat(run.LogPath); err != nil {
+		writeError(w, http.StatusNotFound, "log file not found")
+		return
 	}
 	if !follow {
 		writeLogFilePlain(w, run.LogPath, defaultLogTail)
@@ -1241,6 +1243,50 @@ func (s *Server) handleScheduleRunLogs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// A run row exists, and its id is returned to the caller that triggered it,
+// before the job manager has created the log file and recorded its path. For
+// a run queued behind another under overlap_policy = "queue" that takes as
+// long as the run ahead of it. A follower polls for the log at
+// runLogAppearPollInterval, backing off to runLogAppearPollMax.
+const (
+	runLogAppearPollInterval = 50 * time.Millisecond
+	runLogAppearPollMax      = time.Second
+)
+
+func runLogReady(run *db.ScheduleRun) bool {
+	if run.LogPath == "" {
+		return false
+	}
+	_, err := os.Stat(run.LogPath)
+	return err == nil
+}
+
+// awaitRunLog returns the run once its log file exists. It waits for as long
+// as the run is still starting or running, since an admitted run will execute;
+// a finished run without a log never gains one. When the run ends first or the
+// request is cancelled it returns the latest row, and the caller reports the
+// missing log.
+func (s *Server) awaitRunLog(ctx context.Context, run *db.ScheduleRun) *db.ScheduleRun {
+	interval := runLogAppearPollInterval
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	for !runLogReady(run) && (run.Status == "running" || run.Status == "pending") {
+		select {
+		case <-ctx.Done():
+			return run
+		case <-timer.C:
+			latest, err := s.store.GetScheduleRun(run.ID)
+			if err != nil {
+				return run
+			}
+			run = latest
+			interval = min(interval*2, runLogAppearPollMax)
+			timer.Reset(interval)
+		}
+	}
+	return run
 }
 
 // terminalRunPollInterval is how often a live run-log stream polls the run's
