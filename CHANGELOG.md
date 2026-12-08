@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.4](https://github.com/rvben/shinyhub/compare/v0.26.3...v0.26.4) - 2026-12-08
+
+### Added
+
+- **schedules**: explain a data-refresh quarantine and how to avoid it ([5f59fab](https://github.com/rvben/shinyhub/commit/5f59fab52b19925f6880912d701a730adeda05b5))
+
+### Fixed
+
+- **schedules**: keep a log follower attached until the run's log exists ([d4e845a](https://github.com/rvben/shinyhub/commit/d4e845acbbeb2c11010270695d5d299ac0c93fb1))
+- **ui**: count a failed app as needing attention on the overview ([d58cb65](https://github.com/rvben/shinyhub/commit/d58cb65c8fc2a83b7b78675a247431d4900f7746))
+
 ## [0.26.3](https://github.com/rvben/shinyhub/compare/v0.26.2...v0.26.3) - 2026-12-07
 
 ### Added
