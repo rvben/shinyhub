@@ -1043,12 +1043,16 @@ func (s *Server) buildRouter() chi.Router {
 	csrf := auth.CSRFMiddleware(s.cfg.TrustedProxyNets)
 	// MCP uses POST for read-only RPCs. Keep it outside the mutation fence,
 	// but under the same authentication and CSRF rules as the REST API.
-	r.Group(func(r chi.Router) {
-		r.Use(s.rateLimitAuthFailures)
-		r.Use(s.mcpOAuth(bearer))
-		r.Use(csrf)
-		r.Handle("/api/mcp", s.mcpHandler())
-	})
+	// Registered only when enabled, so server.mcp: false leaves no endpoint
+	// that authenticates callers or advertises OAuth.
+	if s.cfg.Server.MCPEnabled() {
+		r.Group(func(r chi.Router) {
+			r.Use(s.rateLimitAuthFailures)
+			r.Use(s.mcpOAuth(bearer))
+			r.Use(csrf)
+			r.Handle("/api/mcp", s.mcpHandler())
+		})
+	}
 	r.Group(func(r chi.Router) {
 		r.Use(s.rateLimitAuthFailures) // before bearer: observes and throttles its 401s
 		r.Use(bearer)

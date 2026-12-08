@@ -686,6 +686,16 @@ type ServerConfig struct {
 	// believed.
 	AppNav *bool `yaml:"app_nav"`
 
+	// MCP controls whether the instance serves its Model Context Protocol
+	// endpoint at /api/mcp, with the OAuth routes that exist only to sign MCP
+	// clients in. The endpoint is read-only and answers each caller with what
+	// that caller may already see through the REST API.
+	//
+	// On by default. A pointer so an operator who does not want AI clients
+	// connecting to the instance can say so and be believed: set it false and
+	// none of those routes is registered.
+	MCP *bool `yaml:"mcp"`
+
 	// PublicAppAvailability explicitly exposes anonymous availability for these
 	// exact slugs, including private apps. Empty means no central overrides.
 	PublicAppAvailability []string `yaml:"public_app_availability"`
@@ -742,6 +752,12 @@ func (s *ServerConfig) StatusOverlayEnabled() bool {
 // enabled.
 func (s *ServerConfig) AppNavEnabled() bool {
 	return s.AppNav == nil || *s.AppNav
+}
+
+// MCPEnabled reports whether the instance serves its MCP endpoint. Absent
+// means enabled.
+func (s *ServerConfig) MCPEnabled() bool {
+	return s.MCP == nil || *s.MCP
 }
 
 // CompressionEnabled reports whether responses are gzip-encoded for clients
@@ -3086,6 +3102,13 @@ func applyEnvWith(cfg *Config, getConfigEnv func(string) string) error {
 			return fmt.Errorf("SHINYHUB_SERVER_APP_NAV: %w", err)
 		}
 		cfg.Server.AppNav = &b
+	}
+	if v := getConfigEnv("SHINYHUB_SERVER_MCP"); v != "" {
+		b, err := parseBoolEnv(v)
+		if err != nil {
+			return fmt.Errorf("SHINYHUB_SERVER_MCP: %w", err)
+		}
+		cfg.Server.MCP = &b
 	}
 	if v := getConfigEnv("SHINYHUB_SERVER_APP_AVAILABILITY_DEFAULT"); v != "" {
 		cfg.Server.AppAvailabilityDefault = v
