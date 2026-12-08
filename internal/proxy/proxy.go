@@ -3806,6 +3806,27 @@ routeLookup:
 		resumeFn := p.resume
 		warmSpareConsumedFn := p.warmSpareConsumed
 
+		// A platform probe is not a client: it is bound to no worker and takes
+		// no place in the pool. It borrows a worker that is already running.
+		if IsPlatformProbe(r.Context()) {
+			wkr := runningWorkerForProbe(r.Context(), pool)
+			if wkr == nil {
+				p.mu.RUnlock()
+				refusePlatformProbe(rec)
+				return
+			}
+			wkr.activeConns.Add(1)
+			defer wkr.activeConns.Add(-1)
+			replicaIndex, deploymentID, routedAppID = wkr.slotID, wkr.deploymentID, wkr.ownerAppID
+			upstream := wkr.rp
+			p.mu.RUnlock()
+			p.connOpened(slug)
+			defer p.connClosed(slug)
+			p.RecordActivity(slug)
+			p.serveBackend(upstream, rec, r, slug)
+			return
+		}
+
 		_, delegated := delegatedAnalytics(r, slug)
 		cid, isNew := p.clientID(r, slug)
 		if isNew {
@@ -4061,6 +4082,10 @@ routeLookup:
 		// new sessions right now) and shed with Retry-After so a polite
 		// client retries once the drain completes and a fresh slot lands.
 		p.mu.RUnlock()
+		if IsPlatformProbe(r.Context()) {
+			refusePlatformProbe(rec)
+			return
+		}
 		if p.deferStartingCapacity(rec, r, slug) {
 			return
 		}
@@ -4094,6 +4119,12 @@ routeLookup:
 			reason = ReasonPoolDegraded
 		}
 		p.mu.RUnlock()
+		// A probe that finds no room is not demand: it leaves no rejection
+		// for the autoscaler to act on.
+		if IsPlatformProbe(r.Context()) {
+			refusePlatformProbe(rec)
+			return
+		}
 		if reason == ReasonPoolDegraded && p.deferStartingCapacity(rec, r, slug) {
 			return
 		}

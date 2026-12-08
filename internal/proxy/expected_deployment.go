@@ -42,3 +42,27 @@ func delegatedAnalytics(r *http.Request, slug string) (expectedDeployment, bool)
 	pin, ok := r.Context().Value(expectedDeploymentKey{}).(expectedDeployment)
 	return pin, ok && r.Method == http.MethodPost && r.URL.Path == "/app/"+slug+"/mcp"
 }
+
+// runningWorkerForProbe picks the elastic worker a platform probe borrows: the
+// lowest running slot of the expected deployment, a worker without clients
+// before one that holds a visitor's session. Callers hold the pool lock.
+func runningWorkerForProbe(ctx context.Context, pool *backendPool) *replicaBackend {
+	idle := func(w *replicaBackend) bool { return w.assignedClients == 0 }
+	var picked *replicaBackend
+	for _, w := range pool.workers {
+		if w == nil || w.status != workerRunning || w.draining.Load() || !matchesExpectedDeployment(ctx, w) {
+			continue
+		}
+		if picked == nil || idle(w) && !idle(picked) || idle(w) == idle(picked) && w.slotID < picked.slotID {
+			picked = w
+		}
+	}
+	return picked
+}
+
+// refusePlatformProbe answers a probe the platform could not pass to the app.
+// It is recorded nowhere: a probe is not demand.
+func refusePlatformProbe(w http.ResponseWriter) {
+	w.Header().Set("X-Shinyhub-Reject", string(ReasonAppNotReady))
+	http.Error(w, "App is not ready", http.StatusServiceUnavailable)
+}
