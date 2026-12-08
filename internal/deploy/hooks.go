@@ -72,6 +72,14 @@ type AppSettings struct {
 	// MCP declares an application-owned Streamable HTTP endpoint at /mcp.
 	// Only the serving bundle may advertise it.
 	MCP bool `toml:"mcp,omitempty"`
+	// MCPOptOut records that the manifest wrote mcp = false, as distinct from
+	// leaving the key out. Only a written false keeps the server from
+	// publishing the functions the app registered when the operator has
+	// turned automatic publication on.
+	MCPOptOut bool `toml:"-" json:"-"`
+	// MCPToolsListed records that the manifest wrote mcp_tools, even as an
+	// empty list: a written list is the whole of what the app publishes.
+	MCPToolsListed bool `toml:"-" json:"-"`
 	// MCPTools explicitly publishes read-only analytical tool names from this bundle.
 	MCPTools            []string          `toml:"mcp_tools,omitempty"`
 	MCPSnapshotTool     string            `toml:"mcp_snapshot_tool,omitempty"`
@@ -393,6 +401,22 @@ func parseManifest(data []byte, allowEntitlements bool) (*Manifest, error) {
 			return nil, fmt.Errorf("manifest [entitlements]: %w", err)
 		}
 	}
+	// The decoder matches key names without regard to case, so the written
+	// keys are looked up the same way. Two spellings of one key would leave
+	// its value to chance.
+	written := map[string]int{}
+	for _, key := range meta.Keys() {
+		if len(key) == 2 && strings.EqualFold(key[0], "app") {
+			written[strings.ToLower(key[1])]++
+		}
+	}
+	for _, name := range []string{"mcp", "mcp_tools"} {
+		if written[name] > 1 {
+			return nil, fmt.Errorf("app.%s is written more than once; key names are matched without regard to case", name)
+		}
+	}
+	m.App.MCPOptOut = written["mcp"] == 1 && !m.App.MCP
+	m.App.MCPToolsListed = written["mcp_tools"] == 1
 	if meta.IsDefined("app", "env") && meta.Type("app", "env") != "Hash" {
 		return nil, fmt.Errorf("app.env must be a table of strings")
 	}

@@ -54,11 +54,12 @@ func TestMCPAnalyticsRejectsIncompleteUpstreamResponses(t *testing.T) {
 		{"truncated", valid[:len(valid)-1], "application/json", 200, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Server{cfg: &config.Config{}, store: store, analyticsHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			s := &Server{cfg: &config.Config{}, store: store}
+			s.SetAnalyticsHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", tc.media)
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
-			})}
+			}))
 			u := &auth.ContextUser{ID: owner.ID, Role: "developer"}
 			target, err := s.authorizedAnalyticsTarget(u, "metrics")
 			if err != nil {

@@ -1630,6 +1630,13 @@ func (p *Proxy) deferStartingCapacity(w http.ResponseWriter, r *http.Request, sl
 // wait page (auto-refresh, no give-up, no wake); anything else fires the wake
 // trigger and gets the auto-retrying loading page (the normal cold-start path).
 func (p *Proxy) serveMissPage(w http.ResponseWriter, r *http.Request, slug string, trigger func(context.Context, string)) {
+	// A platform probe asked the app a question; a page of the platform's is
+	// not the app's answer, and the probe never asks for capacity.
+	if IsPlatformProbe(r.Context()) {
+		w.Header().Set("X-Shinyhub-Reject", string(ReasonAppNotReady))
+		http.Error(w, "App is not ready", http.StatusServiceUnavailable)
+		return
+	}
 	if sr, ok := w.(*statusRecorder); ok {
 		sr.fallbackReason = "replica-starting"
 		if sr.proxyErr != nil {
@@ -3715,6 +3722,10 @@ routeLookup:
 	p.mu.RLock()
 	pool := p.pools[slug]
 	trigger := p.wakeTrigger
+	if IsPlatformProbe(r.Context()) {
+		// A platform probe only observes: it never asks for capacity.
+		trigger = nil
+	}
 	if pool == nil || !poolHasAny(pool) {
 		p.mu.RUnlock()
 		// When the slug is confidently unknown, return a real 404 instead of
@@ -3724,6 +3735,14 @@ routeLookup:
 		// slugConfidentlyUnknown for the fail-open rationale.
 		if p.slugConfidentlyUnknown(slug) {
 			p.writeUnknownApp(rec, r, slug)
+			return
+		}
+		// A platform probe only observes: an app that stopped serving since the
+		// caller looked stays asleep. The header marks the refusal as the
+		// platform's, not the app's.
+		if IsPlatformProbe(r.Context()) {
+			rec.Header().Set("X-Shinyhub-Reject", string(ReasonAppNotReady))
+			http.Error(rec, "App is not running", http.StatusServiceUnavailable)
 			return
 		}
 		// Hold the request during the wake: trigger the wake and wait up to the

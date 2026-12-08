@@ -40,7 +40,8 @@ AI client --> /api/mcp (ShinyHub) --> /app/<slug>/mcp (the app)
 
 An app's manifest names its published functions in `mcp_tools`. The instance
 tools `list_app_tools`, `describe_app_tool` and `call_app_tool` list, describe
-and call exactly those functions.
+and call exactly those functions. An operator can instead have the server
+[publish what each app registered](#publish-without-a-manifest-change).
 
 ## Connect a client
 
@@ -106,7 +107,7 @@ the normal CSRF requirements.
 | `call_app_tool` | `slug`, `tool`, optional `arguments` object | The published function's structured result, including any source metadata it supplies |
 | `get_report_snapshot` | `slug` | The app's designated structured report export |
 | `schedule_status` | `slug` | Schedule names, enabled flags and the last run and success timestamps |
-| `app_mcp_endpoint` | `slug` | The app's own MCP URL for the serving bundle, or an explicit unavailable or not-declared result |
+| `app_mcp_endpoint` | `slug` | The app's own MCP URL for the serving bundle with `status` `declared` (from its manifest) or `discovered` (from [automatic publication](#publish-without-a-manifest-change)), or an explicit `unavailable` or `not_declared` result |
 
 ### Who can see what
 
@@ -192,7 +193,9 @@ latest_report = "Latest report or an explicit unavailable status"
 | `mcp_snapshot_tool` | Optional. One of the `mcp_tools` names, returned by `get_report_snapshot`. The function must accept an empty arguments object and return structured JSON. |
 
 `mcp = true` without `mcp_tools` publishes nothing through the instance
-endpoint. It only lets `app_mcp_endpoint` report the app's own MCP URL.
+endpoint. It only lets `app_mcp_endpoint` report the app's own MCP URL. (With
+[`server.mcp_auto_publish`](#publish-without-a-manifest-change) on, such an
+app publishes the read-only functions it registered.)
 
 The declaration does not start a server, change app visibility, or grant
 credentials to the app. The app itself must serve `/mcp`, and that route must:
@@ -205,6 +208,62 @@ credentials to the app. The app itself must serve `/mcp`, and that route must:
 
 The Python and R helper packages below serve a conforming route and produce
 the manifest values for you.
+
+### Publish without a manifest change
+
+Listing every function in every app's manifest means one change per app. An
+operator can instead let ShinyHub publish what each app already registered:
+
+```yaml
+server:
+  mcp_auto_publish: true   # SHINYHUB_SERVER_MCP_AUTO_PUBLISH
+```
+
+Off by default. With it on, ShinyHub asks each running app once per
+deployment which tools its `/mcp` route offers, stores the answer, and
+publishes the ones the app marks read-only (`readOnlyHint`, which the Python
+and R helpers below set on every function they register). An app that serves
+the route needs no manifest key at all.
+
+- **The manifest still decides when it speaks.** An app that writes
+  `mcp_tools` publishes exactly that list, and an empty list publishes
+  nothing. An app that writes `mcp = false` publishes nothing. Automatic
+  publication applies only to apps that say neither.
+- **Only read-only tools.** A tool without `readOnlyHint: true` is never
+  published this way, and neither is one whose name a manifest would reject.
+  At most 32 are published per app, in name order. `readOnlyHint` is the
+  app's own claim: ShinyHub does not inspect what a function does. An app
+  with nothing to publish stays `not_declared`.
+- **The app is asked by nobody in particular.** The question carries no
+  identity headers, even on an app with identity forwarding on, so what is
+  published is the catalog the app shows an anonymous caller. An app that
+  lists tools only for an identified user publishes them through its
+  manifest instead.
+- **A sleeping app is never woken to be asked.** ShinyHub asks an app only
+  while it is already running, so a hibernated app is listed after its next
+  visit, and listing tools never wakes anything. Apps that were deployed
+  before the setting was turned on are picked up the same way, with no
+  redeploy. An app with `worker_isolation` set to `grouped` or `per_session`
+  is asked only while one of its workers is running, and the question is
+  placed like any new client: it can take a spare worker, which the app then
+  replaces as it would for a visitor.
+- **Each deployment answers for itself.** A new deployment publishes nothing
+  until it has been asked, usually within a minute of starting. A rollback
+  publishes what the rolled-back deployment registered.
+- **No report snapshot.** `get_report_snapshot` needs `mcp_snapshot_tool`,
+  which only a manifest can name.
+
+Who may call a function is unchanged: the same explicit access to the app as
+for a listed function. What changes is who decides to publish. With the
+setting on, registering a read-only function in app code publishes it to
+every user with explicit access to that app, with no manifest line to review, so turn
+it on only where app authors are trusted to make that call.
+
+An app whose route gives no definite answer (it errors or times out) is asked
+a few more times with growing pauses and then left alone until it is
+redeployed or the server restarts. The server log names the app. A catalog
+that the app serves in pages is read up to 8 pages; the log says when tools
+beyond that were left out.
 
 ### Python Shiny
 

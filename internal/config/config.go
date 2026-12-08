@@ -696,6 +696,17 @@ type ServerConfig struct {
 	// none of those routes is registered.
 	MCP *bool `yaml:"mcp"`
 
+	// MCPAutoPublish publishes, for every app, the read-only functions the
+	// app itself registered on its /mcp route, without a manifest naming
+	// them. The server asks a running app once per deployment and stores the
+	// answer, so listing never wakes an app.
+	//
+	// Off by default: with it on, registering a function in app code is
+	// enough to publish it to every user with access to the app, with no
+	// manifest line for anyone to review. A manifest that lists mcp_tools
+	// still decides for its app, and one that sets mcp = false opts out.
+	MCPAutoPublish bool `yaml:"mcp_auto_publish"`
+
 	// PublicAppAvailability explicitly exposes anonymous availability for these
 	// exact slugs, including private apps. Empty means no central overrides.
 	PublicAppAvailability []string `yaml:"public_app_availability"`
@@ -3109,6 +3120,13 @@ func applyEnvWith(cfg *Config, getConfigEnv func(string) string) error {
 			return fmt.Errorf("SHINYHUB_SERVER_MCP: %w", err)
 		}
 		cfg.Server.MCP = &b
+	}
+	if v := getConfigEnv("SHINYHUB_SERVER_MCP_AUTO_PUBLISH"); v != "" {
+		b, err := parseBoolEnv(v)
+		if err != nil {
+			return fmt.Errorf("SHINYHUB_SERVER_MCP_AUTO_PUBLISH: %w", err)
+		}
+		cfg.Server.MCPAutoPublish = b
 	}
 	if v := getConfigEnv("SHINYHUB_SERVER_APP_AVAILABILITY_DEFAULT"); v != "" {
 		cfg.Server.AppAvailabilityDefault = v

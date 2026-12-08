@@ -191,6 +191,29 @@ func (p *Proxy) HasServingBackends(slug string) bool {
 	return false
 }
 
+// HasRunningBackends reports whether the serving pool can answer a request
+// now without starting or thawing anything: a registered replica, or an
+// elastic worker that is up. A frozen spare is not running.
+func (p *Proxy) HasRunningBackends(slug string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	pool := p.pools[slug]
+	if pool == nil {
+		return false
+	}
+	for _, worker := range pool.workers {
+		if worker != nil && worker.status == workerRunning && !worker.draining.Load() {
+			return true
+		}
+	}
+	for _, rep := range pool.replicas {
+		if rep != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // EnsureServingGeneration attaches verified durable authority to an idle pool.
 // It never overrides a different published generation or runtime mode.
 func (p *Proxy) EnsureServingGeneration(slug string, deploymentID int64, mode config.WorkerIsolationMode) error {

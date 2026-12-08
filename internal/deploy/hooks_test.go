@@ -1318,6 +1318,51 @@ func TestManifestMCPTools(t *testing.T) {
 	}
 }
 
+// An omitted mcp key and mcp = false both leave App.MCP false; only the
+// written false is a decision.
+func TestManifestMCPOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		optOut      bool
+		listed      bool
+	}{
+		{"omitted", "[app]\nreplicas=1", false, false},
+		{"no app table", "", false, false},
+		{"written false", "[app]\nmcp=false", true, false},
+		{"written true", "[app]\nmcp=true", false, false},
+		{"true with tools", "[app]\nmcp=true\nmcp_tools=['latest_report']", false, true},
+		{"true with an empty list", "[app]\nmcp=true\nmcp_tools=[]", false, true},
+		// The decoder accepts any casing of a key, so each must count.
+		{"false in another casing", "[app]\nMCP=false", true, false},
+		{"table in another casing", "[APP]\nMcp=false", true, false},
+		{"list in another casing", "[app]\nmcp=true\nMCP_Tools=[]", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := ParseManifest([]byte(tc.input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.App.MCPOptOut != tc.optOut {
+				t.Fatalf("MCPOptOut = %v, want %v", m.App.MCPOptOut, tc.optOut)
+			}
+			if m.App.MCPToolsListed != tc.listed {
+				t.Fatalf("MCPToolsListed = %v, want %v", m.App.MCPToolsListed, tc.listed)
+			}
+		})
+	}
+}
+
+func TestManifestMCPKeyWrittenTwiceIsRejected(t *testing.T) {
+	for _, input := range []string{
+		"[app]\nmcp = false\nMCP = true\n",
+		"[app]\nmcp = true\nmcp_tools = []\nMCP_TOOLS = ['latest_report']\n",
+	} {
+		if _, err := ParseManifest([]byte(input)); err == nil || !strings.Contains(err.Error(), "written more than once") {
+			t.Errorf("%q: error = %v, want the repeated key rejected", input, err)
+		}
+	}
+}
+
 func TestLoadManifest_ScheduleOnFailure(t *testing.T) {
 	load := func(t *testing.T, body string) (*Manifest, error) {
 		t.Helper()
