@@ -244,9 +244,11 @@ the route needs no manifest key at all.
   visit, and listing tools never wakes anything. Apps that were deployed
   before the setting was turned on are picked up the same way, with no
   redeploy. An app with `worker_isolation` set to `grouped` or `per_session`
-  is asked only while one of its workers is running, and the question is
-  placed like any new client: it can take a spare worker, which the app then
-  replaces as it would for a visitor.
+  is asked only while one of its workers is running. The question goes to a
+  worker that is already up, one without visitors where there is one, and
+  takes no place in the pool: it starts no worker, resumes none and uses up
+  no spare. The answer is published for the whole deployment, so tool names
+  and descriptions must not depend on the session a worker is serving.
 - **Each deployment answers for itself.** A new deployment publishes nothing
   until it has been asked, usually within a minute of starting. A rollback
   publishes what the rolled-back deployment registered.

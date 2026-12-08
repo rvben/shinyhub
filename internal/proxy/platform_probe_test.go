@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,5 +139,96 @@ func TestHasRunningBackends(t *testing.T) {
 	}
 	if !p.HasRunningBackends("live") {
 		t.Fatal("a running elastic worker is not running")
+	}
+}
+
+// A probe of an isolated app is no client: it borrows a running worker and
+// leaves the pool as it found it.
+func TestPlatformProbe_TakesNoElasticWorker(t *testing.T) {
+	var served atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served.Add(1) }))
+	defer backend.Close()
+
+	spawned := make(chan int, 4)
+	p := New()
+	p.SetPoolMode("iso", config.IsolationPerSession, 1, 2)
+	p.SetSpawnFunc(func(_ string, slot int) { spawned <- slot })
+
+	// No worker is running yet: the probe is refused and starts nothing.
+	probe := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/app/iso/mcp", nil)
+		p.ServeHTTP(rec, r.WithContext(WithPlatformProbe(r.Context())))
+		return rec
+	}
+	if rec := probe(); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("X-Shinyhub-Reject") != string(ReasonAppNotReady) {
+		t.Fatalf("probe of an idle pool = %d, reject %q", rec.Code, rec.Header().Get("X-Shinyhub-Reject"))
+	}
+
+	// One worker, taken by a visitor; a second slot is free.
+	if err := p.RegisterElasticWorker("iso", 0, backend.URL, nil, 7); err != nil {
+		t.Fatal(err)
+	}
+	visitor := httptest.NewRecorder()
+	p.ServeHTTP(visitor, httptest.NewRequest("GET", "/app/iso/", nil))
+	if served.Load() != 1 {
+		t.Fatalf("setup: the visitor was not served by the worker (status %d)", visitor.Code)
+	}
+
+	rec := probe()
+	if rec.Code != http.StatusOK || served.Load() != 2 {
+		t.Fatalf("probe = %d, served %d; want the running worker to answer", rec.Code, served.Load())
+	}
+	if cookies := rec.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("the probe was given cookies %v; it is not a client", cookies)
+	}
+	select {
+	case slot := <-spawned:
+		t.Fatalf("a platform probe started worker %d", slot)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Control: a second visitor does take the free slot.
+	p.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/app/iso/", nil))
+	select {
+	case <-spawned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("control: a new visitor did not start a worker")
+	}
+}
+
+// Where a worker without clients is running, the probe asks that one rather
+// than a worker holding a visitor's session, and leaves it unassigned.
+func TestPlatformProbe_PrefersAWorkerWithoutClients(t *testing.T) {
+	var busy, idle atomic.Int32
+	busyBackend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { busy.Add(1) }))
+	defer busyBackend.Close()
+	idleBackend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { idle.Add(1) }))
+	defer idleBackend.Close()
+
+	p := New()
+	p.SetPoolMode("iso", config.IsolationPerSession, 1, 3)
+	p.SetSpawnFunc(func(string, int) {})
+	if err := p.RegisterElasticWorker("iso", 0, busyBackend.URL, nil, 7); err != nil {
+		t.Fatal(err)
+	}
+	p.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/app/iso/", nil))
+	if busy.Load() != 1 {
+		t.Fatal("setup: the visitor was not served by worker 0")
+	}
+	if err := p.RegisterElasticWorker("iso", 1, idleBackend.URL, nil, 7); err != nil {
+		t.Fatal(err)
+	}
+
+	r := httptest.NewRequest("POST", "/app/iso/mcp", nil)
+	p.ServeHTTP(httptest.NewRecorder(), r.WithContext(WithPlatformProbe(r.Context())))
+	if busy.Load() != 1 || idle.Load() != 1 {
+		t.Fatalf("probe went to the visitor's worker (busy %d, idle %d)", busy.Load(), idle.Load())
+	}
+	p.mu.RLock()
+	assigned := p.pools["iso"].workers[1].assignedClients
+	p.mu.RUnlock()
+	if assigned != 0 {
+		t.Fatalf("the probe was bound to the worker it asked (%d clients)", assigned)
 	}
 }

@@ -406,8 +406,13 @@ func parseManifest(data []byte, allowEntitlements bool) (*Manifest, error) {
 	// its value to chance.
 	written := map[string]int{}
 	for _, key := range meta.Keys() {
-		if len(key) == 2 && strings.EqualFold(key[0], "app") {
-			written[strings.ToLower(key[1])]++
+		if len(key) != 2 || !strings.EqualFold(key[0], "app") {
+			continue
+		}
+		for _, name := range []string{"mcp", "mcp_tools"} {
+			if strings.EqualFold(key[1], name) {
+				written[name]++
+			}
 		}
 	}
 	for _, name := range []string{"mcp", "mcp_tools"} {

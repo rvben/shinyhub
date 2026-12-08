@@ -1352,10 +1352,22 @@ func TestManifestMCPOptOut(t *testing.T) {
 	}
 }
 
+func TestManifestMCPToolsListedUnderAFoldedSpelling(t *testing.T) {
+	m, err := ParseManifest([]byte("[app]\nmcp = true\n\"mcp_tool\u017f\" = []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.App.MCPToolsListed {
+		t.Fatal("a key the decoder read as mcp_tools was not counted as written")
+	}
+}
+
 func TestManifestMCPKeyWrittenTwiceIsRejected(t *testing.T) {
 	for _, input := range []string{
 		"[app]\nmcp = false\nMCP = true\n",
 		"[app]\nmcp = true\nmcp_tools = []\nMCP_TOOLS = ['latest_report']\n",
+		// U+017F folds to "s": the decoder reads it as mcp_tools.
+		"[app]\nmcp = true\nmcp_tools = ['latest_report']\n\"mcp_tool\u017f\" = []\n",
 	} {
 		if _, err := ParseManifest([]byte(input)); err == nil || !strings.Contains(err.Error(), "written more than once") {
 			t.Errorf("%q: error = %v, want the repeated key rejected", input, err)

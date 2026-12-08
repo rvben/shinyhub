@@ -160,12 +160,15 @@ func (t analyticsTarget) rpc(ctx context.Context, u *auth.ContextUser, name, met
 	return t.request(ctx, u, name, method, params)
 }
 
+// mcpAppCallTimeout bounds one instance tool call into an app.
+const mcpAppCallTimeout = 30 * time.Second
+
 // request sends one JSON-RPC request on behalf of the published tool name.
 func (t analyticsTarget) request(ctx context.Context, u *auth.ContextUser, name, method string, params map[string]any) (json.RawMessage, error) {
 	if !slices.Contains(t.Tools, name) {
 		return nil, errToolUnavailable
 	}
-	reply, err := appRPC(ctx, t.handler, u, t.app, t.deploymentID, method, params, 30*time.Second)
+	reply, err := appRPC(ctx, t.handler, u, t.app, t.deploymentID, method, params, mcpAppCallTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +185,9 @@ func (t analyticsTarget) request(ctx context.Context, u *auth.ContextUser, name,
 // inputSchema reads one published tool's input schema from the app's tool
 // catalog. The tool can sit on any page that discovery reads.
 func (t analyticsTarget) inputSchema(ctx context.Context, u *auth.ContextUser, tool string) (json.RawMessage, error) {
+	// One call, one time limit, however many pages it reads.
+	ctx, cancel := context.WithTimeout(ctx, mcpAppCallTimeout)
+	defer cancel()
 	cursor := ""
 	for range mcpDiscoveryMaxPages {
 		params := map[string]any{}

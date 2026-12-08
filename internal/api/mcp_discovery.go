@@ -87,18 +87,25 @@ func readMCPToolsPage(reply appRPCReply) (outcome mcpProbeOutcome, tools []mcpLi
 	case reply.media != "application/json":
 		return mcpProbeAbsent, nil, ""
 	}
-	var msg struct {
-		JSONRPC string
-		Error   *struct{ Code int }
-		Result  json.RawMessage
+	// A body that is not JSON at all can be a reply cut short; valid JSON that
+	// is no JSON-RPC message is another kind of route. Members are read by
+	// their exact names, as in mcpListedTool.
+	if !json.Valid(reply.body) {
+		return mcpProbeRetry, nil, ""
 	}
-	if json.Unmarshal(reply.body, &msg) != nil || msg.JSONRPC != "2.0" {
+	// Values are compared once decoded, so an escaped or differently written
+	// spelling of the same string or number reads the same.
+	var msg map[string]json.RawMessage
+	var version string
+	if json.Unmarshal(reply.body, &msg) != nil || json.Unmarshal(msg["jsonrpc"], &version) != nil || version != "2.0" {
 		return mcpProbeAbsent, nil, ""
 	}
-	if msg.Error != nil {
+	if msg["error"] != nil {
 		// Method not found is the route saying it has no catalog. Any other
 		// error can be a server that is still starting up.
-		if msg.Error.Code == -32601 {
+		var rpcErr map[string]json.RawMessage
+		var code float64
+		if json.Unmarshal(msg["error"], &rpcErr) == nil && json.Unmarshal(rpcErr["code"], &code) == nil && code == -32601 {
 			return mcpProbeAbsent, nil, ""
 		}
 		return mcpProbeRetry, nil, ""
@@ -106,7 +113,7 @@ func readMCPToolsPage(reply appRPCReply) (outcome mcpProbeOutcome, tools []mcpLi
 	// A result without a tools array is not an answer to tools/list, so it
 	// settles nothing.
 	var page map[string]json.RawMessage
-	if json.Unmarshal(msg.Result, &page) != nil || page["tools"] == nil ||
+	if json.Unmarshal(msg["result"], &page) != nil || page["tools"] == nil ||
 		json.Unmarshal(page["tools"], &tools) != nil || tools == nil {
 		return mcpProbeRetry, nil, ""
 	}
@@ -120,10 +127,18 @@ func readMCPToolsPage(reply appRPCReply) (outcome mcpProbeOutcome, tools []mcpLi
 // read-only are kept: a client is told every published tool is read-only, so
 // anything else stays private.
 func selectMCPTools(listed []mcpListedTool) []db.MCPDiscoveredTool {
+	// A call names a tool and nothing else, so a name that is listed more than
+	// once is published only if every entry under it is read-only.
+	writes := make(map[string]bool)
+	for _, tool := range listed {
+		if !tool.ReadOnly {
+			writes[tool.Name] = true
+		}
+	}
 	seen := make(map[string]bool, len(listed))
 	tools := make([]db.MCPDiscoveredTool, 0, len(listed))
 	for _, tool := range listed {
-		if !tool.ReadOnly || seen[tool.Name] || !mcpDiscoveredToolName.MatchString(tool.Name) {
+		if writes[tool.Name] || seen[tool.Name] || !mcpDiscoveredToolName.MatchString(tool.Name) {
 			continue
 		}
 		seen[tool.Name] = true

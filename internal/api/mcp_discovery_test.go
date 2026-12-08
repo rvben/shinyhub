@@ -397,6 +397,16 @@ func TestClassifyMCPDiscovery(t *testing.T) {
 		{"a page instead of JSON-RPC", reply(200, "text/html", "<html>"), mcpProbeAbsent, nil},
 		{"method not found", reply(200, "application/json", `{"jsonrpc":"2.0","id":1,"error":{"code":-32601}}`), mcpProbeAbsent, nil},
 		{"an error the app may not repeat", reply(200, "application/json", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603}}`), mcpProbeRetry, nil},
+		{"a second result under another spelling", reply(200, "application/json",
+			`{"jsonrpc":"2.0","id":1,"result":{"tools":[]},"Result":{"tools":[{"name":"smuggled","annotations":{"readOnlyHint":true}}]}}`),
+			mcpProbeDiscovered, nil},
+		{"a version written with an escape", reply(200, "application/json", `{"jsonrpc":"2\u002e0","id":1,"result":{"tools":[{"name":"summary","annotations":{"readOnlyHint":true}}]}}`),
+			mcpProbeDiscovered, []string{"summary"}},
+		{"method not found written as a decimal", reply(200, "application/json", `{"jsonrpc":"2.0","id":1,"error":{"code":-32601.0,"message":"no"}}`), mcpProbeAbsent, nil},
+		{"a reply cut short", reply(200, "application/json", `{"jsonrpc":"2.0","id":1,"result":{"tools":[`), mcpProbeRetry, nil},
+		{"one name listed as a write and as a read", reply(200, "application/json", list(
+			`{"name":"refresh","annotations":{"readOnlyHint":false}},{"name":"refresh","annotations":{"readOnlyHint":true}},{"name":"summary","annotations":{"readOnlyHint":true}},{"name":"summary","annotations":{"readOnlyHint":true}}`)),
+			mcpProbeDiscovered, []string{"summary"}},
 		{"a result that is not a tool list", reply(200, "application/json", `{"jsonrpc":"2.0","id":1,"result":{}}`), mcpProbeRetry, nil},
 		{"tools that are not a list", reply(200, "application/json", `{"jsonrpc":"2.0","id":1,"result":{"tools":null}}`), mcpProbeRetry, nil},
 		{"annotations under another spelling", reply(200, "application/json", list(
@@ -630,5 +640,34 @@ func TestMCPDiscovery_StateOutlivesAnOwnershipTerm(t *testing.T) {
 	}
 	if f.srv.mcpDiscovery.states[-1] == nil {
 		t.Fatal("a new ownership term forgot which routes had used up their attempts")
+	}
+}
+
+func TestMCPDiscovery_DescribingAcrossPagesKeepsOneTimeLimit(t *testing.T) {
+	f := newMCPDiscoveryFixture(t)
+	f.deploy("v1", "")
+	catalog := pagedCatalog(t, map[string][2]string{
+		"":   {`{"name":"first","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}}`, "p2"},
+		"p2": {`{"name":"summary","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}}`, ""},
+	})
+	f.respond = catalog
+	f.tick(time.Now())
+
+	var deadlines []time.Time
+	f.respond = func(w http.ResponseWriter, r *http.Request) {
+		deadline, _ := r.Context().Deadline()
+		deadlines = append(deadlines, deadline)
+		time.Sleep(5 * time.Millisecond)
+		catalog(w, r)
+	}
+	target, err := f.srv.authorizedAnalyticsTarget(f.owner, "metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.inputSchema(context.Background(), f.owner, "summary"); err != nil {
+		t.Fatal(err)
+	}
+	if len(deadlines) != 2 || deadlines[0].IsZero() || !deadlines[0].Equal(deadlines[1]) {
+		t.Fatalf("page deadlines = %v; every page of one call shares its time limit", deadlines)
 	}
 }
