@@ -73,7 +73,7 @@ func applyIdentityHeaders(req *http.Request, pool *backendPool, slug string, own
 	if _, delegated := delegatedAnalytics(req, slug); delegated {
 		req.Header.Set("X-Shinyhub-Analytics-Call", "1")
 	}
-	if !pool.identityHeaders.Load() {
+	if !pool.identityHeaders.Load() || IsPlatformProbe(req.Context()) {
 		return
 	}
 	user := auth.UserFromContext(req.Context())

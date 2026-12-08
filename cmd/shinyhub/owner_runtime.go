@@ -393,6 +393,8 @@ func (r *ownerRuntime) run(octx context.Context, epoch int64) {
 	// its WAL checkpoint and planner statistics belong with the owner loops.
 	startLoop(func() { runSQLiteMaintenance(octx, store, cfg.Maintenance.Interval) })
 	startLoop(func() { srv.RunDevelopmentAppReaper(octx, time.Minute) })
+	// Returns at once unless server.mcp_auto_publish is on.
+	startLoop(func() { srv.RunMCPToolDiscovery(octx, 0) })
 	// Restore serving floors independently of optional frozen warm-wake.
 	// Sequence the two passes so frozen restoration cannot claim a serving app.
 	startLoop(func() {

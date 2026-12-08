@@ -685,6 +685,21 @@ MCP clients stop working. Apps are unchanged: a manifest that declares
 `mcp = true` still deploys, and the app keeps serving its own `/mcp` route to
 visitors who can open it.
 
+```yaml
+server:
+  mcp_auto_publish: true   # SHINYHUB_SERVER_MCP_AUTO_PUBLISH
+```
+
+Off by default. With it on, an app no longer has to list its functions in its
+manifest: ShinyHub asks each running app once per deployment which tools its
+`/mcp` route offers and publishes the read-only ones. A manifest that lists
+`mcp_tools` still decides for its app, and `mcp = false` opts an app out.
+Registering a function in app code then publishes it to every user with
+explicit access to the app, so enable it only where app authors are trusted
+with that.
+It has no effect while `server.mcp` is `false`. See
+[publish without a manifest change](mcp.md#publish-without-a-manifest-change).
+
 ## Response compression
 
 R and Python Shiny serve their pages and dependencies uncompressed. A typical

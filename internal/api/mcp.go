@@ -72,8 +72,49 @@ type mcpEndpoint struct {
 	Descriptions map[string]string `json:"descriptions,omitempty"`
 }
 
-// Read the published bundle only. A missing or unreadable bundle cannot
-// establish that an app has opted out.
+// servingManifest reads the manifest of a deployment's bundle. ok is false
+// when the bundle or its manifest cannot be read, which establishes nothing
+// about the app; a nil manifest with ok true means the bundle has none.
+func servingManifest(dep *db.Deployment) (manifest *deploy.Manifest, ok bool) {
+	root, err := os.OpenRoot(dep.BundleDir)
+	if err != nil {
+		return nil, false
+	}
+	defer root.Close()
+	info, err := root.Lstat(deploy.ManifestFilename)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, true
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil, false
+	}
+	f, err := root.Open(deploy.ManifestFilename)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil || len(data) > 1<<20 {
+		return nil, false
+	}
+	manifest, err = deploy.ParseManifest(data)
+	if err != nil {
+		return nil, false
+	}
+	return manifest, true
+}
+
+// manifestGovernsMCP reports whether the manifest alone decides what the app
+// publishes: it wrote an mcp_tools list (an empty one publishes nothing), or
+// it wrote mcp = false. Automatic publication never adds to or overrides
+// either.
+func manifestGovernsMCP(manifest *deploy.Manifest) bool {
+	return manifest != nil && (manifest.App.MCPOptOut || manifest.App.MCPToolsListed)
+}
+
+// appMCPEndpoint reports what the serving deployment publishes, from its
+// bundle and the stored answer of its MCP route. It never contacts the app.
+// A missing or unreadable bundle cannot establish that an app has opted out.
 func (s *Server) appMCPEndpoint(app *db.App) (mcpEndpoint, error) {
 	unavailable := mcpEndpoint{Status: "unavailable"}
 	dep, err := s.store.GetServingDeployment(app.ID)
@@ -86,35 +127,33 @@ func (s *Server) appMCPEndpoint(app *db.App) (mcpEndpoint, error) {
 	if dep.Status != db.DeploymentSucceeded {
 		return unavailable, nil
 	}
-	root, err := os.OpenRoot(dep.BundleDir)
-	if err != nil {
+	manifest, ok := servingManifest(dep)
+	if !ok {
 		return unavailable, nil
-	}
-	defer root.Close()
-	info, err := root.Lstat(deploy.ManifestFilename)
-	if errors.Is(err, os.ErrNotExist) {
-		return mcpEndpoint{Status: "not_declared"}, nil
-	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return unavailable, nil
-	}
-	f, err := root.Open(deploy.ManifestFilename)
-	if err != nil {
-		return unavailable, nil
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 {
-		return unavailable, nil
-	}
-	manifest, err := deploy.ParseManifest(data)
-	if err != nil {
-		return unavailable, nil
-	}
-	if !manifest.App.MCP {
-		return mcpEndpoint{Status: "not_declared"}, nil
 	}
 	endpoint := s.cfg.Server.AppOrigin + "/app/" + app.Slug + "/mcp"
+	if s.cfg.Server.MCPAutoPublish && !manifestGovernsMCP(manifest) {
+		found, err := s.store.GetMCPDiscovery(dep.ID)
+		if err != nil && !errors.Is(err, db.ErrNotFound) {
+			return unavailable, err
+		}
+		if err == nil && len(found.Tools) > 0 {
+			out := mcpEndpoint{deploymentID: dep.ID, Status: "discovered", Endpoint: &endpoint, Tools: make([]string, 0, len(found.Tools))}
+			for _, tool := range found.Tools {
+				out.Tools = append(out.Tools, tool.Name)
+				if tool.Description != "" {
+					if out.Descriptions == nil {
+						out.Descriptions = make(map[string]string)
+					}
+					out.Descriptions[tool.Name] = tool.Description
+				}
+			}
+			return out, nil
+		}
+	}
+	if manifest == nil || !manifest.App.MCP {
+		return mcpEndpoint{Status: "not_declared"}, nil
+	}
 	return mcpEndpoint{
 		deploymentID: dep.ID,
 		snapshotTool: manifest.App.MCPSnapshotTool,
@@ -153,7 +192,7 @@ func (s *Server) mcpHandler() http.Handler {
 				}
 				return nil, page, nil
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "list_app_tools", Description: "Discover analytical tools explicitly published by apps you have access to. Follow next_offset until null, even if apps is empty.", Annotations: annotations},
+		mcp.AddTool(server, &mcp.Tool{Name: "list_app_tools", Description: "Discover analytical tools published by apps you have access to. Follow next_offset until null, even if apps is empty.", Annotations: annotations},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in mcpAppQuery) (*mcp.CallToolResult, mcpAnalyticsPage, error) {
 				limit := in.Limit
 				if limit == 0 {
@@ -224,7 +263,7 @@ func (s *Server) mcpHandler() http.Handler {
 				}
 				return nil, out, nil
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "app_mcp_endpoint", Description: "Discover an explicitly declared app-owned MCP endpoint from its serving bundle. Endpoint availability and tool permissions are controlled by the app.", Annotations: annotations},
+		mcp.AddTool(server, &mcp.Tool{Name: "app_mcp_endpoint", Description: "Discover the MCP endpoint an app serves and the tools it publishes. Endpoint availability and tool permissions are controlled by the app.", Annotations: annotations},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSlugQuery) (*mcp.CallToolResult, mcpEndpoint, error) {
 				app, err := s.loadApp(in.Slug)
 				if errors.Is(err, db.ErrNotFound) {

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -41,7 +42,9 @@ import (
 
 // Server holds the dependencies shared by all API handlers.
 type Server struct {
-	analyticsHandler      http.Handler
+	analyticsHandler      atomic.Pointer[http.Handler]
+	mcpDiscoveryMu        sync.Mutex
+	mcpDiscovery          *mcpDiscoverer
 	announcements         announcementCache
 	trustedVerifier       *trustedpublish.Verifier
 	cfg                   *config.Config

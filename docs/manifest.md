@@ -228,9 +228,15 @@ latest_report = "Latest report or an explicit unavailable status"
 
 - `mcp` declares that the app serves a Streamable HTTP MCP route at `/mcp`.
   The other keys require it. Omission means the app declares no endpoint.
+  Writing `mcp = false` differs from omitting the key on a server with
+  [`server.mcp_auto_publish`](mcp.md#publish-without-a-manifest-change) on:
+  it keeps the server from publishing the functions the app registered.
 - `mcp_tools` names up to 32 published functions (lowercase letters, digits
   and underscores, starting with a letter). Without it nothing is published;
-  the instance only reports the app's own MCP URL.
+  the instance only reports the app's own MCP URL. A server with
+  `server.mcp_auto_publish` on publishes the app's registered read-only
+  functions instead, unless this list is present, in which case the list is
+  exact: `mcp_tools = []` publishes nothing.
 - `mcp_tool_descriptions` optionally describes names listed in `mcp_tools`.
 - `mcp_snapshot_tool` optionally names one `mcp_tools` entry as the app's
   one-call report export. The function must accept an empty arguments object
