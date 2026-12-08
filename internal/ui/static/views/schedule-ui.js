@@ -145,11 +145,24 @@ export function afterFailureDetail(schedule) {
 
 // Producer compatibility is deliberately separate from cron/job freshness.
 // A successful run can still have produced data for an older bundle.
-export function producerCompatibilityState(schedule) {
+// canManage says whether the reader can rerun the schedule; the repair text
+// only points at Run now for someone who has that button.
+export function producerCompatibilityState(schedule, { canManage = true } = {}) {
   if (schedule?.retired) return {
     key: 'retired', label: 'Retired', tone: 'quiet', attention: false,
     detail: 'Removed from the bundle manifest. Run history is retained. Redeclare this name in shinyhub.toml to run it again.',
   };
+  if (schedule?.producer_repair_required) {
+    // A repair run in progress leaves the repair outstanding until it
+    // succeeds; pointing at Run now then would start a redundant run.
+    let detail = 'A run failed after it may have written data, so the app is stopped until this schedule runs successfully. ';
+    if (schedule.refreshing || schedule.active_run_id != null) detail += 'A run is in progress now.';
+    else detail += canManage ? 'Use Run now to repair it.' : 'Ask someone who manages this app to run it again.';
+    if (schedule.producer_repair_avoidable === true) {
+      detail += ' If this job publishes atomically, declare on_failure = "keep_serving" to keep the app serving after a failed cron or manual run.';
+    }
+    return { key: 'repair', label: 'Repair required', tone: 'danger', attention: true, detail };
+  }
   if (servingPreviousData(schedule)) {
     return {
       key: 'previous', label: 'Serving previous data', tone: 'warning', attention: true,
@@ -160,12 +173,6 @@ export function producerCompatibilityState(schedule) {
     return {
       key: 'not-tracked', label: 'Not tracked', tone: 'quiet', attention: false,
       detail: 'This schedule does not promise that its data matches the deployed bundle.',
-    };
-  }
-  if (schedule.producer_repair_required) {
-    return {
-      key: 'repair', label: 'Repair required', tone: 'danger', attention: true,
-      detail: schedule.convergence_error || 'The last producer write is uncertain and must succeed again before compatibility can be proven.',
     };
   }
   if (schedule.deploy_trigger_satisfied === true) {
@@ -221,6 +228,7 @@ export function scheduleDetailSignature(schedule) {
     deploy_trigger: schedule.deploy_trigger,
     deploy_trigger_satisfied: schedule.deploy_trigger_satisfied,
     producer_repair_required: schedule.producer_repair_required,
+    producer_repair_avoidable: schedule.producer_repair_avoidable,
     data_refresh: schedule.data_refresh,
     current_deployment_id: schedule.current_deployment_id,
     current_app_version: schedule.current_app_version,

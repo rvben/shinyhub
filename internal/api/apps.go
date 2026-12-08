@@ -202,6 +202,7 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 	for _, a := range apps {
 		producer := producerByApp[a.ID]
 		a.ProducerRepairSchedules = producer.RepairProducers
+		a.ProducerRepairAvoidableSchedules = producer.AvoidableRepairProducers
 		a.RunningDataProducers = producer.RunningProducers
 		a.ProducerRepairRequired = len(producer.RepairProducers) > 0
 		a.CompatibilityQuarantined = repairByApp[a.ID] || a.ProducerRepairRequired || len(producer.RunningProducers) > 0
@@ -728,6 +729,7 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	app.CompatibilityQuarantined = compatibilityQuarantined
 	app.ProducerRepairRequired = producerRepairRequired
 	app.ProducerRepairSchedules = producer.RepairProducers
+	app.ProducerRepairAvoidableSchedules = producer.AvoidableRepairProducers
 	app.RunningDataProducers = producer.RunningProducers
 
 	defaultMemory, defaultCPU := s.cfg.Runtime.DefaultResourcesForApp(app)
@@ -766,6 +768,7 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 		"deployment_repair":                   deploymentRepairBlocker,
 		"producer_repair_required":            producerRepairRequired,
 		"producer_repair_schedules":           producer.RepairProducers,
+		"producer_repair_avoidable_schedules": producer.AvoidableRepairProducers,
 		"running_data_producers":              producer.RunningProducers,
 		"data_refresh_failed_schedules":       dataRefreshFailed,
 		"deploy_trigger_schedules":            deployScheduleState,
@@ -3304,6 +3307,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		}
 		manifestApplied = !generationHandoff
 		manifestSummary.App = manifestAppliedSummary(manifest.App)
+		manifestSummary.Warnings = append(manifestSummary.Warnings, manifest.OnFailureDefaultNotes()...)
 		// Read from preManifestApp, not the post-Phase-A refresh below: this
 		// must reflect whether an image was uploaded BEFORE this deploy, and
 		// the refresh could in principle observe a value the manifest write

@@ -228,6 +228,9 @@ func (s *Server) deployPreflight(app *db.App, req deployPreflightRequest) (deplo
 	if exposure.PolicySuppressed && len(reply.Problems) == 0 {
 		reply.Warnings = append(reply.Warnings, "app availability opt-in is suppressed by server policy")
 	}
+	if len(reply.Problems) == 0 {
+		reply.Warnings = append(reply.Warnings, manifest.OnFailureDefaultNotes()...)
+	}
 	if app.ID != 0 {
 		existing, err := s.store.ListSchedulesByApp(app.ID)
 		if err != nil {

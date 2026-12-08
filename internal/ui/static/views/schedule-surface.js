@@ -282,7 +282,7 @@ export function createScheduleSurface({
     const rows = schedules.map(s => {
       const state = scheduleState(s);
       const activation = activationState(s);
-      const compatibility = producerCompatibilityState(s);
+      const compatibility = producerCompatibilityState(s, { canManage: surface.options.canManage });
       const tz = s.effective_timezone || 'UTC';
       const lastRun = s.last_run_at ? scheduleDate(s.last_run_at, tz) : 'No run recorded';
       const lastSuccess = Number.isFinite(s.last_success_age_s) ? `Last success ${formatAge(s.last_success_age_s)}` : 'No successful run recorded';
@@ -371,13 +371,13 @@ export function createScheduleSurface({
 
     const state = scheduleState(schedule);
     const activation = activationState(schedule);
-    const compatibility = producerCompatibilityState(schedule);
+    const compatibility = producerCompatibilityState(schedule, { canManage: surface.options.canManage });
     const latestActivation = schedule.latest_activation;
     const timezone = schedule.effective_timezone || 'UTC';
     detail.setAttribute('aria-busy', 'true');
     detail.querySelectorAll('.schedule-actions-menu').forEach(menu => kebabControls.get(menu)?.close());
     const compatibilityMarkup = `
-      ${schedule.deploy_trigger && schedule.deploy_trigger !== 'never' ? `<section class="schedule-compatibility-panel schedule-compatibility-${compatibility.tone}" aria-labelledby="schedule-compatibility-title">
+      ${(schedule.deploy_trigger && schedule.deploy_trigger !== 'never') || schedule.producer_repair_required ? `<section class="schedule-compatibility-panel schedule-compatibility-${compatibility.tone}" aria-labelledby="schedule-compatibility-title">
         <div class="schedule-history-heading">
           <div><h3 id="schedule-compatibility-title">Code and data compatibility</h3><p>${escapeHtml(compatibility.detail)}</p>${schedule.convergence_error ? `<p class="schedule-detail-error">${escapeHtml(schedule.convergence_error)}</p>` : ''}</div>
           <div class="schedule-activation-actions">${scheduleStatusMarkup(compatibility)}${surface.options.canManage && compatibility.attention && schedule.convergence_obligation_id && schedule.convergence_status === 'failed' && schedule.enabled !== false && !schedule.retired ? `<button type="button" class="btn-primary" data-detail-action="retry-convergence">Retry producer</button>` : ''}</div>

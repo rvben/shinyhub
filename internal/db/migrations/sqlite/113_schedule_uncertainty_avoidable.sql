@@ -1,0 +1,14 @@
+-- avoidable records whether on_failure=keep_serving would have kept this
+-- uncertainty from being recorded:
+--   1     every uncertain write since the schedule's last successful
+--         publication came from a cron or manual run.
+--   0     a run that proves a deployment contributed. It quarantines under
+--         either policy, so the value stays 0 until a success deletes the row;
+--         a later failed retry replaces the recorded run but must not turn the
+--         cause into an avoidable one.
+--   NULL  unknown: nothing recorded which runs contributed.
+--
+-- Rows that predate this column read NULL. The repair guidance names
+-- keep_serving only on a 1, and the schedule API reports NULL as null rather
+-- than false, so an unknown cause is never presented as a known one.
+ALTER TABLE schedule_data_uncertainty ADD COLUMN avoidable INTEGER;

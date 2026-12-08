@@ -204,6 +204,7 @@ func runAppsShow(cmd *cobra.Command, args []string, f *appsShowFlags) error {
 		ScheduleConvergenceSatisfied bool     `json:"schedule_convergence_satisfied"`
 		CompatibilityQuarantined     bool     `json:"compatibility_quarantined"`
 		ProducerRepairSchedules      []string `json:"producer_repair_schedules"`
+		ProducerRepairAvoidable      []string `json:"producer_repair_avoidable_schedules"`
 		RunningDataProducers         []string `json:"running_data_producers"`
 		ProducerRepairRequired       bool     `json:"producer_repair_required"`
 		DataRefreshFailedSchedules   []string `json:"data_refresh_failed_schedules"`
@@ -293,6 +294,9 @@ func runAppsShow(cmd *cobra.Command, args []string, f *appsShowFlags) error {
 		fmt.Fprintln(w, "Producer data: repair required after an uncertain write")
 		for _, name := range resp2.ProducerRepairSchedules {
 			fmt.Fprintf(w, "  Repair: shinyhub schedule run %s %s --follow\n", a.Slug, name)
+		}
+		if hint := keepServingHint(resp2.ProducerRepairAvoidable); hint != "" {
+			fmt.Fprintf(w, "  Avoid:  %s\n", hint)
 		}
 	}
 	if len(resp2.RunningDataProducers) > 0 {
@@ -2542,4 +2546,15 @@ func withoutNames(names, exclude []string) []string {
 		}
 	}
 	return kept
+}
+
+// keepServingHint names the failure policy that would have kept the app
+// serving, for the schedules the server reports it would have applied to.
+// Empty when there are none, including against a server that does not report
+// them.
+func keepServingHint(schedules []string) string {
+	if len(schedules) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("declare on_failure = \"keep_serving\" on %s to keep the app serving after a failed cron or manual run, if the job publishes atomically", strings.Join(schedules, ", "))
 }

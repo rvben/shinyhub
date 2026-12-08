@@ -94,6 +94,7 @@ type scheduleDTO struct {
 	ProducerContentDigest   *string                `json:"producer_content_digest,omitempty"`
 	DeployTriggerSatisfied  *bool                  `json:"deploy_trigger_satisfied,omitempty"`
 	ProducerRepairRequired  *bool                  `json:"producer_repair_required,omitempty"`
+	ProducerRepairAvoidable **bool                 `json:"producer_repair_avoidable,omitempty"`
 	DataRefresh             *string                `json:"data_refresh,omitempty"`
 	ProducerFingerprint     *string                `json:"producer_fingerprint,omitempty"`
 	ProducerPublishedAt     **string               `json:"producer_published_at,omitempty"`
@@ -129,6 +130,7 @@ func (d *scheduleDTO) applyFreshness(fr db.ScheduleFreshness, def *time.Location
 	d.ProducerContentDigest = &fr.ProducerContentDigest
 	d.DeployTriggerSatisfied = &fr.DeployTriggerSatisfied
 	d.ProducerRepairRequired = &fr.ProducerRepairRequired
+	d.ProducerRepairAvoidable = &fr.ProducerRepairAvoidable
 	d.DataRefresh = &fr.DataRefresh
 	d.ProducerFingerprint = &fr.ProducerFingerprint
 	d.ConvergenceObligationID = &fr.ConvergenceObligationID

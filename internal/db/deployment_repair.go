@@ -55,7 +55,49 @@ func (s *Store) DeploymentRepairRequiredForApps(appIDs []int64) (map[int64]bool,
 type AppProducerCompatibility struct {
 	RepairProducers  []string
 	RunningProducers []string
+	// AvoidableRepairProducers is the subset of RepairProducers that
+	// on_failure=keep_serving would have kept out of quarantine: the schedule
+	// still publishes data under the quarantine policy and every uncertain
+	// write since its last successful publication came from a cron or manual
+	// run. A run that proves a deployment quarantines under either policy, a
+	// write whose cause was never recorded is unknown, and keep_serving is
+	// not a valid setting for a schedule that publishes nothing, so none of
+	// those is listed.
+	AvoidableRepairProducers []string
 }
+
+// keepServingApplicableSQL holds for an app_schedules row sc that could
+// declare on_failure=keep_serving and has not: it still publishes data, which
+// is what schedulespec.ValidateOnFailure requires of that policy.
+const keepServingApplicableSQL = `sc.on_failure <> 'keep_serving' AND (sc.deploy_trigger NOT IN ('', 'never') OR sc.on_success = 'roll')`
+
+// avoidableRepairConditionSQL holds for an app_schedules row sc whose recorded
+// uncertain write on_failure=keep_serving would not have recorded.
+const avoidableRepairConditionSQL = keepServingApplicableSQL + ` AND EXISTS (
+   SELECT 1 FROM schedule_data_uncertainty u WHERE u.schedule_id = sc.id AND u.avoidable = 1)`
+
+// unknownRepairCauseConditionSQL holds for an app_schedules row sc where
+// keep_serving could apply but nothing recorded which runs made the uncertain
+// write, so whether it would have helped cannot be answered.
+const unknownRepairCauseConditionSQL = keepServingApplicableSQL + ` AND EXISTS (
+   SELECT 1 FROM schedule_data_uncertainty u WHERE u.schedule_id = sc.id AND u.avoidable IS NULL)`
+
+// uncertaintyAvoidableSQL is the avoidable value of a new
+// schedule_data_uncertainty row; its one parameter is the id of the run that
+// made the uncertain write. It is NULL, unknown, when that run is not on record.
+const uncertaintyAvoidableSQL = `(SELECT CASE WHEN r.trigger <> 'deploy' AND r.deploy_obligation_id IS NULL THEN 1 ELSE 0 END
+   FROM schedule_runs r WHERE r.id = ?)`
+
+// uncertaintyKeepUnavoidableSQL is the ON CONFLICT assignment that replaces an
+// existing row's avoidable value. A deployment run (0) on either side settles
+// it as 0, because that run alone quarantines under either policy. Otherwise
+// an unrecorded cause (NULL) stays unknown, and only a row whose every
+// contribution so far was avoidable takes the new run's value. A later failed
+// retry therefore never makes the row avoidable again.
+const uncertaintyKeepUnavoidableSQL = `avoidable = CASE
+   WHEN schedule_data_uncertainty.avoidable = 0 OR excluded.avoidable = 0 THEN 0
+   WHEN schedule_data_uncertainty.avoidable IS NULL THEN NULL
+   ELSE excluded.avoidable END`
 
 func (s *Store) ProducerCompatibilityForApps(appIDs []int64) (map[int64]AppProducerCompatibility, error) {
 	result := make(map[int64]AppProducerCompatibility, len(appIDs))
@@ -65,11 +107,12 @@ func (s *Store) ProducerCompatibilityForApps(appIDs []int64) (map[int64]AppProdu
 	args := make([]any, len(appIDs))
 	for i, id := range appIDs {
 		args[i] = id
-		result[id] = AppProducerCompatibility{RepairProducers: []string{}, RunningProducers: []string{}}
+		result[id] = AppProducerCompatibility{RepairProducers: []string{}, RunningProducers: []string{}, AvoidableRepairProducers: []string{}}
 	}
 	rows, err := s.db.Query(`SELECT sc.app_id, sc.name,
  CASE WHEN EXISTS (SELECT 1 FROM schedule_data_uncertainty u WHERE u.schedule_id=sc.id) THEN 1 ELSE 0 END,
- CASE WHEN EXISTS (SELECT 1 FROM schedule_runs r WHERE r.schedule_id=sc.id AND r.publishes_data=1 AND r.status='running') THEN 1 ELSE 0 END
+ CASE WHEN EXISTS (SELECT 1 FROM schedule_runs r WHERE r.schedule_id=sc.id AND r.publishes_data=1 AND r.status='running') THEN 1 ELSE 0 END,
+ CASE WHEN `+avoidableRepairConditionSQL+` THEN 1 ELSE 0 END
  FROM app_schedules sc WHERE sc.app_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(appIDs)), ",")+`) ORDER BY sc.app_id, sc.name`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load producer compatibility: %w", err)
@@ -78,13 +121,16 @@ func (s *Store) ProducerCompatibilityForApps(appIDs []int64) (map[int64]AppProdu
 	for rows.Next() {
 		var appID int64
 		var name string
-		var repair, running int
-		if err := rows.Scan(&appID, &name, &repair, &running); err != nil {
+		var repair, running, avoidable int
+		if err := rows.Scan(&appID, &name, &repair, &running, &avoidable); err != nil {
 			return nil, err
 		}
 		state := result[appID]
 		if repair != 0 {
 			state.RepairProducers = append(state.RepairProducers, name)
+			if avoidable != 0 {
+				state.AvoidableRepairProducers = append(state.AvoidableRepairProducers, name)
+			}
 		}
 		if running != 0 {
 			state.RunningProducers = append(state.RunningProducers, name)
@@ -125,12 +171,12 @@ func (s CompatibilityState) Quarantined() bool {
 }
 
 func (s *Store) AppCompatibilityState(appID int64) (CompatibilityState, error) {
-	state := CompatibilityState{AppProducerCompatibility: AppProducerCompatibility{RepairProducers: []string{}, RunningProducers: []string{}}}
+	state := CompatibilityState{AppProducerCompatibility: AppProducerCompatibility{RepairProducers: []string{}, RunningProducers: []string{}, AvoidableRepairProducers: []string{}}}
 	rows, err := s.db.Query(`SELECT 'deployment', failed.id, failed.version, failed.status,
  COALESCE(failed.failure_reason, ''), failed.created_at FROM deployments failed
  WHERE failed.app_id = ? AND `+deploymentRepairConditionSQL+`
  UNION ALL
- SELECT 'repair', sc.id, sc.name, '', '', NULL FROM app_schedules sc
+ SELECT 'repair', sc.id, sc.name, CASE WHEN `+avoidableRepairConditionSQL+` THEN 'avoidable' ELSE '' END, '', NULL FROM app_schedules sc
  WHERE sc.app_id = ? AND EXISTS (SELECT 1 FROM schedule_data_uncertainty u WHERE u.schedule_id = sc.id)
  UNION ALL
  SELECT 'running', sc.id, sc.name, '', '', NULL FROM app_schedules sc
@@ -153,11 +199,15 @@ func (s *Store) AppCompatibilityState(appID int64) (CompatibilityState, error) {
 			}
 		case "repair":
 			state.RepairProducers = append(state.RepairProducers, name)
+			if status == "avoidable" {
+				state.AvoidableRepairProducers = append(state.AvoidableRepairProducers, name)
+			}
 		case "running":
 			state.RunningProducers = append(state.RunningProducers, name)
 		}
 	}
 	sort.Strings(state.RepairProducers)
+	sort.Strings(state.AvoidableRepairProducers)
 	sort.Strings(state.RunningProducers)
 	return state, rows.Err()
 }

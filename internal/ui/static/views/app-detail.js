@@ -23,7 +23,7 @@ import { releaseStripModel, renderReleaseStrip } from '/static/views/release-str
 import { statusPillClass } from '/static/views/stat-format.js';
 import { seedDetailCapacity } from '/static/views/detail-capacity.js';
 import { formatStatus } from '/static/views/status-label.js';
-import { appAttention } from '/static/views/app-attention.js';
+import { appAttention, producerRepairAttention } from '/static/views/app-attention.js';
 import { appStatusView } from '/static/views/app-card-badge.js';
 import { awaitingFirstDeploy, firstDeployFailed, hasSucceededDeploy } from '/static/views/app-deploy-state.js';
 import { appCardActions } from '/static/views/app-card-actions.js';
@@ -1244,6 +1244,12 @@ function renderAppHealth(app, envelope, metrics, metricsStale, envelopeStale) {
     detail = repair.detail;
     level = repair.severity === 'danger' ? 'danger' : 'watch';
     action = ['Review deployments', `/apps/${app.slug}/deployments`];
+  } else if (status === 'failed' && producerRepairAttention(app)) {
+    const repair = producerRepairAttention(app);
+    title = repair.label;
+    detail = repair.detail;
+    level = 'danger';
+    action = [repair.action.label, repair.action.href];
   } else if (status === 'failed') {
     title = 'App is unavailable';
     detail = 'A data producer or deployment failed. Review the failure before starting the app again.';

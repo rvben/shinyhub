@@ -1039,8 +1039,11 @@ type App struct {
 	ProducerRecoveryStatus  string   `json:"-"`
 	ProducerRepairRequired  bool     `json:"producer_repair_required"`
 	ProducerRepairSchedules []string `json:"producer_repair_schedules"`
-	RunningDataProducers    []string `json:"running_data_producers"`
-	Replicas                int      `json:"replicas"`
+	// ProducerRepairAvoidableSchedules names the repair schedules whose
+	// quarantine on_failure=keep_serving would have avoided.
+	ProducerRepairAvoidableSchedules []string `json:"producer_repair_avoidable_schedules"`
+	RunningDataProducers             []string `json:"running_data_producers"`
+	Replicas                         int      `json:"replicas"`
 	// ReplicasRunning and WorkersRunning are live process counts computed by the
 	// API layer. Replicas remains the configured/desired replica count.
 	ReplicasRunning       int `json:"replicas_running"`

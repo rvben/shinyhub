@@ -192,6 +192,24 @@ writer whose `deploy_trigger` is `never`) or a deployment that supplies and
 successfully runs a replacement producer policy. Merely deploying unrelated
 code or rolling back does not erase an uncertain physical write.
 
+Every surface that reports the quarantine also says how to end it. The
+dashboard lists the app under **Data refresh failed**, names the schedule and
+links to its Schedules tab, where **Run now** repairs it. `apps show` prints
+the `shinyhub schedule run <slug> <schedule> --follow` command for each flagged
+producer, and a refused start, restart or scale-up carries the same command in
+its error.
+
+When the failed run was a cron or manual run under the default policy, those
+surfaces add that `on_failure = "keep_serving"` would have kept the app
+serving (see the next section), and the API names the schedules in
+`producer_repair_avoidable_schedules` on the app and
+`producer_repair_avoidable` on each schedule. They stay silent when a
+deployment run failed at any point since the schedule last succeeded, because
+that run quarantines under either policy, when the schedule no longer
+publishes data, and for a quarantine recorded before the server tracked which
+kind of run caused it. In that last case `producer_repair_avoidable` is
+`null`, not `false`: the answer is unknown.
+
 ### Keeping the app up when a refresh fails
 
 Quarantine is the default because ShinyHub cannot see how a job writes. A job
@@ -206,7 +224,7 @@ Declare that with `on_failure = "keep_serving"`:
 [[schedule]]
 name = "refresh"
 cron = "0 5 * * *"
-cmd = ["uv", "run", "python", "helpers/refresh.py"]
+cmd = "uv run python helpers/refresh.py"
 deploy_trigger = "bundle_change"
 on_failure = "keep_serving"
 ```
@@ -244,6 +262,11 @@ limited in three ways:
   place. Only a successful run clears it.
 - **It applies to runs started after the change.** A run snapshots the policy
   when it starts; `schedule runs` shows it as `on_failure`.
+
+A deploy, `plan` and `fleet plan` print a note for each data-publishing
+schedule whose manifest entry leaves `on_failure` out, so the default is a
+choice rather than a surprise on the first failed run. Declaring either value
+answers it: `on_failure = "quarantine"` confirms the default.
 
 The policy is only accepted on a schedule that publishes data
 (`deploy_trigger != "never"` or `on_success = "roll"`). A later edit that

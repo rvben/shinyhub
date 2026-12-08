@@ -281,6 +281,9 @@ type ScheduleSpec struct {
 	// run may have left a partial write. "keep_serving" states that the
 	// producer publishes atomically, so the earlier publication stays valid.
 	OnFailure string `toml:"on_failure"`
+	// OnFailureDeclared reports whether the manifest states on_failure, as
+	// opposed to taking the default.
+	OnFailureDeclared bool `toml:"-"`
 
 	Command []string `toml:"-"`
 }
@@ -717,6 +720,7 @@ func resolveAndValidateSchedule(s *ScheduleSpec) error {
 	if err != nil {
 		return err
 	}
+	s.OnFailureDeclared = strings.TrimSpace(s.OnFailure) != ""
 	s.OnFailure, err = schedulespec.ValidateOnFailure(s.OnFailure, s.DeployTrigger, s.OnSuccess)
 	if err != nil {
 		return err
@@ -873,4 +877,22 @@ func killProcessGroup(pid int) error {
 		return fmt.Errorf("kill process group %d: %w", pid, err)
 	}
 	return nil
+}
+
+// OnFailureDefaultNotes returns one advisory per data-publishing schedule
+// that takes the on_failure default. The default stops the app after a failed
+// run, which is a consequence the manifest never states, so the deploy says
+// it once per schedule until the manifest declares either policy.
+func (m *Manifest) OnFailureDefaultNotes() []string {
+	if m == nil {
+		return nil
+	}
+	var notes []string
+	for _, s := range m.Schedules {
+		if s.OnFailureDeclared || !schedulespec.PublishesData(s.DeployTrigger, s.OnSuccess) {
+			continue
+		}
+		notes = append(notes, fmt.Sprintf("schedule %q: a cron or manual run that fails after it may have written data stops this app until a rerun succeeds, because on_failure defaults to \"quarantine\". Declare on_failure = \"keep_serving\" if the job publishes atomically, or on_failure = \"quarantine\" to confirm the default.", s.Name))
+	}
+	return notes
 }

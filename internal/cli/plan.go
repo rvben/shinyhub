@@ -55,6 +55,7 @@ type deploymentRemotePreview struct {
 	Exists                   bool     `json:"exists"`
 	CompatibilityQuarantined bool     `json:"compatibility_quarantined,omitempty"`
 	ProducerRepairSchedules  []string `json:"producer_repair_schedules,omitempty"`
+	ProducerRepairAvoidable  []string `json:"producer_repair_avoidable_schedules,omitempty"`
 	Status                   string   `json:"status,omitempty"`
 	Access                   string   `json:"access,omitempty"`
 	DeployCount              int      `json:"deploy_count,omitempty"`
@@ -365,6 +366,9 @@ func runPlan(cmd *cobra.Command, args []string, f *planFlags) error {
 		if len(remote.ProducerRepairSchedules) > 0 {
 			message += "; producers requiring successful reruns: " + strings.Join(remote.ProducerRepairSchedules, ", ")
 		}
+		if hint := keepServingHint(remote.ProducerRepairAvoidable); hint != "" {
+			message += "; " + hint
+		}
 		warnings = append(warnings, message)
 	}
 	if remote.RedeployInFlight {
@@ -429,6 +433,7 @@ func fetchDeploymentTarget(cfg *cliConfig, slug string) (deploymentRemotePreview
 		var envelope struct {
 			CompatibilityQuarantined bool     `json:"compatibility_quarantined"`
 			ProducerRepairSchedules  []string `json:"producer_repair_schedules"`
+			ProducerRepairAvoidable  []string `json:"producer_repair_avoidable_schedules"`
 			App                      db.App   `json:"app"`
 			CanManage                *bool    `json:"can_manage"`
 			RedeployInFlight         bool     `json:"redeploy_in_flight"`
@@ -461,6 +466,7 @@ func fetchDeploymentTarget(cfg *cliConfig, slug string) (deploymentRemotePreview
 			ResourceRevision:         resourceRevision,
 			CompatibilityQuarantined: envelope.CompatibilityQuarantined,
 			ProducerRepairSchedules:  envelope.ProducerRepairSchedules,
+			ProducerRepairAvoidable:  envelope.ProducerRepairAvoidable,
 		}, permission, nil
 	}
 	if resp.StatusCode != http.StatusNotFound {
@@ -497,6 +503,7 @@ func assembleDeploymentPlan(cfg *cliConfig, source *deploymentSource, bundle *bu
 			manifest.Effects = []string{"manifest is valid; no persistent app, hook, schedule, or access overrides"}
 		}
 	}
+	warnings = append(warnings, launch.Manifest.OnFailureDefaultNotes()...)
 	deps := make([]string, 0, len(launch.DepPrep))
 	for _, step := range launch.DepPrep {
 		deps = append(deps, step.Label)

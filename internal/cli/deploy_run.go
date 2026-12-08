@@ -533,6 +533,7 @@ func requireAppCompatibilityClearContext(ctx context.Context, cfg *cliConfig, sl
 		ProducerRepairRequired   *bool    `json:"producer_repair_required"`
 		RunningDataProducers     []string `json:"running_data_producers"`
 		ProducerRepairSchedules  []string `json:"producer_repair_schedules"`
+		ProducerRepairAvoidable  []string `json:"producer_repair_avoidable_schedules"`
 		DeploymentRepair         *struct {
 			ID            int64      `json:"id"`
 			Version       string     `json:"version"`
@@ -567,6 +568,9 @@ func requireAppCompatibilityClearContext(ctx context.Context, cfg *cliConfig, sl
 		detail := "app compatibility quarantine requires a successful producer repair before consumers can start"
 		for _, name := range state.ProducerRepairSchedules {
 			detail += "; run shinyhub schedule run " + shellQuote(slug) + " " + shellQuote(name) + " --follow"
+		}
+		if hint := keepServingHint(state.ProducerRepairAvoidable); hint != "" {
+			detail += "; " + hint
 		}
 		return &appCompatibilityQuarantineError{detail: detail}
 	case *state.CompatibilityQuarantined && state.App.DeploymentRepairRequired != nil && *state.App.DeploymentRepairRequired:

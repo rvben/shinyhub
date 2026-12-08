@@ -222,13 +222,14 @@ func (s *Store) CompleteScheduleRun(p CompleteScheduleRunParams) (*ScheduleRunCo
 			}
 		} else if _, err := tx.ExecContext(ctx, `
 			INSERT INTO schedule_data_uncertainty
-				(schedule_id, data_write_sequence, schedule_run_id, status, recorded_at)
-			VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+				(schedule_id, data_write_sequence, schedule_run_id, status, recorded_at, avoidable)
+			VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, `+uncertaintyAvoidableSQL+`)
 			ON CONFLICT(schedule_id) DO UPDATE SET
 				data_write_sequence = excluded.data_write_sequence,
 				schedule_run_id = excluded.schedule_run_id,
 				status = excluded.status,
-				recorded_at = excluded.recorded_at`, scheduleID, dataWriteSequence, p.RunID, p.Status); err != nil {
+				recorded_at = excluded.recorded_at,
+				`+uncertaintyKeepUnavoidableSQL, scheduleID, dataWriteSequence, p.RunID, p.Status, p.RunID); err != nil {
 			return nil, fmt.Errorf("complete schedule run: record data uncertainty: %w", err)
 		}
 	}

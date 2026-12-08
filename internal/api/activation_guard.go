@@ -65,7 +65,7 @@ func (s *Server) guardCompatibilityQuarantine(appID int64, operation string) err
 		for _, name := range state.RepairProducers {
 			commands = append(commands, fmt.Sprintf("shinyhub schedule run %s %s --follow", app.Slug, name))
 		}
-		return fmt.Errorf("%s: %w; repair producers with %s before starting consumers", operation, errCompatibilityQuarantined, strings.Join(commands, "; "))
+		return fmt.Errorf("%s: %w; repair producers with %s before starting consumers%s", operation, errCompatibilityQuarantined, strings.Join(commands, "; "), keepServingGuidance(state.AvoidableRepairProducers))
 	}
 	if names := state.RunningProducers; len(names) > 0 {
 		return fmt.Errorf("%s: %w: %w; waiting for running data producers %s to finish successfully before starting consumers", operation, errCompatibilityQuarantined, errProducerInProgress, strings.Join(names, ", "))
@@ -104,6 +104,15 @@ func (s *Server) acquireRawConsumerBootGate(appID int64) (func(), error) {
 		return func() {}, nil
 	}
 	return s.jobs.AcquireConsumerBootGate(appID)
+}
+
+// keepServingGuidance names the policy that would have kept the app serving,
+// for the schedules it would have applied to. It is empty when there are none.
+func keepServingGuidance(schedules []string) string {
+	if len(schedules) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(". To keep the app serving after a failed cron or manual run, declare on_failure = \"keep_serving\" on %s if the job publishes atomically", strings.Join(schedules, ", "))
 }
 
 func deploymentRepairGuidance(dep *db.DeploymentSummary) string {

@@ -262,7 +262,7 @@ func TestRefreshCompatibilityWait(t *testing.T) {
 						quarantined = mode != "success"
 						repair = mode == "repair"
 					}
-					json.NewEncoder(w).Encode(map[string]any{"compatibility_quarantined": quarantined, "producer_repair_required": repair, "producer_repair_schedules": []string{"refresh"}, "running_data_producers": []string{"refresh"}, "app": map[string]any{"deployment_repair_required": false}})
+					json.NewEncoder(w).Encode(map[string]any{"compatibility_quarantined": quarantined, "producer_repair_required": repair, "producer_repair_schedules": []string{"refresh"}, "producer_repair_avoidable_schedules": []string{"refresh"}, "running_data_producers": []string{"refresh"}, "app": map[string]any{"deployment_repair_required": false}})
 				default:
 					t.Errorf("unexpected %s", r.URL.Path)
 					http.NotFound(w, r)
@@ -291,6 +291,9 @@ func TestRefreshCompatibilityWait(t *testing.T) {
 				want = failureScheduleProducer
 				if !strings.Contains(res.err.Error(), "shinyhub schedule run demo refresh --follow") {
 					t.Fatalf("missing repair guidance: %v", res.err)
+				}
+				if !strings.Contains(res.err.Error(), `declare on_failure = "keep_serving" on refresh`) {
+					t.Fatalf("missing the policy that avoids the quarantine: %v", res.err)
 				}
 			}
 			if res.failureKind != want {

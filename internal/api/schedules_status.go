@@ -26,6 +26,7 @@ type scheduleStatusItem struct {
 	DeployTriggerSatisfied  bool    `json:"deploy_trigger_satisfied"`
 	OnFailure               string  `json:"on_failure"`
 	ProducerRepairRequired  bool    `json:"producer_repair_required"`
+	ProducerRepairAvoidable *bool   `json:"producer_repair_avoidable"` // null when a required repair has no recorded cause
 	DataRefresh             string  `json:"data_refresh"`
 	ProducerFingerprint     string  `json:"producer_fingerprint"`
 	ProducerPublishedAt     *string `json:"producer_published_at"`
@@ -136,6 +137,7 @@ func (s *Server) handleFleetScheduleStatus(w http.ResponseWriter, r *http.Reques
 			DeployTriggerSatisfied:  fr.DeployTriggerSatisfied,
 			OnFailure:               fr.OnFailure,
 			ProducerRepairRequired:  fr.ProducerRepairRequired,
+			ProducerRepairAvoidable: fr.ProducerRepairAvoidable,
 			DataRefresh:             fr.DataRefresh,
 			ProducerFingerprint:     fr.ProducerFingerprint,
 			ConvergenceObligationID: fr.ConvergenceObligationID,

@@ -713,13 +713,14 @@ func (s *Store) MarkRunningSchedulesInterrupted() ([]ScheduleRunTransition, erro
 		if run.writer {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO schedule_data_uncertainty
-					(schedule_id, data_write_sequence, schedule_run_id, status, recorded_at)
-				VALUES (?, ?, ?, 'interrupted', CURRENT_TIMESTAMP)
+					(schedule_id, data_write_sequence, schedule_run_id, status, recorded_at, avoidable)
+				VALUES (?, ?, ?, 'interrupted', CURRENT_TIMESTAMP, `+uncertaintyAvoidableSQL+`)
 				ON CONFLICT(schedule_id) DO UPDATE SET
 					data_write_sequence = excluded.data_write_sequence,
 					schedule_run_id = excluded.schedule_run_id,
 					status = excluded.status,
-					recorded_at = excluded.recorded_at`, t.ScheduleID, sequence, t.RunID); err != nil {
+					recorded_at = excluded.recorded_at,
+					`+uncertaintyKeepUnavoidableSQL, t.ScheduleID, sequence, t.RunID, t.RunID); err != nil {
 				return nil, fmt.Errorf("mark interrupted: record writer %d uncertainty: %w", t.RunID, err)
 			}
 		}
@@ -852,7 +853,8 @@ func (s *Store) ResolveLegacyUnfencedScheduleRuns() (int64, error) {
 				data_write_sequence = excluded.data_write_sequence,
 				schedule_run_id = excluded.schedule_run_id,
 				status = excluded.status,
-				recorded_at = excluded.recorded_at`, writer.scheduleID, sequence, writer.runID); err != nil {
+				recorded_at = excluded.recorded_at,
+				avoidable = CASE WHEN schedule_data_uncertainty.avoidable = 0 THEN 0 ELSE NULL END`, writer.scheduleID, sequence, writer.runID); err != nil {
 			return 0, fmt.Errorf("resolve legacy schedule writer %d: record uncertainty: %w", writer.runID, err)
 		}
 	}
@@ -1496,6 +1498,10 @@ type ScheduleFreshness struct {
 	ActiveRunContentDigest string
 	DeployTriggerSatisfied bool
 	ProducerRepairRequired bool
+	// ProducerRepairAvoidable reports whether on_failure=keep_serving would
+	// have kept the required repair from quarantining the app. Nil when a
+	// repair is required and nothing recorded which runs caused it.
+	ProducerRepairAvoidable *bool
 	// DataRefresh is the outcome of the schedule's latest finished
 	// data-publishing run: DataRefreshOK, DataRefreshFailed, or empty when the
 	// schedule publishes no data, is retired, or has no such run yet.
@@ -1605,7 +1611,7 @@ func (s *Store) scheduleFreshness(where string, args ...any) ([]ScheduleFreshnes
 		    ) THEN 1
 		    ELSE 0
 		  END,
-		  CASE WHEN EXISTS (
+		  CASE WHEN `+avoidableRepairConditionSQL+` THEN 2 WHEN `+unknownRepairCauseConditionSQL+` THEN 3 WHEN EXISTS (
 		    SELECT 1 FROM schedule_data_uncertainty uncertainty WHERE uncertainty.schedule_id=sc.id
 		  ) THEN 1 ELSE 0 END,
 		  (SELECT producer_fingerprint FROM schedule_producer_state WHERE schedule_id=sc.id),
@@ -1699,6 +1705,10 @@ func (s *Store) scheduleFreshness(where string, args ...any) ([]ScheduleFreshnes
 		}
 		fr.DeployTriggerSatisfied = deploySatisfied != 0
 		fr.ProducerRepairRequired = producerRepairRequired != 0
+		if producerRepairRequired != 3 {
+			avoidable := producerRepairRequired == 2
+			fr.ProducerRepairAvoidable = &avoidable
+		}
 		fr.ProducerFingerprint = producerFingerprint.String
 		if producerPublishedAt.Valid {
 			v := producerPublishedAt.Time

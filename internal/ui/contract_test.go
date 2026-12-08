@@ -660,8 +660,26 @@ func TestAppAttentionRailWiring(t *testing.T) {
 		"a live app update must refresh the rail without rebuilding the card grid")
 	assertContains(t, "style.css", ".app-attention-item.is-danger",
 		"danger exceptions need a distinct, non-color-only row treatment")
-	assertContains(t, "views/app-attention.js", "action.textContent = 'Inspect app'",
-		"each exception must provide an explicit recovery destination")
+	assertContains(t, "views/app-attention.js", "action.textContent = attention.action ? attention.action.label : 'Inspect app'",
+		"each exception must provide an explicit recovery destination, the exception's own where it names one")
+}
+
+// TestQuarantineGuidanceReadsServerFields guards the consumers of the
+// avoidable-quarantine fields. GET /api/apps and GET /api/apps/{slug} carry
+// producer_repair_avoidable_schedules (on each app and on the detail envelope,
+// internal/api/apps.go); the schedule list carries producer_repair_avoidable
+// per schedule (internal/api/schedules.go).
+func TestQuarantineGuidanceReadsServerFields(t *testing.T) {
+	assertContains(t, "views/app-attention.js", "app.producer_repair_avoidable_schedules",
+		"the attention rail must read the avoidable schedules the server reports")
+	assertContains(t, "views/app-attention.js", "app.producer_repair_schedules",
+		"the attention rail must name the schedules that stopped the app")
+	assertContains(t, "views/schedule-ui.js", "schedule.producer_repair_avoidable",
+		"the schedule compatibility state must read the per-schedule avoidable flag")
+	assertContains(t, "views/app-detail.js", "status === 'failed' && producerRepairAttention(app)",
+		"the app overview must send a producer failure to the schedules tab, not deployments")
+	assertContains(t, "views/schedule-surface.js", "|| schedule.producer_repair_required ?",
+		"a schedule in repair must show its compatibility panel even when deploy_trigger is never")
 }
 
 // TestAuditUnwrapsEnvelope guards the audit-log consumer.

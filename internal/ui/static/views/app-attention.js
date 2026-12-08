@@ -18,6 +18,34 @@ function readiness(app, live) {
   return { ready, configured };
 }
 
+function nameList(names) {
+  return names.length < 3
+    ? names.join(' and ')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+// The attention for an app stopped because a data-publishing schedule failed
+// after it may have written data. It names the schedules, the rerun the app
+// is waiting for, and the failure policy that would have kept it serving
+// where the server reports that policy would have applied. Null when no
+// schedule requires repair.
+export function producerRepairAttention(app) {
+  const schedules = (app && app.producer_repair_schedules) || [];
+  if (schedules.length === 0) return null;
+  const one = schedules.length === 1;
+  let detail = `A run of ${nameList(schedules)} failed after it may have written data, so the app stays stopped until ${one ? 'it runs' : 'each one runs'} successfully.`;
+  const avoidable = app.producer_repair_avoidable_schedules || [];
+  if (avoidable.length > 0) {
+    detail += ` If ${avoidable.length === 1 && one ? 'the job publishes' : `${nameList(avoidable)} ${avoidable.length === 1 ? 'publishes' : 'publish'}`} atomically, declare on_failure = "keep_serving" to keep the app serving after a failed cron or manual run.`;
+  }
+  return {
+    severity: 'danger',
+    label: 'Data refresh failed',
+    detail,
+    action: { label: 'Open schedules', href: `/apps/${encodeURIComponent(app.slug)}/schedules` },
+  };
+}
+
 export function appAttention(app, live = null) {
   if (!app || app.deploying || (live && live.deploying)) return null;
 
@@ -49,6 +77,8 @@ export function appAttention(app, live = null) {
     };
   }
   if (status === 'failed') {
+    const repair = producerRepairAttention(app);
+    if (repair) return repair;
     return {
       severity: 'danger',
       label: 'Unavailable',
@@ -141,12 +171,14 @@ export function renderAppAttention(doc, apps, liveBySlug = new Map()) {
     problem.append(label, detail);
 
     const action = doc.createElement('a');
-    action.href = `/apps/${encodeURIComponent(app.slug)}`;
+    action.href = attention.action ? attention.action.href : `/apps/${encodeURIComponent(app.slug)}`;
     action.setAttribute('data-nav', '');
     action.dataset.focusKey = `attention:${app.slug}:inspect`;
     action.className = 'app-attention-action';
-    action.textContent = 'Inspect app';
-    action.setAttribute('aria-label', `Inspect ${app.name} recovery options`);
+    action.textContent = attention.action ? attention.action.label : 'Inspect app';
+    action.setAttribute('aria-label', attention.action
+      ? `${attention.action.label} for ${app.name}`
+      : `Inspect ${app.name} recovery options`);
 
     item.append(identity, problem, action);
     list.appendChild(item);
