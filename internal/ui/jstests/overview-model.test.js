@@ -557,3 +557,37 @@ test('durable releases remain deployed when the deploy counter is missing', () =
   assert.equal(model.attention[1].reason, 'Last deployment failed');
   assert.equal(model.attention[1].inspection.page, 'deployments');
 });
+
+test('buildOverviewModel: a failed app needs attention and is never counted as unknown', () => {
+  const m = buildOverviewModel([
+    { slug: 'reports', status: 'failed', last_deployment_status: 'succeeded', deploy_count: 1, producer_repair_schedules: ['refresh'] },
+    { slug: 'broken', status: 'failed', last_deployment_status: 'succeeded', deploy_count: 1 },
+  ], {});
+  assert.equal(m.counts.unknown, 0);
+  assert.equal(m.counts.attention, 2);
+  assert.equal(m.verdict.tone, 'critical');
+  const reports = m.attention.find((a) => a.slug === 'reports');
+  assert.equal(reports.reason, 'Data refresh failed');
+  assert.deepEqual(reports.inspection, { page: 'schedules', label: 'Open schedules' });
+  const broken = m.attention.find((a) => a.slug === 'broken');
+  assert.equal(broken.reason, 'Unavailable');
+  assert.deepEqual(broken.inspection, { page: 'overview', label: 'Inspect app' });
+});
+
+test('buildOverviewModel: a failed app whose deployment needs repair is sent to its deployments, not its schedules', () => {
+  const m = buildOverviewModel([
+    { slug: 'fenced', status: 'failed', last_deployment_status: 'succeeded', deploy_count: 2, deployment_repair_required: true, producer_repair_schedules: ['refresh'] },
+    { slug: 'flopped', status: 'failed', last_deployment_status: 'failed', deploy_count: 2, producer_repair_schedules: ['refresh'] },
+  ], {});
+  const fenced = m.attention.find((a) => a.slug === 'fenced');
+  assert.equal(fenced.reason, 'Deployment repair required');
+  assert.deepEqual(fenced.inspection, { page: 'deployments', label: 'Inspect deployment' });
+  const flopped = m.attention.find((a) => a.slug === 'flopped');
+  // The failed deployment left the earlier release serving; what stopped the
+  // app is the schedule, so that is where the row leads.
+  assert.equal(flopped.reason, 'Data refresh failed');
+  assert.deepEqual(flopped.inspection, { page: 'schedules', label: 'Open schedules' });
+  const plain = buildOverviewModel([{ slug: 'p', status: 'failed', last_deployment_status: 'failed', deploy_count: 2 }], {}).attention[0];
+  assert.equal(plain.reason, 'Last deployment failed');
+  assert.deepEqual(plain.inspection, { page: 'deployments', label: 'Inspect deployment' });
+});

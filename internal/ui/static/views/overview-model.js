@@ -11,7 +11,7 @@ import { fleetID } from './fleet-ui.js';
 const HEALTHY = new Set(['running', 'healthy']);
 const SLEEPING = new Set(['hibernated', 'suspended']);
 const TRANSIENT = new Set(['deploying', 'waking', 'starting', 'booting', 'resuming']);
-const ATTENTION = new Set(['crashed', 'degraded']);
+const ATTENTION = new Set(['crashed', 'degraded', 'failed']);
 
 // pulseOrder is the segment order in the status bar: healthy leads, attention
 // anchors the far end so trouble reads at the same edge every time.
@@ -85,8 +85,8 @@ export function buildOverviewModel(apps, metricsInput, historyInput = {}) {
   const attention = [];
 
   for (const app of list) {
-    // An app needs attention when its status is crashed/degraded OR its most
-    // recent deployment failed (which leaves the app "stopped" - indistinguish-
+    // An app needs attention when its status is crashed/degraded/failed OR its
+    // most recent deployment failed (which leaves the app "stopped" - indistinguish-
     // able from an intentionally-stopped app by status alone).
     const attn = needsAttention(app);
     const bucket = attn ? 'attention' : app.deploying ? 'transient' : bucketOf(app);
@@ -97,11 +97,7 @@ export function buildOverviewModel(apps, metricsInput, historyInput = {}) {
         name: app.name || app.slug,
         status: app.status,
         reason: attentionReason(app),
-        inspection: app.status === 'crashed'
-          ? { page: 'logs', label: 'View logs' }
-          : app.status === 'degraded'
-            ? { page: 'overview', label: 'Inspect app' }
-            : { page: 'deployments', label: 'Inspect deployment' },
+        inspection: attentionInspection(app),
         app,
       });
     }
@@ -884,9 +880,35 @@ function attentionReason(app) {
   const s = (app.status || '').toLowerCase();
   if (s === 'crashed') return 'Crashed on startup';
   if (s === 'degraded') return 'Replicas lost';
+  if (app.deployment_repair_required) return 'Deployment repair required';
+  if (s === 'failed' && repairSchedules(app).length > 0) return 'Data refresh failed';
   if ((app.last_deployment_status || '').toLowerCase() === 'failed') {
     return Number(app.deploy_count) > 0 || app.release_number || app.released_at
       ? 'Last deployment failed' : 'First deployment failed';
   }
-  return 'Needs attention';
+  return s === 'failed' ? 'Unavailable' : 'Needs attention';
+}
+
+function deploymentFailed(app) {
+  return (app.last_deployment_status || '').toLowerCase() === 'failed';
+}
+
+function repairSchedules(app) {
+  return Array.isArray(app.producer_repair_schedules) ? app.producer_repair_schedules : [];
+}
+
+// attentionInspection is the page where the cause attentionReason names can be
+// acted on, in the same order of causes. A deployment that needs repair goes
+// to the deployments, because no schedule rerun clears it. An app stopped by a
+// failed data refresh goes to its schedules, since a successful rerun is what
+// it is waiting for, also when an earlier deployment failed without replacing the
+// release that was serving.
+function attentionInspection(app) {
+  const s = (app.status || '').toLowerCase();
+  if (s === 'crashed') return { page: 'logs', label: 'View logs' };
+  if (s === 'degraded') return { page: 'overview', label: 'Inspect app' };
+  if (app.deployment_repair_required) return { page: 'deployments', label: 'Inspect deployment' };
+  if (s === 'failed' && repairSchedules(app).length > 0) return { page: 'schedules', label: 'Open schedules' };
+  if (s === 'failed' && !deploymentFailed(app)) return { page: 'overview', label: 'Inspect app' };
+  return { page: 'deployments', label: 'Inspect deployment' };
 }
