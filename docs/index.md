@@ -122,7 +122,9 @@ ShinyHub is for a team that has a Linux host and a handful of Shiny, Dash, or
 Streamlit applications, and wants them behind real URLs with logins, deploys,
 logs, and an audit trail, without running a platform to get there. The
 comparison is usually against Posit Connect, ShinyProxy, or a Docker Compose
-setup someone assembled by hand, and it comes down to a few axes.
+setup someone assembled by hand, and it comes down to a few axes. The
+[full comparison](comparison.md) covers each alternative, including where it is
+the better choice.
 
 - **Cost and licensing.** MIT, self-hosted, no per-user or per-application
   license.
