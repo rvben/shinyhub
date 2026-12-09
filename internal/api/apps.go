@@ -49,14 +49,61 @@ import (
 const maxStoredReplicas = 1000
 
 // failDeployment ends a pending deployment as failed with reason. The caller
-// is already answering the request, so a failed write cannot change the reply;
-// it is logged because the row then stays pending and every later deploy of
-// the app is refused as "another deployment is pending" until the next server
-// start fails it.
+// is already answering the request, so a failed write cannot change the reply.
+// It is logged and retried in the background: a row left pending holds off
+// elastic workers and schedule admission and can refuse the next deploy as
+// "another deployment is pending".
 func (s *Server) failDeployment(id int64, reason string) {
 	if err := s.store.FailDeploymentWithReason(id, reason); err != nil {
-		slog.Error("record deployment failure; the deployment stays pending",
-			"deployment_id", id, "reason", reason, "err", err)
+		s.recordDeploymentFailureLater(id, reason, err)
+	}
+}
+
+func (s *Server) recordDeploymentFailureLater(id int64, reason string, err error) {
+	slog.Error("record deployment failure; the deployment stays pending until a retry lands",
+		"deployment_id", id, "reason", reason, "err", err)
+	if s.generationCtx == nil {
+		return
+	}
+	// A pending row holds off elastic workers, schedule admission and the
+	// next deploy. Only startup recovery would clear it otherwise, so keep
+	// retrying until the database accepts the write or the server stops. The
+	// write only touches a row still pending, so a late success never
+	// overrides an outcome another path recorded.
+	s.generationWG.Add(1)
+	safego.Go("deployment failure retry", func() {
+		defer s.generationWG.Done()
+		s.retryFailDeployment(s.generationCtx, id, reason)
+	})
+}
+
+// failDeploymentRetryCap bounds the wait between attempts to record a
+// deployment failure.
+const failDeploymentRetryCap = time.Minute
+
+func (s *Server) retryFailDeployment(ctx context.Context, id int64, reason string) {
+	wait := s.failDeploymentRetryBase
+	if wait <= 0 {
+		wait = time.Second
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for attempt := 2; ; attempt++ {
+		select {
+		case <-ctx.Done():
+			slog.Error("record deployment failure: gave up at shutdown; startup recovery fails the deployment",
+				"deployment_id", id, "attempts", attempt-1)
+			return
+		case <-timer.C:
+		}
+		if err := s.store.FailDeploymentWithReasonContext(ctx, id, reason); err != nil {
+			slog.Warn("record deployment failure: retry failed", "deployment_id", id, "attempt", attempt, "err", err)
+		} else {
+			slog.Info("record deployment failure: retry landed", "deployment_id", id, "attempts", attempt)
+			return
+		}
+		wait = min(wait*2, failDeploymentRetryCap)
+		timer.Reset(wait)
 	}
 }
 

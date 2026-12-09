@@ -3064,7 +3064,13 @@ func (s *Store) FailDeployment(id int64) error {
 // records why, so a developer can diagnose the failure after the fact via the
 // deployments history. It is a no-op on a row that is not pending.
 func (s *Store) FailDeploymentWithReason(id int64, reason string) error {
-	_, err := s.db.Exec(
+	return s.FailDeploymentWithReasonContext(context.Background(), id, reason)
+}
+
+// FailDeploymentWithReasonContext is FailDeploymentWithReason abandoning the
+// write when ctx ends, including while it waits for the database.
+func (s *Store) FailDeploymentWithReasonContext(ctx context.Context, id int64, reason string) error {
+	_, err := s.db.ExecContext(ctx,
 		`UPDATE deployments SET status = ?, failure_reason = ? WHERE id = ? AND status = ?`,
 		DeploymentFailed, reason, id, DeploymentPending)
 	if err != nil {

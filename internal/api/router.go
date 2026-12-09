@@ -222,6 +222,10 @@ type Server struct {
 	generationWG                sync.WaitGroup
 	generationRetirements       sync.Map
 	unlockedReadinessOperations int
+
+	// failDeploymentRetryBase is the first wait before retrying a failed
+	// write that ends a deployment; zero means one second.
+	failDeploymentRetryBase time.Duration
 }
 
 // markRedeployInFlight adds one reference for slug's pending pool cycle. Each
