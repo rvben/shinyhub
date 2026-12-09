@@ -1320,6 +1320,47 @@ func TestManager_Run_RejectsCompatibilityQuarantineBeforeRecordingRun(t *testing
 	}
 }
 
+// A deletion whose cleanup failed leaves the app tombstoned. After a restart
+// its schedules are loaded again and the manager's in-memory deletion block is
+// gone, so admission itself must refuse the app on every path that launches a
+// run.
+func TestManager_RefusesRunsForATombstonedApp(t *testing.T) {
+	cases := map[string]func(m *jobs.Manager, st *fakeStore) (int64, error){
+		"Run": func(m *jobs.Manager, _ *fakeStore) (int64, error) {
+			return m.Run(1, "cron", nil)
+		},
+		"RunForDeployment": func(m *jobs.Manager, st *fakeStore) (int64, error) {
+			return m.RunForDeployment(1, "deploy", nil, st.deployments[0])
+		},
+		"RunDeployObligation": func(m *jobs.Manager, st *fakeStore) (int64, error) {
+			return m.RunDeployObligation(&db.ScheduleDeployObligation{
+				ID: 9, ScheduleID: 1, DeploymentID: st.deployments[0].ID,
+				AppVersion: "v1", ProducerCommandJSON: st.schedule.CommandJSON,
+				TimeoutSeconds: 30, OnSuccess: "none", RollFallback: "defer", Status: "dispatching",
+			})
+		},
+	}
+	for name, admit := range cases {
+		t.Run(name, func(t *testing.T) {
+			rt := &fakeRuntime{exitInfo: process.ExitInfo{Code: 0}}
+			schedule := makeSchedule("concurrent", 30)
+			app := makeApp()
+			app.Status = "deleting"
+			st := newFakeStore(schedule, app)
+			m := newTestManager(t, rt, st)
+
+			if runID, err := admit(m, st); !errors.Is(err, jobs.ErrAppDeleting) || runID != 0 {
+				t.Fatalf("admission = %d, %v; want zero and ErrAppDeleting", runID, err)
+			}
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if len(st.runs) != 0 {
+				t.Fatalf("tombstoned app recorded runs: %+v", st.runs)
+			}
+		})
+	}
+}
+
 func TestManager_RequiredConvergenceSerializesWithConcurrentPolicy(t *testing.T) {
 	block := make(chan struct{})
 	rt := &fakeRuntime{exitInfo: process.ExitInfo{Code: 0}, block: block}

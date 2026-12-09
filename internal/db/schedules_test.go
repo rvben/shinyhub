@@ -116,6 +116,34 @@ func TestSchedules_ListByApp_AndAllEnabled(t *testing.T) {
 	}
 }
 
+// A tombstoned app keeps its schedule rows until startup reconciliation
+// finishes its deletion; the scheduler must not load them in the meantime.
+func TestSchedules_ListEnabledSkipsATombstonedApp(t *testing.T) {
+	store := newScheduleStore(t)
+	live := newScheduleAppFixture(t, store, "fetch")
+	gone := newScheduleAppFixture(t, store, "report")
+	for _, appID := range []int64{live, gone} {
+		if _, err := store.CreateSchedule(db.CreateScheduleParams{
+			AppID: appID, Name: "nightly", CronExpr: "* * * * *",
+			CommandJSON: `["true"]`, Enabled: true, TimeoutSeconds: 60,
+			OverlapPolicy: "skip", MissedPolicy: "skip",
+		}); err != nil {
+			t.Fatalf("create schedule: %v", err)
+		}
+	}
+	if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: "report", Status: "deleting"}); err != nil {
+		t.Fatalf("tombstone: %v", err)
+	}
+
+	enabled, err := store.ListEnabledSchedules()
+	if err != nil {
+		t.Fatalf("list enabled: %v", err)
+	}
+	if len(enabled) != 1 || enabled[0].AppID != live {
+		t.Fatalf("enabled schedules = %+v, want only app %d's", enabled, live)
+	}
+}
+
 func TestScheduleRuns_InsertUpdateList(t *testing.T) {
 	store := newScheduleStore(t)
 	appID := newScheduleAppFixture(t, store, "fetch")

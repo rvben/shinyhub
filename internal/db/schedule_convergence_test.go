@@ -586,3 +586,43 @@ func TestScheduleConvergence_ScopedClaimCannotConsumeAnotherRequest(t *testing.T
 		t.Fatalf("scoped claim crossed request boundary: %+v", claimed)
 	}
 }
+
+// An app whose deletion is unfinished gets no new deploy obligations and its
+// pending ones are never claimed: the jobs manager refuses to run them, so a
+// claim would only release and reclaim them until the deletion finishes.
+func TestScheduleConvergence_SkipsAnAppWhoseDeletionIsUnfinished(t *testing.T) {
+	store := newScheduleStore(t)
+	appID := newScheduleAppFixture(t, store, "tombstoned")
+	dep := promoteConvergenceDeployment(t, store, appID, "v1", "sha256:v1")
+	createConvergenceSchedule(t, store, appID, `["pending"]`, schedulespec.DeployTriggerBundleChange)
+	if _, err := store.ReconcileDeployObligationsForDeployment(appID, dep.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateSchedule(db.CreateScheduleParams{
+		AppID: appID, Name: "unreconciled", CronExpr: "0 6 * * *", CommandJSON: `["unreconciled"]`,
+		Enabled: true, TimeoutSeconds: 60, OverlapPolicy: "skip", MissedPolicy: "skip",
+		DeployTrigger: schedulespec.DeployTriggerBundleChange, OnSuccess: "none", RollFallback: "defer",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: "tombstoned", Status: "deleting"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.ReconcileAllDeployObligations(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM schedule_deploy_obligations`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("obligations after reconciling a tombstoned app = %d, want the 1 admitted before the tombstone", n)
+	}
+	if got, err := store.ClaimNextDeployObligation(); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("claim for a tombstoned app = %+v, %v; want not found", got, err)
+	}
+	if got, err := store.ClaimNextDeployObligationFor(appID, dep.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("scoped claim for a tombstoned app = %+v, %v; want not found", got, err)
+	}
+}

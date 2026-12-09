@@ -177,6 +177,10 @@ var ErrAppDeploying = fmt.Errorf("app deployment is in progress")
 // or bundle-relative schedule declarations.
 var ErrAppCompatibilityQuarantined = fmt.Errorf("app is compatibility-quarantined; deploy or roll back successfully before running consumers or schedules")
 
+// ErrAppDeleting refuses a run for an app whose deletion is under way or was
+// left for startup reconciliation to finish.
+var ErrAppDeleting = fmt.Errorf("app is being deleted")
+
 // defaultMaxConcurrentRuns bounds total simultaneously executing schedule
 // runs across the manager.
 const defaultMaxConcurrentRuns = 32
@@ -787,6 +791,10 @@ func (m *Manager) runAdmitted(ctx context.Context, scheduleID int64, trigger str
 		gate.RUnlock()
 		return 0, fmt.Errorf("get app %d: %w", sched.AppID, err)
 	}
+	if app.Status == "deleting" {
+		gate.RUnlock()
+		return 0, ErrAppDeleting
+	}
 	if quarantined, err := m.store.AppCompatibilityQuarantined(app.ID); err != nil {
 		gate.RUnlock()
 		return 0, fmt.Errorf("check compatibility quarantine for app %d: %w", app.ID, err)
@@ -858,6 +866,10 @@ func (m *Manager) RunForDeployment(scheduleID int64, trigger string, userID *int
 		gate.RUnlock()
 		return 0, fmt.Errorf("get app %d: %w", sched.AppID, err)
 	}
+	if app.Status == "deleting" {
+		gate.RUnlock()
+		return 0, ErrAppDeleting
+	}
 	if quarantined, err := m.store.AppCompatibilityQuarantined(app.ID); err != nil {
 		gate.RUnlock()
 		return 0, fmt.Errorf("check compatibility quarantine for app %d: %w", app.ID, err)
@@ -890,6 +902,9 @@ func (m *Manager) RunDeployObligation(obligation *db.ScheduleDeployObligation) (
 	app, err := m.store.GetAppByID(sched.AppID)
 	if err != nil {
 		return 0, fmt.Errorf("get app %d: %w", sched.AppID, err)
+	}
+	if app.Status == "deleting" {
+		return 0, ErrAppDeleting
 	}
 	deployment, err := m.store.GetDeploymentByID(obligation.DeploymentID)
 	if err != nil {

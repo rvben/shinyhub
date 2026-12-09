@@ -209,12 +209,17 @@ func (s *Store) ListSchedulesByApp(appID int64) ([]*Schedule, error) {
 	return out, rows.Err()
 }
 
+// ListEnabledSchedules returns the enabled schedules the scheduler loads. A
+// tombstoned app's schedules are left out: they stay until startup
+// reconciliation finishes the deletion, and must not fire meanwhile.
 func (s *Store) ListEnabledSchedules() ([]*Schedule, error) {
 	rows, err := s.db.Query(`
 		SELECT id, app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success, min_roll_interval_seconds,
 		       roll_fallback, max_defer_age_seconds, managed_by, retired, on_failure, created_at, updated_at
-		FROM app_schedules WHERE enabled = 1`)
+		FROM app_schedules
+		WHERE enabled = 1
+		  AND app_id NOT IN (SELECT id FROM apps WHERE status = 'deleting')`)
 	if err != nil {
 		return nil, err
 	}

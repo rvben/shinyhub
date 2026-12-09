@@ -104,14 +104,20 @@ func (s *Store) ReconcileDeployObligationsForDeployment(appID, deploymentID int6
 		}
 	}()
 
-	var version, digest, status string
+	var version, digest, status, appStatus string
 	if err := tx.QueryRowContext(ctx, `
-		SELECT version, COALESCE(content_digest, ''), status
-		FROM deployments WHERE id = ? AND app_id = ?`, deploymentID, appID).Scan(&version, &digest, &status); err != nil {
+		SELECT d.version, COALESCE(d.content_digest, ''), d.status, a.status
+		FROM deployments d JOIN apps a ON a.id = d.app_id
+		WHERE d.id = ? AND d.app_id = ?`, deploymentID, appID).Scan(&version, &digest, &status, &appStatus); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("reconcile deploy obligations: load deployment: %w", err)
+	}
+	// An app whose deletion is unfinished runs no schedule again, so it is
+	// owed no convergence work.
+	if appStatus == "deleting" {
+		return nil, nil
 	}
 	if status != DeploymentSucceeded {
 		return nil, fmt.Errorf("reconcile deploy obligations: deployment %d is %s, not succeeded", deploymentID, status)
@@ -422,6 +428,7 @@ func (s *Store) claimNextDeployObligation(appID, deploymentID int64, scoped bool
 		  AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= CURRENT_TIMESTAMP)
 		  AND sc.enabled = 1
 		  AND sc.deploy_trigger <> 'never'
+		  AND NOT EXISTS (SELECT 1 FROM apps tomb WHERE tomb.id = sc.app_id AND tomb.status = 'deleting')
 		  AND o.deployment_id = COALESCE((SELECT active_deployment_id FROM apps WHERE id = sc.app_id), (
 		    SELECT d.id FROM deployments d
 		    WHERE d.app_id = sc.app_id AND d.status = 'succeeded'

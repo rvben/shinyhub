@@ -1026,6 +1026,12 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "schedule admissions are temporarily unavailable; retry after reload or ownership handoff completes")
 			return
 		}
+		// The app was tombstoned after this request was authorized: a
+		// deletion that ran while the request waited for the deploy lock.
+		if errors.Is(err, jobs.ErrAppDeleting) {
+			writeError(w, http.StatusConflict, "app is being deleted")
+			return
+		}
 		writeInternal(w, r, "failed to start run", err)
 		return
 	}
