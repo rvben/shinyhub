@@ -461,3 +461,39 @@ func TestDraftPreviewRefusesATombstonedPreview(t *testing.T) {
 		t.Fatalf("fresh preview = %+v, %v; want a live preview", preview, err)
 	}
 }
+
+// Deleting a draft that does not exist leaves nothing behind. Lock files are
+// never removed, since unlinking one another process holds would split the
+// lock, so a lock taken for an arbitrary draft ID would leave one file per
+// request in the platform lock directory.
+func TestDraftDeletionOfAnUnknownDraftCreatesNoLockFile(t *testing.T) {
+	s, store, token := newManifestE2EServer(t)
+	parent := seedStoppedTestApp(t, store, "production", "stopped", 0)
+	operationLocks := func() int {
+		t.Helper()
+		entries, err := os.ReadDir(s.appOperationLockDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range entries {
+			if e.Name() != "fleet.lifecycle.lock" {
+				n++
+			}
+		}
+		return n
+	}
+	before := operationLocks()
+	for _, id := range []string{"no-such-draft-1", "no-such-draft-2"} {
+		req := httptest.NewRequest("DELETE", "/api/apps/"+parent.Slug+"/drafts/"+id, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		s.Router().ServeHTTP(rec, req)
+		if rec.Code != 404 {
+			t.Fatalf("delete %s: %d %s", id, rec.Code, rec.Body.String())
+		}
+	}
+	if after := operationLocks(); after != before {
+		t.Fatalf("operation lock files went from %d to %d deleting unknown drafts", before, after)
+	}
+}

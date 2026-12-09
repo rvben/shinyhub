@@ -462,6 +462,16 @@ func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "draftID")
+	// Look the draft up before locking it: the lock leaves a file that is
+	// never removed, so locking a caller-chosen ID would let any request add
+	// one. The draft is read again under the lock.
+	if _, err := s.store.GetDeploymentDraft(parent.ID, id); errors.Is(err, db.ErrNotFound) {
+		writeError(w, 404, "draft not found")
+		return
+	} else if err != nil {
+		writeError(w, 500, "read draft")
+		return
+	}
 	release := s.acquireDeployLock("draft:" + id)
 	defer release()
 	d, err := s.store.GetDeploymentDraft(parent.ID, id)
