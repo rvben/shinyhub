@@ -5027,8 +5027,14 @@ func (s *Server) deleteAppLocked(ctx context.Context, app *db.App) (string, erro
 		s.proxy.Deregister(slug)
 	}
 	// Tombstone before disk/provider cleanup. Startup reconciliation completes
-	// any deletion interrupted after this point.
-	if err := s.store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: slug, Status: "deleting"}); err != nil {
+	// any deletion interrupted after this point. The data write fence waits
+	// out uploads in flight, whose files the cleanup below then removes, and
+	// keeps a later upload from recreating the data directory.
+	fence := s.dataWriteFence(slug)
+	fence.Lock()
+	err = s.store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: slug, Status: "deleting"})
+	fence.Unlock()
+	if err != nil {
 		return "", err
 	}
 	tombstoned = true

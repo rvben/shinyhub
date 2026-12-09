@@ -199,6 +199,13 @@ type Server struct {
 	dataLocksMu sync.Mutex
 	dataLocks   map[string]*sync.Mutex
 
+	// dataWrites holds a per-slug *sync.RWMutex. An upload holds the read
+	// side while it confirms the app still exists and writes; deletion holds
+	// the write side while it tombstones the app. So an upload either lands
+	// before the tombstone, and deletion then removes it, or sees the
+	// tombstone and writes nothing.
+	dataWrites sync.Map
+
 	// redeployMu guards redeployInFlight, a per-slug reference count of pending
 	// pool cycles. The PATCH handler increments synchronously before launching
 	// each async redeployApp goroutine, so the first GET after the PATCH always

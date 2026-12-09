@@ -358,10 +358,32 @@ func (s *Server) handleDataPut(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The app was authorized before any wait above; a deletion may have
+	// tombstoned it since. Confirm it under the fence deletion takes, and
+	// keep the fence through the write.
+	fence := s.dataWriteFence(slug)
+	fence.RLock()
+	current, err := s.store.GetAppBySlug(slug)
+	switch {
+	case errors.Is(err, db.ErrNotFound) || err == nil && current.ID != app.ID:
+		fence.RUnlock()
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	case err != nil:
+		fence.RUnlock()
+		writeInternal(w, r, "reread app before data write", err)
+		return
+	case current.Status == "deleting":
+		fence.RUnlock()
+		writeError(w, http.StatusConflict, "app is being deleted")
+		return
+	}
+
 	// Cap the reader to Content-Length to prevent over-reads.
 	body := http.MaxBytesReader(w, r.Body, r.ContentLength)
 
 	fi, putErr := data.Put(appDataDir, cleanRel, body, r.ContentLength)
+	fence.RUnlock()
 	// Release the per-slug data lock as soon as the write commits so the
 	// follow-up restart (which acquires its own deploy lock) does not stall
 	// other uploads. Audit logging and the restart hop run lock-free.

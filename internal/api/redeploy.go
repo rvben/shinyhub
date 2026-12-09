@@ -589,6 +589,12 @@ func (s *Server) dataLockFor(slug string) *sync.Mutex {
 	return m
 }
 
+// dataWriteFence returns the per-slug fence between uploads and deletion.
+func (s *Server) dataWriteFence(slug string) *sync.RWMutex {
+	m, _ := s.dataWrites.LoadOrStore(slug, &sync.RWMutex{})
+	return m.(*sync.RWMutex)
+}
+
 // acquireDataLock blocks until the per-slug data write lock is held. The
 // returned func releases it; pair with `defer release()` at the call site.
 func (s *Server) acquireDataLock(slug string) (release func()) {
