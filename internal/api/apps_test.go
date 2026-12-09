@@ -2559,10 +2559,7 @@ func TestDeleteApp_RowDeleteFailureIsReportedAsUnfinishedDeletion(t *testing.T) 
 	if err := os.MkdirAll(appsPath, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`CREATE TRIGGER block_app_row_delete BEFORE DELETE ON apps
-		BEGIN SELECT RAISE(ABORT, 'row delete blocked'); END`); err != nil {
-		t.Fatal(err)
-	}
+	dropFailure := api.InstallAppRowDeleteFailure(t, store)
 
 	rr := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rr, authedRequest(t, "DELETE", "/api/apps/demo", nil, token))
@@ -2599,9 +2596,7 @@ func TestDeleteApp_RowDeleteFailureIsReportedAsUnfinishedDeletion(t *testing.T) 
 	}
 
 	// Deleting again with the guard retries the deletion, as the message says.
-	if _, err := store.DB().Exec(`DROP TRIGGER block_app_row_delete`); err != nil {
-		t.Fatal(err)
-	}
+	dropFailure()
 	guardedDelete := func() *httptest.ResponseRecorder {
 		req := authedRequest(t, "DELETE", "/api/apps/demo", nil, token)
 		req.Header.Set("X-Shinyhub-If-App-Id", fmt.Sprint(body.AppID))

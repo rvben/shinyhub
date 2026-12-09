@@ -87,3 +87,11 @@ func installDBFailureTrigger(t *testing.T, store *db.Store, spec dbFailureTrigge
 	t.Cleanup(drop)
 	return drop
 }
+
+// InstallAppRowDeleteFailure blocks app row deletion until the returned cleanup runs.
+func InstallAppRowDeleteFailure(t *testing.T, store *db.Store) func() {
+	t.Helper()
+	return installDBFailureTrigger(t, store, dbFailureTrigger{
+		name: "block_app_row_delete", table: "apps", event: "DELETE", condition: "true",
+	})
+}
