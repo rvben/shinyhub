@@ -296,6 +296,23 @@ func (s *Server) handlePreviewDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d.PreviewSlug != "" {
+		// A preview whose deletion was begun but deferred keeps its row, and
+		// with it the draft's link and its deployments, but it never serves
+		// again. Neither reuse it nor deploy into it: once the deletion is
+		// finished the link clears and the next request creates a fresh one.
+		preview, err := s.store.GetAppByID(*d.PreviewAppID)
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, 409, "the draft's preview was removed while this request was in flight; request the preview again")
+			return
+		}
+		if err != nil {
+			writeError(w, 500, "inspect preview")
+			return
+		}
+		if preview.Status == "deleting" {
+			writeError(w, 409, "the draft's preview is being deleted; send DELETE /api/apps/"+preview.Slug+" again "+guardedRetry(preview.ID)+" to finish, then request the preview again")
+			return
+		}
 		deps, err := s.store.ListRecentDeployments(*d.PreviewAppID, 1)
 		if err != nil {
 			writeError(w, 500, "inspect preview")

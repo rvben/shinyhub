@@ -409,3 +409,55 @@ func TestConcurrentDraftReviewAndPromotion(t *testing.T) {
 		t.Fatalf("duplicate production deployment: %d %v", len(deps), err)
 	}
 }
+
+// TestDraftPreviewRefusesATombstonedPreview pins that asking for a draft's
+// preview does not report success for a preview whose deletion was begun
+// but deferred: that preview still has the reviewed deployment, but it will
+// never serve. Finishing the deletion, as the refusal advises, lets the
+// next request create a fresh preview.
+func TestDraftPreviewRefusesATombstonedPreview(t *testing.T) {
+	s, store, token := newManifestE2EServer(t)
+	parent := seedStoppedTestApp(t, store, "production", "stopped", 0)
+	d := uploadDraft(t, s, token, parent.Slug, map[string]string{"app.py": "from shiny import App\n"})
+	rec := draftAction(s, token, parent.Slug, d.ID, "preview")
+	if rec.Code != 200 {
+		t.Fatalf("preview: %s", rec.Body.String())
+	}
+	json.Unmarshal(rec.Body.Bytes(), &d)
+
+	deletePreview := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("DELETE", "/api/apps/"+d.PreviewSlug, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		s.Router().ServeHTTP(rec, req)
+		return rec
+	}
+	s.SetSecretsCleaner(failingSecretsCleaner{})
+	if rec := deletePreview(); rec.Code != 200 {
+		t.Fatalf("delete preview: %d %s", rec.Code, rec.Body.String())
+	}
+	tombstoned, err := store.GetAppBySlug(d.PreviewSlug)
+	if err != nil || tombstoned.Status != "deleting" {
+		t.Fatalf("preview = %+v, %v; want it tombstoned", tombstoned, err)
+	}
+
+	rec = draftAction(s, token, parent.Slug, d.ID, "preview")
+	retry := fmt.Sprintf("DELETE /api/apps/%s again with header X-Shinyhub-If-App-Id: %d", d.PreviewSlug, tombstoned.ID)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "being deleted") || !strings.Contains(rec.Body.String(), retry) {
+		t.Fatalf("preview of a tombstoned preview = %d %s, want 409 naming the deletion and the guarded retry %q", rec.Code, rec.Body.String(), retry)
+	}
+
+	s.SetSecretsCleaner(nil)
+	if rec := deletePreview(); rec.Code != 200 {
+		t.Fatalf("finish preview deletion: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = draftAction(s, token, parent.Slug, d.ID, "preview")
+	if rec.Code != 200 {
+		t.Fatalf("preview after the deletion finished = %d %s, want a fresh preview", rec.Code, rec.Body.String())
+	}
+	json.Unmarshal(rec.Body.Bytes(), &d)
+	preview, err := store.GetAppBySlug(d.PreviewSlug)
+	if err != nil || preview.Status == "deleting" {
+		t.Fatalf("fresh preview = %+v, %v; want a live preview", preview, err)
+	}
+}
