@@ -59,10 +59,15 @@ must perform its own permission checks for sensitive data or actions.
 
 Install `shinyhub-agent[mcp]` in the dashboard and create an `Analytics`
 registry. Decorate each app-wide, read-only function with `@analytics.tool`.
-Its docstring tells clients when to call it. Use `analytics.attach(app)` to
-serve the registry and copy `analytics.manifest_settings()` into the
-manifest's `[app]` section. Registered functions must only return data every
-authorized viewer of that dashboard may access.
+Its docstring tells clients when to call it, and its return annotation
+describes the result: `-> dict[str, Any]` (or a plain `-> dict`) for an
+object, a TypedDict or Pydantic model for a fixed shape. A function whose
+result cannot be described is refused when it is registered. Use
+`analytics.attach(app)` to serve the registry and copy
+`analytics.manifest_settings()` into the manifest's `[app]` section, unless
+the server publishes registered tools on its own (`server.mcp_auto_publish`).
+Registered functions must only return data every authorized viewer of that
+dashboard may access.
 
 Use `analytical_result` to include units, a metric definition, the source and
 its capture time. A client with an authenticated ShinyHub MCP session can use

@@ -129,3 +129,80 @@ def test_client_prefetches_once_and_distinguishes_errors_from_report_data():
             assert invocation.args == ("get_report_snapshot", {"slug": "metrics"})
 
     anyio.run(exercise)
+
+
+def _list_and_call(app, name):
+    async def exercise():
+        async with app.starlette_app.router.lifespan_context(app.starlette_app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport) as http:
+                async with streamable_http_client(
+                    "http://127.0.0.1:8000/mcp", http_client=http
+                ) as (read, write, _):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        tools = await session.list_tools()
+                        result = await session.call_tool(name, {"days": 2})
+                        return tools.tools, result
+    return anyio.run(exercise)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_plain_dict_return_annotation_publishes_an_object(asynchronous):
+    # `-> dict` is what most people write; the MCP SDK alone refuses it.
+    import typing
+    analytics = Analytics()
+    if asynchronous:
+        async def order_count(days: int) -> typing.Dict:
+            """Count orders over the last days."""
+            return {"value": 21 * days}
+    else:
+        def order_count(days: int) -> dict:
+            """Count orders over the last days."""
+            return {"value": 21 * days}
+    registered = analytics.tool(order_count)
+    assert registered is order_count
+    assert order_count.__annotations__["return"] in (dict, typing.Dict)
+
+    app = analytics.attach(App(ui.page_fluid("Dashboard"), lambda input: None))
+    tools, result = _list_and_call(app, "order_count")
+    assert [t.name for t in tools] == ["order_count"]
+    assert tools[0].description == "Count orders over the last days."
+    assert tools[0].inputSchema["properties"]["days"]["type"] == "integer"
+    assert tools[0].outputSchema["type"] == "object"
+    assert not result.isError
+    assert result.structuredContent == {"value": 42}
+
+
+def test_a_plain_list_return_annotation_publishes_a_list():
+    analytics = Analytics()
+
+    @analytics.tool
+    def recent_days(days: int) -> list:
+        """List the last days."""
+        return list(range(days))
+
+    app = analytics.attach(App(ui.page_fluid("Dashboard"), lambda input: None))
+    _, result = _list_and_call(app, "recent_days")
+    assert not result.isError
+    assert result.structuredContent == {"result": [0, 1]}
+
+
+@pytest.mark.parametrize("annotation", ["missing", "untyped class"])
+def test_an_unpublishable_return_annotation_is_refused_with_the_fix(annotation):
+    analytics = Analytics()
+
+    class Opaque:
+        pass
+
+    if annotation == "missing":
+        def report():
+            """Return a report."""
+            return {}
+    else:
+        def report() -> Opaque:
+            """Return a report."""
+            return Opaque()
+    with pytest.raises(ValueError, match=r"report.*dict\[str, Any\]"):
+        analytics.tool(report)
+    assert analytics.manifest_settings()["mcp_tools"] == []

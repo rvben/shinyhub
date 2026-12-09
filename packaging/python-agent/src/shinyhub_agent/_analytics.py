@@ -3,8 +3,11 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import functools
+import inspect
 from inspect import getdoc
 import os
+import typing
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
@@ -56,6 +59,32 @@ def analytical_result(
     }
 
 
+# Return annotations people write for a JSON object or array, which the MCP SDK
+# cannot turn into a schema on their own, and the parameterized form it can.
+_PLAIN_RESULTS = {dict: dict[str, Any], typing.Dict: dict[str, Any],
+                  list: list[Any], typing.List: list[Any]}
+
+
+def _publishable(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Return what to register: the function itself, or a forwarding wrapper
+    that states a plain dict or list result in a form the SDK can describe.
+    The app's own function is never modified."""
+    signature = inspect.signature(function, eval_str=True)
+    result = _PLAIN_RESULTS.get(signature.return_annotation)
+    if result is None:
+        return function
+    if inspect.iscoroutinefunction(function):
+        @functools.wraps(function)
+        async def forward(*args: Any, **kwargs: Any) -> Any:
+            return await function(*args, **kwargs)
+    else:
+        @functools.wraps(function)
+        def forward(*args: Any, **kwargs: Any) -> Any:
+            return function(*args, **kwargs)
+    forward.__signature__ = signature.replace(return_annotation=result)  # type: ignore[attr-defined]
+    return forward
+
+
 class _DelegatedRequestHost:
     """Give platform-delegated MCP requests a stable SDK-local authority."""
 
@@ -105,9 +134,17 @@ class Analytics:
         description = getdoc(function)
         if not description or len(description.encode("utf-8")) > 2000:
             raise ValueError("Analytical tools need a description")
-        self._server.tool(annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True,
-            openWorldHint=False), structured_output=True)(function)
+        from mcp.server.fastmcp.exceptions import InvalidSignature
+
+        try:
+            self._server.tool(annotations=ToolAnnotations(
+                readOnlyHint=True, destructiveHint=False, idempotentHint=True,
+                openWorldHint=False), structured_output=True)(_publishable(function))
+        except InvalidSignature as exc:
+            raise ValueError(
+                f"Analytical tool {function.__name__} needs a return annotation that "
+                "describes its result, such as -> dict[str, Any] for an object "
+                f"(the result of analytical_result): {exc}") from exc
         self._names.add(function.__name__)
         self._descriptions[function.__name__] = description
         return function
