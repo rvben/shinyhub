@@ -68,7 +68,14 @@ func waitForGoroutineIn(t *testing.T, frames ...string) {
 	buf := make([]byte, 1<<20)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		stacks := string(buf[:runtime.Stack(buf, true)])
+		// A dump that fills the buffer is cut short and may omit the very
+		// goroutine sought: a package run leaves a thousand behind.
+		n := runtime.Stack(buf, true)
+		for n == len(buf) {
+			buf = make([]byte, 2*len(buf))
+			n = runtime.Stack(buf, true)
+		}
+		stacks := string(buf[:n])
 		for _, g := range strings.Split(stacks, "\n\n") {
 			found := true
 			for _, f := range frames {
@@ -84,4 +91,20 @@ func waitForGoroutineIn(t *testing.T, frames ...string) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("no goroutine reached %v", frames)
+}
+
+//go:noinline
+func parkedGoroutineTarget(stop <-chan struct{}) { <-stop }
+
+// waitForGoroutineIn finds its goroutine however many others are alive: a
+// package run leaves enough behind to outgrow any fixed stack buffer, and the
+// sought goroutine, started last, is then the one a cut-short dump drops.
+func TestWaitForGoroutineIn_SeesPastALargeStackDump(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	for i := 0; i < 10000; i++ {
+		go func() { <-stop }()
+	}
+	go parkedGoroutineTarget(stop)
+	waitForGoroutineIn(t, "api.parkedGoroutineTarget")
 }
