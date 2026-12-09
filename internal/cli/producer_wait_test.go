@@ -27,7 +27,10 @@ func TestUnchangedFleetWaitsForRunningProducers(t *testing.T) {
 		{name: "satisfied deploy obligations still wait", schedules: true, after: "clear", timeout: 3 * time.Second},
 		{name: "convergence changes while waiting", schedules: true, invalidate: true, after: "clear", timeout: 3 * time.Second, want: failureWarmNeverSucceeded},
 		{name: "producer fails", after: "repair", timeout: 3 * time.Second, want: failureWarmNeverSucceeded},
-		{name: "deadline", after: "running", timeout: 30 * time.Millisecond, want: failureWarmWaitTimeout},
+		// The deadline must outlast the requests made before the first state
+		// read, or it can expire before the wait has seen a producer to report;
+		// past the one-second poll interval it still expires mid-wait.
+		{name: "deadline", after: "running", timeout: 1500 * time.Millisecond, want: failureWarmWaitTimeout},
 		{name: "deployment fence is not transient", after: "deployment", timeout: 3 * time.Second, want: failureWarmNeverSucceeded},
 		{name: "older server cannot prove transient fence", after: "unknown", timeout: 3 * time.Second, want: failureWarmNeverSucceeded},
 	} {
