@@ -92,9 +92,14 @@ func TestObserve_SpanReflectsTimeoutStatus(t *testing.T) {
 	tr, sr := recordingTracer(t)
 	srv.SetTracer(tr)
 
+	// The handler outlives the deadline instead of returning when it fires:
+	// TimeoutHandler picks at random between a finished handler and an
+	// expired deadline that are ready together, and the former answers 200.
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
 	slow := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			<-r.Context().Done()
+			<-unblock
 		})
 	}
 	router := srv.Router()
