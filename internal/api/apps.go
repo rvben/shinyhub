@@ -5369,8 +5369,17 @@ func (s *Server) handleTransferAppOwnership(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, "cannot transfer ownership to a system user")
 		return
 	}
-	if target.ID != app.OwnerID {
-		if err := s.store.SetAppOwner(slug, target.ID); err != nil {
+	// Both the write and the re-read below target the row authorized above by
+	// its ID, never by slug: the app may have been deleted and its slug taken
+	// by another user's app while the request body was read.
+	unchanged := target.ID == app.OwnerID
+	if !unchanged {
+		err := s.store.TransferAppOwner(app.ID, app.OwnerID, target.ID)
+		if errors.Is(err, db.ErrAppOwnerChanged) {
+			s.writeOwnershipTransferConflict(w, r, app.ID)
+			return
+		}
+		if err != nil {
 			writeInternal(w, r, "internal server error", err)
 			return
 		}
@@ -5381,9 +5390,23 @@ func (s *Server) handleTransferAppOwnership(w http.ResponseWriter, r *http.Reque
 			IPAddress:  s.ClientIP(r),
 		})
 	}
-	app, err = s.store.GetAppBySlug(slug)
+	app, err = s.store.GetAppByID(app.ID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
 	if err != nil {
 		writeInternal(w, r, "internal server error", err)
+		return
+	}
+	if refuseTombstonedMutation(w, r, app) {
+		return
+	}
+	// A transfer to the owner seen at authorization writes nothing, so it
+	// succeeds only if that user still owns the app: one that moved meanwhile
+	// is the conflict the write would have met.
+	if unchanged && app.OwnerID != target.ID {
+		writeError(w, http.StatusConflict, ownerChangedInFlight)
 		return
 	}
 	// Decorated against the row as it now stands, so a former owner who handed
@@ -5391,6 +5414,30 @@ func (s *Server) handleTransferAppOwnership(w http.ResponseWriter, r *http.Reque
 	// controls the transfer just took away.
 	s.decorateAppForCaller(u, app)
 	writeJSON(w, http.StatusOK, app)
+}
+
+// writeOwnershipTransferConflict answers a transfer whose conditional write
+// found app appID changed since it was authorized: 404 when it is gone, the
+// tombstone's 409 when a deletion has begun, and otherwise 409 because its
+// owner changed, so the authorization the caller passed no longer holds.
+// ownerChangedInFlight answers an ownership transfer whose app changed owner
+// after the transfer was authorized.
+const ownerChangedInFlight = "the app's owner changed while this request was in flight; reload the app and retry"
+
+func (s *Server) writeOwnershipTransferConflict(w http.ResponseWriter, r *http.Request, appID int64) {
+	app, err := s.store.GetAppByID(appID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err != nil {
+		writeInternal(w, r, "internal server error", err)
+		return
+	}
+	if refuseTombstonedMutation(w, r, app) {
+		return
+	}
+	writeError(w, http.StatusConflict, ownerChangedInFlight)
 }
 
 func (s *Server) handleGrantAppAccess(w http.ResponseWriter, r *http.Request) {

@@ -3,6 +3,7 @@ package api_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -93,5 +94,136 @@ func TestTransferOwnership_TargetValidation(t *testing.T) {
 	rec = do(t, srv, "POST", "/api/apps/xfer/owner", ownerTok, []byte(`{}`))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("transfer with no target = %d, want 400", rec.Code)
+	}
+}
+
+// gatedBody is a request body whose first Read reports on reached and then
+// blocks until release is closed. The ownership handler decodes its body
+// after authorizing the caller, so the gate holds the request between that
+// authorization and the ownership write.
+type gatedBody struct {
+	reached chan struct{}
+	release chan struct{}
+	r       *strings.Reader
+	once    bool
+}
+
+func (g *gatedBody) Read(p []byte) (int, error) {
+	if !g.once {
+		g.once = true
+		close(g.reached)
+		<-g.release
+	}
+	return g.r.Read(p)
+}
+
+// TestTransferOwnership_WriteTargetsTheAuthorizedApp pins that a transfer
+// changes only the app the caller was authorized for, as it stood when
+// authorized. Between the authorization and the write the app can be
+// deleted and its slug taken by another user's app, tombstoned by a
+// deletion, or handed to someone else by a concurrent transfer; in each case
+// the write must not land.
+func TestTransferOwnership_WriteTargetsTheAuthorizedApp(t *testing.T) {
+	cases := []struct {
+		name string
+		// target is the username the transfer names; empty means alice.
+		target   string
+		interval func(t *testing.T, store *db.Store, ownerID, otherID int64)
+		wantCode int
+		// wantOwner reports which user must own the "xfer" row afterwards.
+		wantOwner func(ownerID, otherID, aliceID int64) int64
+	}{
+		{
+			name: "slug reused by another user's app",
+			interval: func(t *testing.T, store *db.Store, _, otherID int64) {
+				if err := store.DeleteApp("xfer"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.CreateApp(db.CreateAppParams{Slug: "xfer", Name: "Other", OwnerID: otherID}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantCode:  http.StatusNotFound,
+			wantOwner: func(_, otherID, _ int64) int64 { return otherID },
+		},
+		{
+			name: "app tombstoned by a deletion",
+			interval: func(t *testing.T, store *db.Store, _, _ int64) {
+				if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: "xfer", Status: "deleting"}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantCode:  http.StatusConflict,
+			wantOwner: func(ownerID, _, _ int64) int64 { return ownerID },
+		},
+		{
+			name: "ownership moved by a concurrent transfer",
+			interval: func(t *testing.T, store *db.Store, _, otherID int64) {
+				if _, err := store.DB().Exec(`UPDATE apps SET owner_id = ? WHERE slug = 'xfer'`, otherID); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantCode:  http.StatusConflict,
+			wantOwner: func(_, otherID, _ int64) int64 { return otherID },
+		},
+		{
+			// A transfer to the owner it was authorized against writes
+			// nothing, so it must not report a success the stored owner
+			// contradicts.
+			name:   "transfer to the current owner overtaken by a concurrent transfer",
+			target: "owner",
+			interval: func(t *testing.T, store *db.Store, _, otherID int64) {
+				if _, err := store.DB().Exec(`UPDATE apps SET owner_id = ? WHERE slug = 'xfer'`, otherID); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantCode:  http.StatusConflict,
+			wantOwner: func(_, otherID, _ int64) int64 { return otherID },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, store := newTestServer(t)
+			ownerID, ownerTok := mkUser(t, store, "owner", "developer")
+			otherID, _ := mkUser(t, store, "other", "developer")
+			aliceID, _ := mkUser(t, store, "alice", "developer")
+			if _, err := store.CreateApp(db.CreateAppParams{Slug: "xfer", Name: "Xfer", OwnerID: ownerID}); err != nil {
+				t.Fatal(err)
+			}
+
+			target := tc.target
+			if target == "" {
+				target = "alice"
+			}
+			body := &gatedBody{reached: make(chan struct{}), release: make(chan struct{}), r: strings.NewReader(`{"username":"` + target + `"}`)}
+			req := httptest.NewRequest("POST", "/api/apps/xfer/owner", body)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+ownerTok)
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				srv.Router().ServeHTTP(rec, req)
+			}()
+			select {
+			case <-body.reached:
+			case <-done:
+				t.Fatalf("handler answered %d before reading the body: %s", rec.Code, rec.Body.String())
+			}
+			tc.interval(t, store, ownerID, otherID)
+			close(body.release)
+			<-done
+
+			if rec.Code != tc.wantCode {
+				t.Errorf("transfer = %d, want %d; body=%s", rec.Code, tc.wantCode, rec.Body.String())
+			}
+			app, err := store.GetAppBySlug("xfer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := tc.wantOwner(ownerID, otherID, aliceID); app.OwnerID != want {
+				t.Errorf("owner_id = %d, want %d (alice is %d)", app.OwnerID, want, aliceID)
+			}
+		})
 	}
 }

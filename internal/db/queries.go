@@ -3832,21 +3832,32 @@ func (s *Store) SetAppAccess(slug, access string) error {
 	return nil
 }
 
-// SetAppOwner reassigns the app to a new owning user. Target validation
-// (existence, non-system) is the API layer's job; the FK on owner_id is the
-// last line of defense. Returns ErrNotFound when the slug does not exist.
-func (s *Store) SetAppOwner(slug string, ownerID int64) error {
+// ErrAppOwnerChanged reports that TransferAppOwner found the app no longer
+// as the caller authorized it: deleted, tombstoned for deletion, or owned by
+// someone other than the owner the caller observed.
+var ErrAppOwnerChanged = errors.New("app changed since it was read")
+
+// TransferAppOwner reassigns app appID from fromOwnerID to toOwnerID, but only
+// while the row still has that owner and is not tombstoned for deletion. The
+// caller authorized the transfer against that exact row, and a slug can be
+// reused, a deletion can tombstone the app and another transfer can move it
+// in the meantime. Returns ErrAppOwnerChanged when the row no longer matches.
+// Target validation (existence, non-system) is the API layer's job; the FK on
+// owner_id is the last line of defense.
+func (s *Store) TransferAppOwner(appID, fromOwnerID, toOwnerID int64) error {
 	result, err := s.db.Exec(
-		`UPDATE apps SET owner_id = ?, updated_at = CURRENT_TIMESTAMP WHERE slug = ?`, ownerID, slug)
+		`UPDATE apps SET owner_id = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND owner_id = ? AND status <> 'deleting'`,
+		toOwnerID, appID, fromOwnerID)
 	if err != nil {
-		return fmt.Errorf("set app owner: %w", err)
+		return fmt.Errorf("transfer app owner: %w", err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("set app owner rows: %w", err)
+		return fmt.Errorf("transfer app owner rows: %w", err)
 	}
 	if n == 0 {
-		return ErrNotFound
+		return ErrAppOwnerChanged
 	}
 	return nil
 }
