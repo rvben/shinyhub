@@ -5074,10 +5074,10 @@ func (s *Server) deleteAppLocked(ctx context.Context, app *db.App) (string, erro
 		s.proxy.Deregister(slug)
 	}
 	// Tombstone before disk/provider cleanup. Startup reconciliation completes
-	// any deletion interrupted after this point. The data write fence waits
-	// out uploads in flight, whose files the cleanup below then removes, and
-	// keeps a later upload from recreating the data directory.
-	fence := s.dataWriteFence(slug)
+	// any deletion interrupted after this point. The mutation fence waits out
+	// requests in flight, such as an upload whose files the cleanup below then
+	// removes, and keeps a later upload from recreating the data directory.
+	fence := s.appMutationFence(slug)
 	fence.Lock()
 	err = s.store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: slug, Status: "deleting"})
 	fence.Unlock()
@@ -5114,7 +5114,13 @@ func (s *Server) deleteAppLocked(ctx context.Context, app *db.App) (string, erro
 		slog.Error("app delete provider cleanup failed; tombstone retained for reconcile", "slug", slug, "err", secErr)
 		return detail, nil
 	}
-	if err := s.store.DeleteApp(slug); err != nil && !errors.Is(err, db.ErrNotFound) {
+	// A request that authorized against this app before the tombstone may
+	// still hold the fence; the row, and with it the slug, stays until it
+	// has finished.
+	fence.Lock()
+	err = s.store.DeleteApp(slug)
+	fence.Unlock()
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		detail := "row delete deferred: " + err.Error()
 		slog.Error("app delete: row removal failed after cleanup; tombstone retained", "slug", slug, "err", err)
 		return detail, nil
@@ -5324,11 +5330,12 @@ func (s *Server) handleSetAppAccess(w http.ResponseWriter, r *http.Request) {
 // may transfer (a manager-role member manages the app but does not own it,
 // matching the owner-vs-collaborator split in comparable platforms). This is
 // the offboarding path: transfer a leaver's apps, then delete the account.
-func (s *Server) handleTransferAppOwnership(w http.ResponseWriter, r *http.Request) {
-	slug := chi.URLParam(r, "slug")
+// authorizeOwnershipTransfer answers whether the caller may transfer the
+// ownership of the app at slug, writing the refusal when not.
+func (s *Server) authorizeOwnershipTransfer(w http.ResponseWriter, r *http.Request, slug string) (*db.App, *auth.ContextUser, bool) {
 	app, u, ok := s.requireViewApp(w, r, slug)
 	if !ok || refuseTombstonedMutation(w, r, app) {
-		return
+		return nil, nil, false
 	}
 	// A service credential's shared principal may own the app, but ownership is
 	// not a credential-specific grant. Only an operator/admin credential may
@@ -5336,8 +5343,25 @@ func (s *Server) handleTransferAppOwnership(w http.ResponseWriter, r *http.Reque
 	if (u.IsServiceAccount() && !isPrivilegedAppOperator(u)) ||
 		(!u.IsServiceAccount() && !isPrivilegedAppOperator(u) && app.OwnerID != u.ID) {
 		writeError(w, http.StatusForbidden, "only the app's owner or a platform admin/operator can transfer ownership")
+		return nil, nil, false
+	}
+	return app, u, true
+}
+
+// precheckOwnershipTransfer is the appMutationPrecheck of
+// handleTransferAppOwnership.
+func (s *Server) precheckOwnershipTransfer(w http.ResponseWriter, r *http.Request, slug string) bool {
+	_, _, ok := s.authorizeOwnershipTransfer(w, r, slug)
+	return ok
+}
+
+func (s *Server) handleTransferAppOwnership(w http.ResponseWriter, r *http.Request) {
+	slug := chi.URLParam(r, "slug")
+	app, u, ok := s.authorizeOwnershipTransfer(w, r, slug)
+	if !ok {
 		return
 	}
+	s.mutationAuthorized(r)
 	var req struct {
 		UserID   int64  `json:"user_id"`
 		Username string `json:"username"`
@@ -5371,7 +5395,7 @@ func (s *Server) handleTransferAppOwnership(w http.ResponseWriter, r *http.Reque
 	}
 	// Both the write and the re-read below target the row authorized above by
 	// its ID, never by slug: the app may have been deleted and its slug taken
-	// by another user's app while the request body was read.
+	// by another user's app since it was authorized.
 	unchanged := target.ID == app.OwnerID
 	if !unchanged {
 		err := s.store.TransferAppOwner(app.ID, app.OwnerID, target.ID)

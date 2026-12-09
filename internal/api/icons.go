@@ -23,6 +23,9 @@ const maxAppIconBytes = 512 << 10
 // Base64 adds one third to the image size; the remainder holds metadata.
 const maxAppIconStateBytes = ((maxAppIconBytes + 2) / 3 * 4) + 2048
 
+// iconTooLarge is the refusal of an icon over maxAppIconBytes.
+const iconTooLarge = "icon must be 512 KB or smaller"
+
 type appIconState struct {
 	AppID    int64  `json:"app_id"`
 	Mime     string `json:"mime"`
@@ -85,7 +88,7 @@ func (s *Server) handlePutAppIconState(w http.ResponseWriter, r *http.Request) {
 	if err := decoder.Decode(&request); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, "icon must be 512 KB or smaller")
+			writeError(w, http.StatusRequestEntityTooLarge, iconTooLarge)
 		} else {
 			writeError(w, http.StatusBadRequest, "invalid icon state; provide app_id, mime, base64 data, emoji and revision")
 		}
@@ -94,7 +97,7 @@ func (s *Server) handlePutAppIconState(w http.ResponseWriter, r *http.Request) {
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, "icon must be 512 KB or smaller")
+			writeError(w, http.StatusRequestEntityTooLarge, iconTooLarge)
 		} else {
 			writeError(w, http.StatusBadRequest, "provide one icon state object")
 		}
@@ -114,7 +117,7 @@ func (s *Server) handlePutAppIconState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(desired.Data) > maxAppIconBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "icon must be 512 KB or smaller")
+		writeError(w, http.StatusRequestEntityTooLarge, iconTooLarge)
 		return
 	}
 	if desired.Emoji != "" {
@@ -237,7 +240,7 @@ func (s *Server) handleSetAppIcon(w http.ResponseWriter, r *http.Request) {
 	// caught by classifyIcon. Unlike the data API, icons need no Content-Length
 	// for quota math, so it is not required here.
 	if r.ContentLength > maxAppIconBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "icon must be 512 KB or smaller")
+		writeError(w, http.StatusRequestEntityTooLarge, iconTooLarge)
 		return
 	}
 
@@ -245,7 +248,7 @@ func (s *Server) handleSetAppIcon(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(body)
 	if err != nil {
 		// MaxBytesReader trips this when the body exceeds the cap.
-		writeError(w, http.StatusRequestEntityTooLarge, "icon must be 512 KB or smaller")
+		writeError(w, http.StatusRequestEntityTooLarge, iconTooLarge)
 		return
 	}
 

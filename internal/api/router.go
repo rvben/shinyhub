@@ -199,12 +199,18 @@ type Server struct {
 	dataLocksMu sync.Mutex
 	dataLocks   map[string]*sync.Mutex
 
-	// dataWrites holds a per-slug *sync.RWMutex. An upload holds the read
-	// side while it confirms the app still exists and writes; deletion holds
-	// the write side while it tombstones the app. So an upload either lands
-	// before the tombstone, and deletion then removes it, or sees the
-	// tombstone and writes nothing.
-	dataWrites sync.Map
+	// appMutations holds the striped locks behind appMutationFence.
+	appMutations [appMutationStripes]sync.RWMutex
+
+	// dataLockWait, when set, is called as an upload starts waiting for the
+	// per-slug data lock. Tests use it to know an upload is past its
+	// authorization.
+	dataLockWait func(slug string)
+
+	// appMutationAuthorized, when set, is called once a request that changes
+	// an app has been authorized for it, before it writes. Tests use it to
+	// hold a mutation in that window.
+	appMutationAuthorized func(r *http.Request)
 
 	// redeployMu guards redeployInFlight, a per-slug reference count of pending
 	// pool cycles. The PATCH handler increments synchronously before launching
@@ -1131,16 +1137,22 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/api/apps/{slug}/traces", s.handleTraces)
 		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/traces/instrumentation", s.handlePreparePythonInstrumentation)
 		r.Get("/api/apps/{slug}/members", s.handleGetMembers)
-		r.Patch("/api/apps/{slug}/access", s.handleSetAppAccess)
-		r.Post("/api/apps/{slug}/owner", s.handleTransferAppOwnership)
-		r.Post("/api/apps/{slug}/members", s.handleGrantAppAccess)
-		r.Delete("/api/apps/{slug}/members", s.handleRevokeAppAccess)
-		r.Delete("/api/apps/{slug}/members/{user_id}", s.handleRevokeAppAccess)
-		r.Patch("/api/apps/{slug}/members/{user_id}", s.handleSetMemberRole)
+		// These mutations take no deploy lock and write by slug or into the
+		// slug's directories, so they run under the slug's appMutationFence:
+		// deletion waits for one in flight instead of letting it land on an
+		// app that takes the slug afterwards. A data upload takes the fence
+		// itself, around its write only, because it then restarts the app
+		// under the deploy lock.
+		r.With(s.fenceAppMutation).Patch("/api/apps/{slug}/access", s.handleSetAppAccess)
+		r.With(s.fenceAppMutationFor(MaxJSONBody, "request body too large", s.precheckOwnershipTransfer)).Post("/api/apps/{slug}/owner", s.handleTransferAppOwnership)
+		r.With(s.fenceAppMutation).Post("/api/apps/{slug}/members", s.handleGrantAppAccess)
+		r.With(s.fenceAppMutation).Delete("/api/apps/{slug}/members", s.handleRevokeAppAccess)
+		r.With(s.fenceAppMutation).Delete("/api/apps/{slug}/members/{user_id}", s.handleRevokeAppAccess)
+		r.With(s.fenceAppMutation).Patch("/api/apps/{slug}/members/{user_id}", s.handleSetMemberRole)
 		r.Get("/api/apps/{slug}/group-access", s.handleGetAppGroupAccess)
-		r.Post("/api/apps/{slug}/group-access", s.handleGrantAppGroupAccess)
-		r.Delete("/api/apps/{slug}/group-access", s.handleRevokeAppGroupAccess)
-		r.Delete("/api/apps/{slug}/group-access/{group}", s.handleRevokeAppGroupAccess)
+		r.With(s.fenceAppMutation).Post("/api/apps/{slug}/group-access", s.handleGrantAppGroupAccess)
+		r.With(s.fenceAppMutation).Delete("/api/apps/{slug}/group-access", s.handleRevokeAppGroupAccess)
+		r.With(s.fenceAppMutation).Delete("/api/apps/{slug}/group-access/{group}", s.handleRevokeAppGroupAccess)
 		r.Get("/api/apps/{slug}/entitlements", s.handleListAppEntitlements)
 		r.Get("/api/apps/{slug}/entitlements/effective", s.handleEffectiveAppEntitlements)
 		r.Get("/api/apps/{slug}/entitlement-grants", s.handleListAppEntitlementGrants)
@@ -1163,8 +1175,8 @@ func (s *Server) buildRouter() chi.Router {
 		// An upload that names no file is refused by the handler, so it stays
 		// under the standard bounds instead of matching the wildcard above.
 		r.With(rateLimitByUser(s.dataLimiter)).Put("/api/apps/{slug}/data/", s.handleDataPut)
-		r.Delete("/api/apps/{slug}/data/*", s.handleDataDelete)
-		r.Delete("/api/apps/{slug}/cache", s.handleClearAppCache)
+		r.With(s.fenceAppMutation).Delete("/api/apps/{slug}/data/*", s.handleDataDelete)
+		r.With(s.fenceAppMutation).Delete("/api/apps/{slug}/cache", s.handleClearAppCache)
 
 		r.Get("/api/projects", s.handleListProjects)
 		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/projects", s.handleCreateProject)
@@ -1172,10 +1184,10 @@ func (s *Server) buildRouter() chi.Router {
 		r.Delete("/api/projects/{slug}", s.handleDeleteProject)
 
 		r.Get("/api/apps/{slug}/icon", s.handleGetAppIcon)
-		r.With(rateLimitByUser(s.dataLimiter)).Put("/api/apps/{slug}/icon", s.handleSetAppIcon)
-		r.Delete("/api/apps/{slug}/icon", s.handleClearAppIcon)
+		r.With(rateLimitByUser(s.dataLimiter), s.fenceAppMutationUpTo(maxAppIconBytes, iconTooLarge)).Put("/api/apps/{slug}/icon", s.handleSetAppIcon)
+		r.With(s.fenceAppMutation).Delete("/api/apps/{slug}/icon", s.handleClearAppIcon)
 		r.Get("/api/apps/{slug}/icon/state", s.handleGetAppIconState)
-		r.With(rateLimitByUser(s.dataLimiter)).Put("/api/apps/{slug}/icon/state", s.handlePutAppIconState)
+		r.With(rateLimitByUser(s.dataLimiter), s.fenceAppMutationUpTo(maxAppIconStateBytes, iconTooLarge)).Put("/api/apps/{slug}/icon/state", s.handlePutAppIconState)
 
 		r.Get("/api/apps/{slug}/schedules", s.handleListSchedules)
 		r.Post("/api/apps/{slug}/schedules", s.handleCreateSchedule)

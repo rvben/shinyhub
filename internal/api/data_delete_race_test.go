@@ -23,6 +23,13 @@ func TestDataPut_QueuedBehindDeletionDoesNotRecreateTheDataDir(t *testing.T) {
 	}
 
 	release := srv.acquireDataLock("demo")
+	waiting := make(chan struct{}, 1)
+	srv.dataLockWait = func(string) {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}
 	released := false
 	t.Cleanup(func() {
 		if !released {
@@ -40,7 +47,11 @@ func TestDataPut_QueuedBehindDeletionDoesNotRecreateTheDataDir(t *testing.T) {
 		putDone <- rr
 	}()
 	// The upload is past authorization once it waits on the lock.
-	waitForDataLockWaiter(t, srv, "demo")
+	select {
+	case <-waiting:
+	case rr := <-putDone:
+		t.Fatalf("upload answered %d without waiting for the data lock: %s", rr.Code, rr.Body.String())
+	}
 
 	del := httptest.NewRequest(http.MethodDelete, "/api/apps/demo", nil)
 	del.Header.Set("Authorization", "Bearer "+token)
@@ -48,11 +59,12 @@ func TestDataPut_QueuedBehindDeletionDoesNotRecreateTheDataDir(t *testing.T) {
 	deleted := make(chan struct{})
 	go func() { srv.Router().ServeHTTP(delRR, del); close(deleted) }()
 
-	// Deletion may wait for the upload; either order must end without the
-	// directory, so let the upload go once deletion has had its chance.
+	// The queued upload holds nothing deletion needs, so deletion finishes
+	// before the upload gets the lock.
 	select {
 	case <-deleted:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
+		t.Fatal("deletion waited for an upload queued on the data lock")
 	}
 	release()
 	released = true
@@ -79,15 +91,23 @@ func TestDataPut_QueuedBehindDeletionDoesNotRecreateTheDataDir(t *testing.T) {
 	}
 }
 
-// waitForDataLockWaiter gives the upload time to pass authorization and block
-// on the quota lock the test holds. sync.Mutex exposes no waiter count; an
-// upload that has not got there yet meets the tombstone at authorization
-// instead, which this test does not cover, so the negative control (the test
-// failing without the fence) is what shows the queued path was exercised.
-func waitForDataLockWaiter(t *testing.T, srv *Server, slug string) {
-	t.Helper()
-	if srv.dataLockFor(slug).TryLock() {
-		t.Fatal("the test must hold the data lock")
+// An upload whose destination cannot hold a file, here one under a path that
+// is already a regular file, is refused before its body is received.
+func TestDataPut_RefusesAnUnwritableDestinationBeforeReadingTheBody(t *testing.T) {
+	srv, token := newDataLockTestServer(t, 100)
+	putOnce(t, srv, token, "file", []byte("seed"))
+
+	payload := []byte("nested write")
+	body := &countingBody{r: bytes.NewReader(payload)}
+	req := httptest.NewRequest(http.MethodPut, "/api/apps/demo/data/file/nested", body)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.ContentLength = int64(len(payload))
+	rr := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rr, req)
+	if rr.Code < 400 {
+		t.Fatalf("upload under a regular file = %d %s, want it refused", rr.Code, rr.Body.String())
 	}
-	time.Sleep(200 * time.Millisecond)
+	if body.read != 0 {
+		t.Errorf("server read %d of %d body bytes before refusing the destination, want 0", body.read, len(payload))
+	}
 }

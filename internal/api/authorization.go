@@ -280,7 +280,17 @@ func (s *Server) requireManageApp(w http.ResponseWriter, r *http.Request, slug s
 	if !ok || refuseTombstonedMutation(w, r, app) {
 		return nil, false
 	}
+	s.mutationAuthorized(r)
 	return app, true
+}
+
+// mutationAuthorized marks the point where a request that changes an app has
+// been authorized for it and has yet to write: the window appMutationFence
+// keeps deletion out of.
+func (s *Server) mutationAuthorized(r *http.Request) {
+	if s.appMutationAuthorized != nil {
+		s.appMutationAuthorized(r)
+	}
 }
 
 // refuseTombstonedMutation answers 409 and reports true when r would change an

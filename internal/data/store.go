@@ -32,69 +32,137 @@ type FileInfo struct {
 // The size parameter is accepted for API symmetry with quota-aware callers;
 // quota enforcement happens at the HTTP boundary before Put is called.
 func Put(dataDir, rel string, body io.Reader, size int64) (FileInfo, error) {
+	u, err := BeginUpload(dataDir, rel)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	defer u.Discard()
+	if err := u.Receive(body); err != nil {
+		return FileInfo{}, err
+	}
+	return u.Commit()
+}
+
+// Upload is a file on its way into an app's data directory, in the three
+// steps Put takes at once: BeginUpload creates it in the directory's
+// UploadTempDir, Receive streams the body into it, and Commit renames it into
+// place. A caller that must keep the app from being deleted while files land
+// in its directory can then hold that exclusion for Begin and Commit, which
+// are quick, and not while a client sends the body.
+type Upload struct {
+	dataDir string
+	rel     string
+	tmpPath string
+	f       *os.File
+	size    int64
+	sum     string
+	done    bool
+}
+
+// BeginUpload creates dataDir and an empty temp file for an upload into it
+// at rel, which is sanitized through SanitizeRelPath. It also creates rel's
+// parent directories, so a destination that cannot hold the file (a parent
+// that is a regular file, say) is refused before the body is received.
+// The caller must Commit or Discard the upload.
+func BeginUpload(dataDir, rel string) (*Upload, error) {
 	clean, err := SanitizeRelPath(rel)
 	if err != nil {
-		return FileInfo{}, err
+		return nil, err
 	}
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
-		return FileInfo{}, fmt.Errorf("mkdir data dir: %w", err)
+		return nil, fmt.Errorf("mkdir data dir: %w", err)
 	}
-	dest, err := SafeJoin(dataDir, clean)
-	if err != nil {
-		return FileInfo{}, err
-	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
-		return FileInfo{}, fmt.Errorf("mkdir parent: %w", err)
+	if err := mkdirParent(dataDir, clean); err != nil {
+		return nil, err
 	}
 	tempDir := filepath.Join(dataDir, UploadTempDir)
 	if err := os.MkdirAll(tempDir, 0o750); err != nil {
-		return FileInfo{}, fmt.Errorf("mkdir temp: %w", err)
+		return nil, fmt.Errorf("mkdir temp: %w", err)
 	}
-
 	tmpPath := filepath.Join(tempDir, uuid.NewString())
 	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
 	if err != nil {
-		return FileInfo{}, fmt.Errorf("open temp: %w", err)
+		return nil, fmt.Errorf("open temp: %w", err)
 	}
-	success := false
-	defer func() {
-		if !success {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	return &Upload{dataDir: dataDir, rel: clean, tmpPath: tmpPath, f: f}, nil
+}
 
+// mkdirParent creates the parent directories of the sanitized path clean
+// inside dataDir.
+func mkdirParent(dataDir, clean string) error {
+	dest, err := SafeJoin(dataDir, clean)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+		return fmt.Errorf("mkdir parent: %w", err)
+	}
+	return nil
+}
+
+// Receive writes body to the upload's temp file and syncs it, computing its
+// size and SHA-256 in the same pass. The file stays open from BeginUpload, so
+// the write completes even if the directory is removed meanwhile; Commit then
+// has nothing to rename.
+func (u *Upload) Receive(body io.Reader) error {
+	f := u.f
+	u.f = nil
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), body)
 	if err != nil {
 		f.Close()
-		return FileInfo{}, fmt.Errorf("copy: %w", err)
+		return fmt.Errorf("copy: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
-		return FileInfo{}, fmt.Errorf("fsync: %w", err)
+		return fmt.Errorf("fsync: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		return FileInfo{}, fmt.Errorf("close: %w", err)
+		return fmt.Errorf("close: %w", err)
+	}
+	u.size, u.sum = n, hex.EncodeToString(h.Sum(nil))
+	return nil
+}
+
+// Commit renames the upload to <dataDir>/<rel>, replacing any file there.
+// It creates rel's parent directories again, in case they were removed while
+// the body was received.
+func (u *Upload) Commit() (FileInfo, error) {
+	clean := u.rel
+	if err := mkdirParent(u.dataDir, clean); err != nil {
+		return FileInfo{}, err
+	}
+	dest, err := SafeJoin(u.dataDir, clean)
+	if err != nil {
+		return FileInfo{}, err
 	}
 	// Prefer the symlink-safe atomic rename (Linux openat2); fall back to a
 	// plain rename only where openat2 is unavailable, in which case the
 	// SafeJoin guard above is the protection.
-	switch err := atomicReplace(dataDir, clean, tmpPath); {
+	switch err := atomicReplace(u.dataDir, clean, u.tmpPath); {
 	case err == nil:
 	case errors.Is(err, errAtomicUnsupported):
-		if err := os.Rename(tmpPath, dest); err != nil {
+		if err := os.Rename(u.tmpPath, dest); err != nil {
 			return FileInfo{}, fmt.Errorf("rename: %w", err)
 		}
 	default:
 		return FileInfo{}, err
 	}
-	success = true
+	u.done = true
+	return FileInfo{Path: clean, Size: u.size, SHA256: u.sum}, nil
+}
 
-	return FileInfo{
-		Path:   clean,
-		Size:   n,
-		SHA256: hex.EncodeToString(h.Sum(nil)),
-	}, nil
+// Discard removes the upload's temp file unless Commit has moved it into
+// place. It is safe to call after Commit.
+func (u *Upload) Discard() {
+	if u.f != nil {
+		_ = u.f.Close()
+		u.f = nil
+	}
+	if !u.done {
+		_ = os.Remove(u.tmpPath)
+		u.done = true
+	}
 }
 
 // Sentinel errors returned by List, Delete, and DirSize.

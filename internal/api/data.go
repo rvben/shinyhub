@@ -358,41 +358,65 @@ func (s *Server) handleDataPut(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The app was authorized before any wait above; a deletion may have
-	// tombstoned it since. Confirm it under the fence deletion takes, and
-	// keep the fence through the write.
-	fence := s.dataWriteFence(slug)
-	fence.RLock()
-	current, err := s.store.GetAppBySlug(slug)
-	switch {
-	case errors.Is(err, db.ErrNotFound) || err == nil && current.ID != app.ID:
-		fence.RUnlock()
-		writeError(w, http.StatusNotFound, "not found")
-		return
-	case err != nil:
-		fence.RUnlock()
-		writeInternal(w, r, "reread app before data write", err)
-		return
-	case current.Status == "deleting":
-		fence.RUnlock()
-		writeError(w, http.StatusConflict, "app is being deleted")
+	// The app was authorized before any wait above, and a deletion may have
+	// tombstoned or removed it since. Its files may land in its directory
+	// only while it still exists, so the upload's temp file is created and
+	// later renamed into place under the fence deletion takes, each time
+	// after confirming the app. The body is read between the two without the
+	// fence, so a slow client cannot hold up a deletion. The fence is taken
+	// here rather than on the route because the restart below takes the
+	// deploy lock, which a holder of the fence must never wait for.
+	fence := s.appMutationFence(slug)
+	underFence := func(step func() error) bool {
+		fence.RLock()
+		defer fence.RUnlock()
+		current, err := s.store.GetAppBySlug(slug)
+		switch {
+		case errors.Is(err, db.ErrNotFound) || err == nil && current.ID != app.ID:
+			writeError(w, http.StatusNotFound, "not found")
+			return false
+		case err != nil:
+			writeInternal(w, r, "reread app before data write", err)
+			return false
+		case current.Status == "deleting":
+			writeError(w, http.StatusConflict, "app is being deleted")
+			return false
+		}
+		if err := step(); err != nil {
+			status, msg := storageWriteStatus(err)
+			writeError(w, status, msg)
+			return false
+		}
+		return true
+	}
+
+	var upload *data.Upload
+	if !underFence(func() (err error) {
+		upload, err = data.BeginUpload(appDataDir, cleanRel)
+		return err
+	}) {
 		return
 	}
+	defer upload.Discard()
 
 	// Cap the reader to Content-Length to prevent over-reads.
 	body := http.MaxBytesReader(w, r.Body, r.ContentLength)
-
-	fi, putErr := data.Put(appDataDir, cleanRel, body, r.ContentLength)
-	fence.RUnlock()
+	if err := upload.Receive(body); err != nil {
+		status, msg := storageWriteStatus(err)
+		writeError(w, status, msg)
+		return
+	}
+	var fi data.FileInfo
+	if !underFence(func() (err error) {
+		fi, err = upload.Commit()
+		return err
+	}) {
+		return
+	}
 	// Release the per-slug data lock as soon as the write commits so the
 	// follow-up restart (which acquires its own deploy lock) does not stall
 	// other uploads. Audit logging and the restart hop run lock-free.
 	releaseOnce()
-	if putErr != nil {
-		status, msg := storageWriteStatus(putErr)
-		writeError(w, status, msg)
-		return
-	}
 
 	restarted, restartErr := s.maybeRestartForChange(r, app, slug)
 

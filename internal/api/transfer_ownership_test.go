@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/rvben/shinyhub/internal/api"
 	"github.com/rvben/shinyhub/internal/db"
 )
 
@@ -97,24 +99,25 @@ func TestTransferOwnership_TargetValidation(t *testing.T) {
 	}
 }
 
-// gatedBody is a request body whose first Read reports on reached and then
-// blocks until release is closed. The ownership handler decodes its body
-// after authorizing the caller, so the gate holds the request between that
-// authorization and the ownership write.
-type gatedBody struct {
-	reached chan struct{}
-	release chan struct{}
-	r       *strings.Reader
-	once    bool
+// authorizedGate holds the first request to path between its authorization
+// and its write: it closes reached there and waits for release.
+type authorizedGate struct {
+	reached, release chan struct{}
 }
 
-func (g *gatedBody) Read(p []byte) (int, error) {
-	if !g.once {
-		g.once = true
-		close(g.reached)
-		<-g.release
-	}
-	return g.r.Read(p)
+func gateAfterAuthorization(srv *api.Server, path string) *authorizedGate {
+	g := &authorizedGate{reached: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	srv.SetAppMutationAuthorizedHook(func(r *http.Request) {
+		if r.URL.Path != path {
+			return
+		}
+		once.Do(func() {
+			close(g.reached)
+			<-g.release
+		})
+	})
+	return g
 }
 
 // TestTransferOwnership_WriteTargetsTheAuthorizedApp pins that a transfer
@@ -191,12 +194,12 @@ func TestTransferOwnership_WriteTargetsTheAuthorizedApp(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			gate := gateAfterAuthorization(srv, "/api/apps/xfer/owner")
 			target := tc.target
 			if target == "" {
 				target = "alice"
 			}
-			body := &gatedBody{reached: make(chan struct{}), release: make(chan struct{}), r: strings.NewReader(`{"username":"` + target + `"}`)}
-			req := httptest.NewRequest("POST", "/api/apps/xfer/owner", body)
+			req := httptest.NewRequest("POST", "/api/apps/xfer/owner", strings.NewReader(`{"username":"`+target+`"}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", "Bearer "+ownerTok)
 			rec := httptest.NewRecorder()
@@ -206,12 +209,12 @@ func TestTransferOwnership_WriteTargetsTheAuthorizedApp(t *testing.T) {
 				srv.Router().ServeHTTP(rec, req)
 			}()
 			select {
-			case <-body.reached:
+			case <-gate.reached:
 			case <-done:
-				t.Fatalf("handler answered %d before reading the body: %s", rec.Code, rec.Body.String())
+				t.Fatalf("handler answered %d before it was authorized: %s", rec.Code, rec.Body.String())
 			}
 			tc.interval(t, store, ownerID, otherID)
-			close(body.release)
+			close(gate.release)
 			<-done
 
 			if rec.Code != tc.wantCode {
