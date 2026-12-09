@@ -29,6 +29,10 @@ type apiResult struct {
 	Status int
 	Header http.Header
 	Body   []byte
+	// BodyErr is the error that ended reading Body early, for a call without
+	// MaxResponseBytes, which reports it instead of returning it. Body then
+	// holds what arrived before it.
+	BodyErr error
 }
 
 // doAPI sends c with the saved credential and returns the buffered response.
@@ -69,5 +73,5 @@ func doAPI(cfg *cliConfig, c apiCall) (*apiResult, error) {
 	if resp.StatusCode >= 400 && !slices.Contains(c.Accept, resp.StatusCode) {
 		return nil, httpError(cfg.Token, c.Op, resp, body)
 	}
-	return &apiResult{Status: resp.StatusCode, Header: resp.Header, Body: body}, nil
+	return &apiResult{Status: resp.StatusCode, Header: resp.Header, Body: body, BodyErr: readErr}, nil
 }

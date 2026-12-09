@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -284,6 +285,10 @@ func TestDraftDeletionAndExpiryReclaimRetainedBundles(t *testing.T) {
 				if rec.Code != 200 {
 					t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
 				}
+				var body map[string]string
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["status"] != "deleted" || body["preview_cleanup"] != "complete" {
+					t.Fatalf("delete response = %s (%v), want deleted with preview_cleanup complete", rec.Body.String(), err)
+				}
 			}
 			if _, err := store.GetDeploymentDraft(parent.ID, d.ID); !errors.Is(err, db.ErrNotFound) {
 				t.Fatalf("draft remains: %v", err)
@@ -298,6 +303,68 @@ func TestDraftDeletionAndExpiryReclaimRetainedBundles(t *testing.T) {
 				t.Fatalf("production removed: %v", err)
 			}
 		})
+	}
+}
+
+type failingSecretsCleaner struct{}
+
+func (failingSecretsCleaner) CleanupApp(context.Context, int64) error {
+	return errors.New("secrets manager unreachable")
+}
+
+// A preview whose cleanup is deferred is still deleted, but the response must
+// say so instead of reading as a complete removal.
+func TestDraftDeletionReportsDeferredPreviewCleanup(t *testing.T) {
+	s, store, token := newManifestE2EServer(t)
+	parent := seedStoppedTestApp(t, store, "production", "stopped", 0)
+	d := uploadDraft(t, s, token, parent.Slug, map[string]string{"app.py": "from shiny import App\n"})
+	rec := draftAction(s, token, parent.Slug, d.ID, "preview")
+	if rec.Code != 200 {
+		t.Fatalf("preview: %s", rec.Body.String())
+	}
+	json.Unmarshal(rec.Body.Bytes(), &d)
+	s.SetSecretsCleaner(failingSecretsCleaner{})
+
+	req := httptest.NewRequest("DELETE", "/api/apps/"+parent.Slug+"/drafts/"+d.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["status"] != "deleted" || body["preview_cleanup"] != "deferred" || body["message"] == "" {
+		t.Fatalf("delete response = %v, want deleted with preview_cleanup deferred and a message", body)
+	}
+	if strings.Contains(rec.Body.String(), "unreachable") {
+		t.Fatalf("delete response leaks the cleanup error: %s", rec.Body.String())
+	}
+	preview, err := store.GetAppBySlug(d.PreviewSlug)
+	if err != nil || preview.Status != "deleting" {
+		t.Fatalf("preview = %+v, %v; want it tombstoned for reconciliation", preview, err)
+	}
+
+	// The draft is gone, so the response names the preview app to delete
+	// again, and deleting it finishes the deletion.
+	retry := fmt.Sprintf("DELETE /api/apps/%s with header X-Shinyhub-If-App-Id: %d", d.PreviewSlug, preview.ID)
+	message, _ := body["message"].(string)
+	if body["preview_slug"] != d.PreviewSlug || body["preview_app_id"] != float64(preview.ID) || !strings.Contains(message, retry) {
+		t.Fatalf("delete response = %v, want preview_slug %q, preview_app_id %d and a message naming %q", body, d.PreviewSlug, preview.ID, retry)
+	}
+	s.SetSecretsCleaner(nil)
+	req = httptest.NewRequest("DELETE", "/api/apps/"+d.PreviewSlug, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Shinyhub-If-App-Id", fmt.Sprint(preview.ID))
+	rec = httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"cleanup":"complete"`) {
+		t.Fatalf("retrying the preview deletion = %d %s, want 200 with cleanup complete", rec.Code, rec.Body.String())
+	}
+	if _, err := store.GetAppBySlug(d.PreviewSlug); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("preview after the retry: %v, want it gone", err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/fleet"
@@ -72,7 +73,7 @@ func TestSendFleetMutation_409IsConflictError(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	cfg := &cliConfig{Host: srv.URL, Token: "shk_test"}
-	err := deleteFleetApp(cfg, "demo", nil, nil, "r")
+	_, err := deleteFleetApp(cfg, "demo", nil, nil, "r")
 	if err == nil || !isConflictError(err) {
 		t.Fatalf("want conflictError, got %v", err)
 	}
@@ -137,5 +138,23 @@ func TestApplyConfigDrift_Autoscale(t *testing.T) {
 	}
 	if as["enabled"] != true || as["max_replicas"].(float64) != 8 || as["target"].(float64) != 0.8 {
 		t.Fatalf("autoscale patch = %#v", as)
+	}
+}
+
+// A prune whose response was cut off still deleted the app, so it is not a
+// failure, but the run must not report the deletion as clean.
+func TestDeleteFleetApp_TruncatedResponseIsAnUnknownCleanup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "200")
+		_, _ = w.Write([]byte(`{"status":"deleted","cle`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &cliConfig{Host: srv.URL, Token: "shk_test"}
+	notice, err := deleteFleetApp(cfg, "demo", nil, nil, "r")
+	if err != nil {
+		t.Fatalf("err = %v, want the deletion reported as done", err)
+	}
+	if !strings.Contains(notice, "cleanup unknown") {
+		t.Fatalf("notice = %q, want it to report the cleanup outcome as unknown", notice)
 	}
 }

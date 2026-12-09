@@ -508,6 +508,32 @@ func TestConvergeApp_DeleteDegradedRefused(t *testing.T) {
 	}
 }
 
+// A prune whose cleanup the server deferred still removed the app, but the
+// report must carry a warning rather than read as a complete removal.
+func TestConvergeApp_DeleteReportsDeferredCleanup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "DELETE" || r.URL.Path != "/api/apps/retired" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"deleted","cleanup":"deferred","message":"retried at next start"}`))
+	}))
+	t.Cleanup(srv.Close)
+	d := fleet.AppDiff{Slug: "retired", Action: fleet.ActionDelete, ServerDigest: "sha256:S"}
+	var out strings.Builder
+	r := convergeApp(&cliConfig{Host: srv.URL, Token: "shk_test"}, d, fleet.AppEntry{}, fleet.ObservedApp{}, "",
+		convergeOpts{prune: true, preconditions: true, fleetID: "eu", runID: "r"}, "fleet:eu", &out)
+	if r.status != statusDeleted || r.err != nil {
+		t.Fatalf("result = %s (%v), want deleted", r.status, r.err)
+	}
+	if len(r.warnings) != 1 || !strings.Contains(r.warnings[0], "retried at next start") {
+		t.Fatalf("warnings = %q, want the deferred cleanup reported", r.warnings)
+	}
+	if !strings.Contains(out.String(), "retired: cleanup deferred: retried at next start") {
+		t.Fatalf("progress output %q does not report the deferred cleanup", out.String())
+	}
+}
+
 func TestConvergeApp_UpdateConfigPatchesWithServerDigestPrecondition(t *testing.T) {
 	var gotDigest, gotMB string
 	var patched bool

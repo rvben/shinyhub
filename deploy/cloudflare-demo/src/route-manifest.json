@@ -767,6 +767,7 @@
     "views/cpu-capacity.js",
     "views/crash-banner.js",
     "views/data-ui.js",
+    "views/delete-outcome.js",
     "views/deploy-commands.js",
     "views/deployment-row.js",
     "views/deployment-upload.js",

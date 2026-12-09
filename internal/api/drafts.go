@@ -456,11 +456,12 @@ func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "read draft")
 		return
 	}
+	var previewCleanup string
 	if d.PreviewAppID != nil {
 		releasePreview := s.acquireDeployLock(d.PreviewSlug)
 		preview, err := s.store.GetAppByID(*d.PreviewAppID)
 		if err == nil {
-			_, err = s.deleteAppLocked(r.Context(), preview)
+			previewCleanup, err = s.deleteAppLocked(r.Context(), preview)
 		}
 		releasePreview()
 		if err != nil && !errors.Is(err, db.ErrNotFound) {
@@ -478,8 +479,20 @@ func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "remove draft record")
 		return
 	}
-	s.audit(r, "draft_delete", "app", parent.Slug, draftDetail(*d))
-	writeJSON(w, 200, map[string]string{"status": "deleted", "id": id})
+	detail := draftDetail(*d)
+	response := map[string]any{"status": "deleted", "id": id, "preview_cleanup": "complete"}
+	if previewCleanup != "" {
+		b, _ := json.Marshal(map[string]any{"draft_id": d.ID, "content_digest": d.ContentDigest, "preview_slug": d.PreviewSlug, "preview_cleanup_deferred": previewCleanup})
+		detail = string(b)
+		// The draft is gone, so deleting it again finds nothing: the retry
+		// is a deletion of the preview app itself.
+		response["preview_cleanup"] = "deferred"
+		response["preview_slug"] = d.PreviewSlug
+		response["preview_app_id"] = *d.PreviewAppID
+		response["message"] = deferredDeletionMessage("preview", "deleting app "+d.PreviewSlug+" (DELETE /api/apps/"+d.PreviewSlug+" "+guardedRetry(*d.PreviewAppID)+")")
+	}
+	s.audit(r, "draft_delete", "app", parent.Slug, detail)
+	writeJSON(w, 200, response)
 }
 
 func (s *Server) reapExpiredDraftBundles(ctx context.Context, now time.Time) {

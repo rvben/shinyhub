@@ -15,9 +15,23 @@ import (
 )
 
 func draftRequest(cmd *cobra.Command, cfg *cliConfig, method, path string, body io.Reader, contentType string, allowDowntime bool) ([]byte, error) {
-	req, err := http.NewRequestWithContext(cmd.Context(), method, cfg.Host+path, body)
+	data, readErr, err := draftSend(cmd, cfg, method, path, body, contentType, allowDowntime)
 	if err != nil {
 		return nil, err
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	return data, nil
+}
+
+// draftSend is draftRequest, except that a successful response whose body
+// could not be read whole returns what was read and the read error apart
+// from err, so the caller can still tell the request succeeded.
+func draftSend(cmd *cobra.Command, cfg *cliConfig, method, path string, body io.Reader, contentType string, allowDowntime bool) (data []byte, readErr, err error) {
+	req, err := http.NewRequestWithContext(cmd.Context(), method, cfg.Host+path, body)
+	if err != nil {
+		return nil, nil, err
 	}
 	req.Header.Set("Authorization", authHeader(cfg.Token))
 	req.Header.Set("X-Shinyhub-Deploy-Channel", "cli")
@@ -29,21 +43,21 @@ func draftRequest(cmd *cobra.Command, cfg *cliConfig, method, path string, body 
 	}
 	resp, err := streamClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
+	data, readErr = io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
+		if readErr != nil {
+			return nil, nil, readErr
+		}
 		err := httpError(cfg.Token, "draft", resp, data)
 		if preview := resp.Header.Get("X-Shinyhub-Draft-Preview"); preview != "" {
-			return nil, fmt.Errorf("preview %s exists but did not start; retry preview once the cause is fixed: %w", preview, err)
+			return nil, nil, fmt.Errorf("preview %s exists but did not start; retry preview once the cause is fixed: %w", preview, err)
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	return data, nil
+	return data, readErr, nil
 }
 
 func runCreateDraft(cmd *cobra.Command, cfg *cliConfig, slug string, plan *bundlePreview, f *deployFlags, format outputFormat) error {
@@ -206,7 +220,7 @@ It rebuilds dependencies and preserves the normal no-downtime deployment guard.`
 		if err != nil {
 			return err
 		}
-		data, err := draftRequest(cmd, cfg, "DELETE", "/api/apps/"+url.PathEscape(args[0])+"/drafts/"+url.PathEscape(args[1]), nil, "", false)
+		data, readErr, err := draftSend(cmd, cfg, "DELETE", "/api/apps/"+url.PathEscape(args[0])+"/drafts/"+url.PathEscape(args[1]), nil, "", false)
 		if err != nil {
 			return err
 		}
@@ -214,11 +228,21 @@ It rebuilds dependencies and preserves the normal no-downtime deployment guard.`
 		if err != nil {
 			return err
 		}
+		state, message := deletionCleanup(data, readErr, "preview_cleanup")
 		if format == formatJSON || format == formatNDJSON {
+			if state == cleanupUnknown {
+				data, err = json.Marshal(map[string]string{"status": "deleted", "id": args[1], "preview_cleanup": string(state), "message": message})
+				if err != nil {
+					return err
+				}
+			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
 			return err
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Deleted draft %s and its preview\n", args[1])
+		if state != cleanupComplete {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: preview cleanup %s: %s\n", state, message)
+		}
 		return nil
 	}}
 	cmd.AddCommand(list, preview, promote, remove)

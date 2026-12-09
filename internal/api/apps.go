@@ -4951,7 +4951,54 @@ func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 			RunID:        s.knownFleetRunID(r),
 		})
 	}
-	w.WriteHeader(http.StatusOK)
+	writeJSON(w, http.StatusOK, newDeleteAppResponse(app.ID, detail))
+}
+
+// deleteAppResponse is the body of a successful app DELETE. Cleanup is
+// always stated, so a client can tell a finished deletion from a response
+// that says nothing: "complete", or "deferred" when the app is tombstoned but
+// its deletion did not finish because its files, its provider resources or
+// its row could not be removed yet. The underlying error stays in the audit
+// log and server log, because it names server paths the caller has no
+// business seeing. A deferred deletion also names the app's ID, so the retry
+// can be guarded with X-Shinyhub-If-App-Id: once some retry has finished the
+// deletion, the slug is free, and an unguarded retry by slug would delete
+// whichever app has taken it since.
+type deleteAppResponse struct {
+	Status  string `json:"status"`
+	Cleanup string `json:"cleanup"`
+	AppID   int64  `json:"app_id,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+func newDeleteAppResponse(appID int64, detail string) deleteAppResponse {
+	if detail == "" {
+		return deleteAppResponse{Status: "deleted", Cleanup: "complete"}
+	}
+	return deleteAppResponse{
+		Status:  "deleted",
+		Cleanup: "deferred",
+		AppID:   appID,
+		Message: deferredDeletionMessage("app", "deleting it again "+guardedRetry(appID)),
+	}
+}
+
+// guardedRetry is the part of a retry instruction that keeps the retry on
+// the app it is meant for. A tombstoned app keeps its slug only until its
+// deletion finishes; a retry by slug alone after that would hit any app that
+// has since taken the slug, while one carrying the app's ID is refused.
+func guardedRetry(appID int64) string {
+	return "with header " + hdrIfAppID + ": " + strconv.FormatInt(appID, 10)
+}
+
+// deferredDeletionMessage tells the caller of a deletion that did not finish
+// what that means. It names no stage: whichever of the files, the provider
+// resources or the row could not be removed, the tombstone stays, so the slug
+// stays reserved until a retry succeeds. Both the request retry names and
+// startup reconciliation retry it, and either can fail again while the cause
+// lasts.
+func deferredDeletionMessage(what, retry string) string {
+	return "the " + what + " is gone, but its deletion could not be finished yet; " + retry + " or the server's next start retries it, and its slug stays reserved until a retry succeeds"
 }
 
 // deleteAppLocked performs the crash-safe teardown shared by an explicit

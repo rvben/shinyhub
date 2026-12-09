@@ -951,9 +951,11 @@ func convergeAppFromSpec(cfg *cliConfig, d fleet.AppDiff, entry fleet.AppEntry, 
 			return done(statusSkipped)
 		}
 		ifD, ifM := precondPtrs(opt, d.ServerDigest, marker)
-		if err := deleteFleetApp(cfg, d.Slug, ifD, ifM, opt.runID); err != nil {
+		notice, err := deleteFleetApp(cfg, d.Slug, ifD, ifM, opt.runID)
+		if err != nil {
 			return fail(err, 1)
 		}
+		emitFleetWarning(&resultWarningWriter{Writer: out, result: &res}, d.Slug, notice)
 		return done(statusDeleted)
 
 	case fleet.ActionCreate:

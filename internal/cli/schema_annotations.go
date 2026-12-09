@@ -78,7 +78,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 	"drafts list":    {Mutating: ro, Notes: "Lists at most 100 retained drafts; expires_at and created_at are Unix seconds."},
 	"drafts preview": {Mutating: boolp(true), Notes: "Creates a private expiring preview or returns the existing preview. Does not replace production."},
 	"drafts promote": {Mutating: boolp(true), Notes: "Deploys the retained reviewed bundle. Rejects expired drafts and changed production baselines."},
-	"drafts delete":  {Mutating: boolp(true), Notes: "Removes the preview and retained source archive."},
+	"drafts delete":  {Mutating: boolp(true), Notes: "Removes the preview and retained source archive. JSON output is the server's response, with preview_cleanup complete or deferred (then preview_slug names the preview app whose deletion retries it); when the draft was deleted but the response did not say how preview cleanup went, it is {status: deleted, id, preview_cleanup: unknown, message}."},
 
 	"ci": {Mutating: mut, Streaming: true, ExitCodePassthrough: true,
 		ArgTypes: map[string]string{"--identity-token-file": "path"},
@@ -442,6 +442,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 	"apps delete": {Mutating: mut, OutputFields: []fieldSpec{
 		{Name: "status", Type: "string", Desc: "deleted | absent"},
 		{Name: "slug", Type: "string"},
+		{Name: "cleanup", Type: "string", Desc: "deferred when the deletion could not be finished yet (its files, provider resources or row); deleting again or the server's next start retries it, and the slug stays reserved until a retry succeeds. unknown when the app was deleted but the response did not say how cleanup went: it could not be read, or the server predates cleanup reporting. Omitted when cleanup completed."},
 	}},
 	"apps set": {Mutating: mut, OutputFields: []fieldSpec{
 		{Name: "status", Type: "string", Desc: "updated"},

@@ -2256,9 +2256,58 @@ func runAppsDelete(cmd *cobra.Command, args []string, f *appsDeleteFlags) error 
 			map[string]any{"slug": slug},
 			fmt.Sprintf("%s: already absent", slug))
 	}
-	return renderAction(cmd, "deleted",
-		map[string]any{"slug": slug},
-		fmt.Sprintf("%s: deleted", slug))
+	fields := map[string]any{"slug": slug}
+	prose := fmt.Sprintf("%s: deleted", slug)
+	if state, message := deletionCleanup(res.Body, res.BodyErr, "cleanup"); state != cleanupComplete {
+		fields["cleanup"] = string(state)
+		if state == cleanupDeferred {
+			prose += " (cleanup deferred)"
+		} else {
+			prose += " (cleanup outcome unknown)"
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s\n", slug, message)
+	}
+	return renderAction(cmd, "deleted", fields, prose)
+}
+
+// cleanupState is what a deletion response says about the cleanup that
+// follows removing the record.
+type cleanupState string
+
+const (
+	cleanupComplete cleanupState = "complete"
+	cleanupDeferred cleanupState = "deferred"
+	cleanupUnknown  cleanupState = "unknown"
+)
+
+// deletionCleanup reads a successful deletion response and reports whether
+// its cleanup finished, with a message for the caller when it did not or
+// may not have. key names the field the server states the outcome in,
+// "complete" or "deferred": "cleanup" for an app, "preview_cleanup" for a
+// draft. A response without it says nothing either way, so the outcome is
+// unknown rather than complete: an older server sends an app deletion an
+// empty body and a draft deletion no such field, whether or not its cleanup
+// failed. So is a body that could not be read whole or is not JSON.
+func deletionCleanup(body []byte, readErr error, key string) (cleanupState, string) {
+	const unknown = "; the deletion succeeded, but whether its cleanup finished is unknown"
+	if readErr != nil {
+		return cleanupUnknown, "the server's response could not be read (" + readErr.Error() + ")" + unknown
+	}
+	var resp map[string]any
+	if len(bytes.TrimSpace(body)) > 0 && json.Unmarshal(body, &resp) != nil {
+		return cleanupUnknown, "the server's response is not valid JSON" + unknown
+	}
+	switch resp[key] {
+	case string(cleanupComplete):
+		return cleanupComplete, ""
+	case string(cleanupDeferred):
+		message, _ := resp["message"].(string)
+		if message == "" {
+			message = "the deletion could not be finished yet; deleting again or the server's next start retries it"
+		}
+		return cleanupDeferred, message
+	}
+	return cleanupUnknown, "the server did not report how its cleanup went, as servers before this one do not" + unknown
 }
 
 // ── apps stop ───────────────────────────────────────────────────────────────

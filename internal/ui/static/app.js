@@ -3,6 +3,7 @@ import { installSidebarAccount } from '/static/views/sidebar-account.js';
 import { installPasswordVisibility, profileFieldErrors, setProfileFieldError } from '/static/views/auth-fields.js';
 import { installAppContextNavigation } from '/static/views/app-context-nav.js';
 import { settingsRouteParams, isSameAppSettingsDestination } from '/static/views/app-detail-nav.js';
+import { deletionCleanupNotice } from '/static/views/delete-outcome.js';
 import { directSettings, populateDirectSetting, installDirectSetting, refreshDirectSetting, readDirectSetting } from '/static/views/direct-setting.js';
 import { applyConfigurationContext, markConfigurationBehaviorStale, updateConfigurationDirty, updateWorkerFields, switchWorkerFields, environmentEditValue } from '/static/views/configuration-context.js';
 import { installMobileDisclosures } from '/static/views/mobile-disclosure.js';
@@ -5306,6 +5307,14 @@ document.addEventListener('DOMContentLoaded', () => {
       btn.textContent = 'Delete app';
       return;
     }
+
+    // The app is deleted; say so when its cleanup was deferred or the
+    // response did not state its outcome, rather than reporting a clean
+    // deletion.
+    let deletedBody = null;
+    try { deletedBody = await resp.text(); } catch { /* reported as unknown */ }
+    const cleanupNotice = deletionCleanupNotice(slug, deletedBody);
+    if (cleanupNotice) flashToast(cleanupNotice, 'info');
 
     // The app (and its settings) are gone; any unsaved edits are moot. Clear the
     // dirty state so the unsaved-changes guard doesn't veto this navigation and

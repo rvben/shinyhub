@@ -2533,6 +2533,7 @@ func TestDeleteApp_CleanupFailureRetainsTombstone(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
+	assertDeleteResponse(t, rr, "deferred")
 
 	app, err := store.GetAppBySlug("demo")
 	if err != nil {
@@ -2540,6 +2541,120 @@ func TestDeleteApp_CleanupFailureRetainsTombstone(t *testing.T) {
 	}
 	if app.Status != "deleting" {
 		t.Errorf("status = %q, want deleting (tombstone retained for reconcile)", app.Status)
+	}
+}
+
+// TestDeleteApp_RowDeleteFailureIsReportedAsUnfinishedDeletion covers the last
+// stage failing alone: the files and provider resources are gone, but the row
+// could not be removed. The response must not blame the files or provider
+// resources, and must say the slug stays reserved, because the tombstone row
+// holds it until startup reconciliation removes it.
+func TestDeleteApp_RowDeleteFailureIsReportedAsUnfinishedDeletion(t *testing.T) {
+	srv, store := newTestServer(t)
+	hash, _ := testHashPassword("pass")
+	store.CreateUser(db.CreateUserParams{Username: "admin", PasswordHash: hash, Role: "admin"})
+	token, _ := auth.IssueJWT(1, "admin", "admin", "test-secret")
+	createApp(t, srv, token, "demo")
+	appsPath := filepath.Join(srv.Config().Storage.AppsDir, "demo")
+	if err := os.MkdirAll(appsPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`CREATE TRIGGER block_app_row_delete BEFORE DELETE ON apps
+		BEGIN SELECT RAISE(ABORT, 'row delete blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rr, authedRequest(t, "DELETE", "/api/apps/demo", nil, token))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	assertDeleteResponse(t, rr, "deferred")
+	if _, err := os.Stat(appsPath); !os.IsNotExist(err) {
+		t.Fatalf("apps dir after a deletion whose only failure is the row: stat err = %v, want not exist", err)
+	}
+	if app, err := store.GetAppBySlug("demo"); err != nil || app.Status != "deleting" {
+		t.Fatalf("after the failed row delete: app = %+v, err = %v; want the tombstone kept", app, err)
+	}
+	tombstoned, err := store.GetAppBySlug("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		AppID   int64  `json:"app_id"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body.Message, "files or provider resources") {
+		t.Errorf("message %q blames the files or provider resources, which were removed", body.Message)
+	}
+	if !strings.Contains(body.Message, "slug stays reserved") || !strings.Contains(body.Message, "deleting it again") {
+		t.Errorf("message %q does not say the slug stays reserved until deleting again or a restart retries it", body.Message)
+	}
+	guard := fmt.Sprintf("X-Shinyhub-If-App-Id: %d", tombstoned.ID)
+	if body.AppID != tombstoned.ID || !strings.Contains(body.Message, guard) {
+		t.Errorf("deferred response app_id = %d, message %q; want app_id %d and a retry guarded by %q", body.AppID, body.Message, tombstoned.ID, guard)
+	}
+
+	// Deleting again with the guard retries the deletion, as the message says.
+	if _, err := store.DB().Exec(`DROP TRIGGER block_app_row_delete`); err != nil {
+		t.Fatal(err)
+	}
+	guardedDelete := func() *httptest.ResponseRecorder {
+		req := authedRequest(t, "DELETE", "/api/apps/demo", nil, token)
+		req.Header.Set("X-Shinyhub-If-App-Id", fmt.Sprint(body.AppID))
+		rr := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rr, req)
+		return rr
+	}
+	rr = guardedDelete()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("second DELETE = %d body=%s", rr.Code, rr.Body.String())
+	}
+	assertDeleteResponse(t, rr, "complete")
+	if _, err := store.GetAppBySlug("demo"); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("after deleting again: err = %v, want the row gone", err)
+	}
+
+	// Once the deletion is finished the slug is free. A late retry of the
+	// advice, after another app has taken the slug, is refused rather than
+	// deleting that app.
+	createApp(t, srv, token, "demo")
+	replacement, err := store.GetAppBySlug("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.ID == tombstoned.ID {
+		t.Fatalf("replacement app reused ID %d; the test needs a different one", replacement.ID)
+	}
+	rr = guardedDelete()
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("guarded retry after the slug was reused = %d %s, want 409", rr.Code, rr.Body.String())
+	}
+	if got, err := store.GetAppBySlug("demo"); err != nil || got.ID != replacement.ID || got.Status == "deleting" {
+		t.Fatalf("replacement after a late guarded retry: app = %+v, err = %v; want it untouched", got, err)
+	}
+}
+
+// assertDeleteResponse checks the body of a successful app DELETE: status
+// deleted, its cleanup outcome stated, and a message when it was deferred.
+func assertDeleteResponse(t *testing.T, rr *httptest.ResponseRecorder, wantCleanup string) {
+	t.Helper()
+	var body struct {
+		Status  string `json:"status"`
+		Cleanup string `json:"cleanup"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("delete response is not JSON: %v (%q)", err, rr.Body.String())
+	}
+	if body.Status != "deleted" || body.Cleanup != wantCleanup {
+		t.Fatalf("delete response = %+v, want status deleted and cleanup %q", body, wantCleanup)
+	}
+	if wantCleanup == "deferred" && body.Message == "" {
+		t.Fatal("deferred delete response carries no message")
 	}
 }
 
@@ -2574,6 +2689,7 @@ func TestDeleteApp_InvokesSecretsCleaner(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
+	assertDeleteResponse(t, rr, "complete")
 	if len(cleaner.cleaned) != 1 || cleaner.cleaned[0] != app.ID {
 		t.Errorf("CleanupApp called with %v, want [%d]", cleaner.cleaned, app.ID)
 	}
@@ -2597,6 +2713,10 @@ func TestDeleteApp_SecretCleanerFailureRetainsTombstone(t *testing.T) {
 	srv.Router().ServeHTTP(rr, authedRequest(t, "DELETE", "/api/apps/demo", nil, token))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	assertDeleteResponse(t, rr, "deferred")
+	if strings.Contains(rr.Body.String(), "unreachable") {
+		t.Errorf("delete response leaks the cleanup error: %s", rr.Body.String())
 	}
 	app, err := store.GetAppBySlug("demo")
 	if err != nil {

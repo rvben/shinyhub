@@ -17,26 +17,34 @@ import (
 // (apply records it and never blind-retries it); any other >= 300 -> a
 // descriptive error carrying the server's error envelope.
 func sendFleetMutation(cfg *cliConfig, req *http.Request, slug string, ifDigest, ifManagedBy *string, runID string) error {
+	_, _, err := sendFleetMutationBody(cfg, req, slug, ifDigest, ifManagedBy, runID)
+	return err
+}
+
+// sendFleetMutationBody is sendFleetMutation for a caller that reads the
+// success response. readErr is the error that ended reading body early; the
+// mutation itself succeeded, so it is reported apart from err.
+func sendFleetMutationBody(cfg *cliConfig, req *http.Request, slug string, ifDigest, ifManagedBy *string, runID string) (body []byte, readErr error, err error) {
 	req.Header.Set("Authorization", authHeader(cfg.Token))
 	decorateFleetRequest(req, runID)
 	setPrecondition(req, ifDigest, ifManagedBy)
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", req.Method, slug, err)
+		return nil, nil, fmt.Errorf("%s %s: %w", req.Method, slug, err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, readErr = io.ReadAll(resp.Body)
 	if isConflict(resp) {
-		return &conflictError{slug: slug, msg: serverErrorMessage(body, resp.Status)}
+		return nil, nil, &conflictError{slug: slug, msg: serverErrorMessage(body, resp.Status)}
 	}
 	if resp.StatusCode >= 300 {
-		return &httpStatusError{
+		return nil, nil, &httpStatusError{
 			Status: resp.StatusCode,
 			msg: fmt.Sprintf("%s %s failed: HTTP %d: %s",
 				req.Method, slug, resp.StatusCode, serverErrorMessage(body, resp.Status)),
 		}
 	}
-	return nil
+	return body, readErr, nil
 }
 
 // serverErrorMessage extracts the {"error": "..."} envelope when present,
@@ -112,13 +120,23 @@ func patchAppAccess(cfg *cliConfig, slug, access string, ifDigest, ifManagedBy *
 }
 
 // deleteFleetApp issues DELETE /api/apps/{slug}. The server removes the code
-// dir AND the persistent data dir; prune is gated on this precondition.
-func deleteFleetApp(cfg *cliConfig, slug string, ifDigest, ifManagedBy *string, runID string) error {
+// dir AND the persistent data dir; prune is gated on this precondition. A
+// non-empty notice means the app is gone but its cleanup did not verifiably
+// finish: the server deferred part of it to its next start, or its response
+// could not be read.
+func deleteFleetApp(cfg *cliConfig, slug string, ifDigest, ifManagedBy *string, runID string) (notice string, err error) {
 	req, err := http.NewRequest("DELETE", cfg.Host+"/api/apps/"+slug, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return sendFleetMutation(cfg, req, slug, ifDigest, ifManagedBy, runID)
+	body, readErr, err := sendFleetMutationBody(cfg, req, slug, ifDigest, ifManagedBy, runID)
+	if err != nil {
+		return "", err
+	}
+	if state, message := deletionCleanup(body, readErr, "cleanup"); state != cleanupComplete {
+		return "cleanup " + string(state) + ": " + message, nil
+	}
+	return "", nil
 }
 
 func setExpectedAppID(req *http.Request, id int64) {

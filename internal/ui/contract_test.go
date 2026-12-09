@@ -53,6 +53,52 @@ func TestAppDetailAccessResolverWired(t *testing.T) {
 		"settings destinations must share the app mount with their section params")
 }
 
+// TestDeleteAppReportsDeferredCleanup pins that the dashboard reads the
+// DELETE /api/apps/:slug body on success and tells the operator when the
+// server deferred part of the cleanup (handleDeleteApp's
+// newDeleteAppResponse) or the body could not be read, instead of reporting
+// a plain success for an app whose files or provider resources may still
+// exist. The decision is views/delete-outcome.js
+// (jstests/delete-outcome.test.js); this pins its call to the success path:
+// after the handler's error return and before it navigates away.
+func TestDeleteAppReportsDeferredCleanup(t *testing.T) {
+	b, err := fs.ReadFile(ui.Static(), "app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	const call = "deletionCleanupNotice(slug, deletedBody)"
+	if strings.Count(src, call) != 1 {
+		t.Fatalf("app.js must call %s exactly once, in the delete-app handler", call)
+	}
+	start := strings.Index(src, "await api(`/api/apps/${encodeURIComponent(slug)}`, { method: 'DELETE' })")
+	if start < 0 {
+		t.Fatal("delete-app request not found in app.js")
+	}
+	// Landmarks count only up to the end of the click handler, so a later
+	// handler's navigation cannot stand in for this one's.
+	end := strings.Index(src[start:], "\n  });\n")
+	if end < 0 {
+		t.Fatal("end of the delete-app click handler not found in app.js")
+	}
+	handler := src[start : start+end]
+	failedAt := strings.Index(handler, "if (!resp.ok && resp.status !== 204) {")
+	navigateAt := strings.Index(handler, "router.navigate('/');")
+	callAt := strings.Index(handler, call)
+	if failedAt < 0 || navigateAt < 0 || callAt < 0 {
+		t.Fatalf("delete-app handler landmarks missing: failure check %d, navigate %d, notice %d", failedAt, navigateAt, callAt)
+	}
+	failureEnd := failedAt + strings.Index(handler[failedAt:], "\n    }\n")
+	if callAt < failureEnd {
+		t.Error("the cleanup notice must be decided after the failed-delete branch returns, on the success path, not inside or before it")
+	}
+	if callAt > navigateAt {
+		t.Error("the cleanup notice must be decided before the handler navigates away")
+	}
+	assertContains(t, "views/delete-outcome.js", "export function deletionCleanupNotice",
+		"views/delete-outcome.js must export the deletion cleanup decision app.js imports")
+}
+
 // TestConnectivityBannerWired pins the API/frontend contract for the WebSocket
 // health warning. handleGetApp emits envelope.connectivity.serving_without_ws
 // (see internal/api/apps.go) when a running app is serving pages but no

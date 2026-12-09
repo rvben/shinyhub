@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -172,6 +173,106 @@ func TestAppsDelete_Missing_ExitsZeroWithAbsentStatus(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "gone") {
 		t.Errorf("stderr should mention the slug; got: %q", errBuf.String())
+	}
+}
+
+// A deletion whose cleanup the server deferred is still a deletion, but the
+// caller must be told the files are not gone yet.
+func TestAppsDelete_ReportsDeferredCleanup(t *testing.T) {
+	for _, format := range []string{"json", "table"} {
+		t.Run(format, func(t *testing.T) {
+			resetFormatState(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"status":"deleted","cleanup":"deferred","message":"retried at next start"}`)
+			}))
+			defer srv.Close()
+			t.Setenv("SHINYHUB_HOST", srv.URL)
+			t.Setenv("SHINYHUB_TOKEN", "shk_test")
+
+			root := testRoot()
+			var out, errBuf bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(&errBuf)
+			root.SetArgs([]string{"apps", "delete", "--yes", "demo", "-o", format})
+			if err := root.Execute(); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			if format == "json" {
+				var obj map[string]any
+				if err := json.Unmarshal(out.Bytes(), &obj); err != nil {
+					t.Fatalf("stdout not JSON: %s", out.String())
+				}
+				if obj["status"] != "deleted" || obj["cleanup"] != "deferred" {
+					t.Fatalf("output = %v, want status deleted and cleanup deferred", obj)
+				}
+				return
+			}
+			if !strings.Contains(out.String(), "cleanup deferred") || !strings.Contains(errBuf.String(), "retried at next start") {
+				t.Fatalf("stdout %q / stderr %q do not report the deferred cleanup", out.String(), errBuf.String())
+			}
+		})
+	}
+}
+
+// A successful deletion whose response does not say how cleanup went is
+// reported as an unknown cleanup outcome, never as a clean deletion. That
+// includes an older server's empty body, which it sends whether or not its
+// cleanup failed. Only a stated "complete" reads as complete.
+func TestAppsDelete_ReportsAnUnstatedCleanupAsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		respond     func(w http.ResponseWriter)
+		wantCleanup any
+	}{
+		{name: "truncated body", respond: func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", "200")
+			_, _ = io.WriteString(w, `{"status":"deleted","cle`)
+		}, wantCleanup: "unknown"},
+		{name: "not JSON", respond: func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, "<html>proxy error page</html>")
+		}, wantCleanup: "unknown"},
+		{name: "empty body from an older server", respond: func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusOK)
+		}, wantCleanup: "unknown"},
+		{name: "no content from an older server", respond: func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusNoContent)
+		}, wantCleanup: "unknown"},
+		{name: "JSON without the cleanup field", respond: func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, `{"status":"deleted"}`)
+		}, wantCleanup: "unknown"},
+		{name: "cleanup stated complete", respond: func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, `{"status":"deleted","cleanup":"complete"}`)
+		}, wantCleanup: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetFormatState(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { tc.respond(w) }))
+			defer srv.Close()
+			t.Setenv("SHINYHUB_HOST", srv.URL)
+			t.Setenv("SHINYHUB_TOKEN", "shk_test")
+
+			root := testRoot()
+			var out, errBuf bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(&errBuf)
+			root.SetArgs([]string{"apps", "delete", "--yes", "demo", "-o", "json"})
+			if err := root.Execute(); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			var obj map[string]any
+			if err := json.Unmarshal(out.Bytes(), &obj); err != nil {
+				t.Fatalf("stdout not JSON: %s", out.String())
+			}
+			if obj["status"] != "deleted" || obj["cleanup"] != tc.wantCleanup {
+				t.Fatalf("output = %v, want status deleted and cleanup %v", obj, tc.wantCleanup)
+			}
+			warned := strings.Contains(errBuf.String(), "whether its cleanup finished is unknown")
+			if warned != (tc.wantCleanup != nil) {
+				t.Fatalf("stderr %q: unknown-cleanup warning present = %v, want %v", errBuf.String(), warned, tc.wantCleanup != nil)
+			}
+		})
 	}
 }
 

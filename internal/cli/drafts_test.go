@@ -158,3 +158,82 @@ func TestDraftPreviewFailureHintsFromStatedFailureKind(t *testing.T) {
 		"preview demo-draft123 exists but did not start; retry preview once the cause is fixed: draft (500 Internal Server Error): deploy failed: boom",
 		wantBuildFailedHint)
 }
+
+// A draft whose preview cleanup the server deferred is still deleted, but the
+// caller is told the preview's files are not gone yet.
+func TestDraftsDelete_WarnsAboutDeferredPreviewCleanup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/api/apps/demo/drafts/draft123" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"deleted","id":"draft123","preview_cleanup":"deferred","message":"retried at next start"}`)
+	}))
+	defer srv.Close()
+	t.Setenv("SHINYHUB_HOST", srv.URL)
+	t.Setenv("SHINYHUB_TOKEN", "shk_test")
+	stdout, stderr, err := execCLISplit(t, "drafts", "delete", "demo", "draft123", "-o", "table")
+	if err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if !strings.Contains(stdout, "Deleted draft draft123") || !strings.Contains(stderr, "preview cleanup deferred: retried at next start") {
+		t.Fatalf("stdout %q / stderr %q do not report the deferred preview cleanup", stdout, stderr)
+	}
+}
+
+// A draft deletion whose response does not say how preview cleanup went, an
+// older server's or one cut short, still reports the draft deleted, with the
+// preview cleanup unknown, so the caller does not retry an already-deleted
+// draft. Only a stated "complete" passes without a warning.
+func TestDraftsDelete_ReportsAnUnstatedPreviewCleanupAsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		respond     func(w http.ResponseWriter)
+		wantUnknown bool
+	}{
+		{name: "truncated body", respond: func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", "200")
+			_, _ = io.WriteString(w, `{"status":"deleted","id":"dr`)
+		}, wantUnknown: true},
+		{name: "older server", respond: func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, `{"status":"deleted","id":"draft123"}`)
+		}, wantUnknown: true},
+		{name: "cleanup stated complete", respond: func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, `{"status":"deleted","id":"draft123","preview_cleanup":"complete"}`)
+		}, wantUnknown: false},
+	} {
+		for _, format := range []string{"table", "json"} {
+			t.Run(tc.name+"/"+format, func(t *testing.T) {
+				resetFormatState(t)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { tc.respond(w) }))
+				defer srv.Close()
+				t.Setenv("SHINYHUB_HOST", srv.URL)
+				t.Setenv("SHINYHUB_TOKEN", "shk_test")
+				stdout, stderr, err := execCLISplit(t, "drafts", "delete", "demo", "draft123", "-o", format)
+				if err != nil {
+					t.Fatalf("delete: %v (stdout %q, stderr %q)", err, stdout, stderr)
+				}
+				if format == "table" {
+					warned := strings.Contains(stderr, "preview cleanup unknown")
+					if !strings.Contains(stdout, "Deleted draft draft123") || warned != tc.wantUnknown {
+						t.Fatalf("stdout %q / stderr %q: want the draft deleted and an unknown-cleanup warning = %v", stdout, stderr, tc.wantUnknown)
+					}
+					return
+				}
+				var obj map[string]any
+				if err := json.Unmarshal([]byte(stdout), &obj); err != nil {
+					t.Fatalf("stdout not JSON: %q", stdout)
+				}
+				want := "complete"
+				if tc.wantUnknown {
+					want = "unknown"
+				}
+				if obj["status"] != "deleted" || obj["preview_cleanup"] != want {
+					t.Fatalf("output = %v, want status deleted and preview_cleanup %s", obj, want)
+				}
+			})
+		}
+	}
+}
