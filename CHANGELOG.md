@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.8](https://github.com/rvben/shinyhub/compare/v0.26.7...v0.26.8) - 2026-12-09
+
+### Fixed
+
+- **api**: pin the advised deletion retry to the app being deleted ([6c325e6](https://github.com/rvben/shinyhub/commit/6c325e683c6ffc64dee87d3a473b3ef340f2d317))
+- **api**: leave no lock file behind when deleting an unknown draft ([ba05ac4](https://github.com/rvben/shinyhub/commit/ba05ac4fb2e238527c201199cbf079c9036a8268))
+- **api**: finish an in-flight app mutation before its app is deleted ([d8ec269](https://github.com/rvben/shinyhub/commit/d8ec26910badcfdd01fbe2601868c523c205e128))
+- **api**: refuse to reuse a draft preview whose deletion is unfinished ([d39e313](https://github.com/rvben/shinyhub/commit/d39e313708811b48f6dcddbcbf5a5c5c7b781f4d))
+- **api**: transfer ownership only of the app the caller was authorized for ([62d2b90](https://github.com/rvben/shinyhub/commit/62d2b90f0d3a6bb4c5d0686f1cb4366679b5a3b5))
+- report an app deletion whose cleanup was deferred ([ad59e70](https://github.com/rvben/shinyhub/commit/ad59e70749a7c6e63704c2dc170bc4fbbd47a736))
+- **jobs**: refuse schedule runs for an app whose deletion is unfinished ([2308104](https://github.com/rvben/shinyhub/commit/23081044d7c54faf866c9c434054d49b9e2382e4))
+- **api**: keep an upload from recreating a deleted app's data directory ([6afa5a8](https://github.com/rvben/shinyhub/commit/6afa5a8d412a084e88906595fa224d62104b949d))
+- **api**: retry recording a deployment failure until the write lands ([55cedec](https://github.com/rvben/shinyhub/commit/55cedec9de693a0c7a452790dd9f268a68f02c8f))
+
 ## [0.26.7](https://github.com/rvben/shinyhub/compare/v0.26.6...v0.26.7) - 2026-12-09
 
 ### Fixed
