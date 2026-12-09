@@ -33,6 +33,7 @@ func TestServerInfoAdvertisesFleetCapabilities(t *testing.T) {
 			ServiceAccountCredentials bool `json:"service_account_credentials"`
 			ScheduleDeployConvergence bool `json:"schedule_deploy_convergence"`
 			StaleUVLockRefusal        bool `json:"stale_uv_lock_refusal"`
+			GuardedAppDelete          bool `json:"guarded_app_delete"`
 		} `json:"capabilities"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
@@ -43,6 +44,9 @@ func TestServerInfoAdvertisesFleetCapabilities(t *testing.T) {
 	}
 	if !got.Capabilities.AvailabilityInherit {
 		t.Error("availability_inherit not advertised")
+	}
+	if !got.Capabilities.GuardedAppDelete {
+		t.Error("guarded_app_delete not advertised")
 	}
 	if !got.Capabilities.FleetPreconditions {
 		t.Errorf("fleet_preconditions not advertised")

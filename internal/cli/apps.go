@@ -2192,7 +2192,8 @@ func runTokensCreate(cmd *cobra.Command, args []string, f *tokensCreateFlags) er
 // ── apps delete ─────────────────────────────────────────────────────────────
 
 type appsDeleteFlags struct {
-	yes bool
+	yes     bool
+	ifAppID int64
 }
 
 func newAppsDeleteCmd() *cobra.Command {
@@ -2207,11 +2208,20 @@ func newAppsDeleteCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&f.yes, "yes", false, "Skip confirmation prompt")
+	cmd.Flags().Int64Var(&f.ifAppID, "if-app-id", 0,
+		"Delete only the app with this ID, such as the app_id of a deferred deletion being retried; a different app at the slug is refused with a conflict. Needs a server advertising guarded_app_delete; in HA, upgrade every control-plane instance first, as one that predates it ignores the guard")
 	return cmd
 }
 
 func runAppsDelete(cmd *cobra.Command, args []string, f *appsDeleteFlags) error {
 	slug := args[0]
+	// An explicit --if-app-id must reach the server as a guard: zero or a
+	// negative ID would otherwise be indistinguishable from omitting it and
+	// send an unguarded deletion.
+	guarded := cmd.Flags().Changed("if-app-id")
+	if guarded && f.ifAppID <= 0 {
+		return validationErr("--if-app-id must be a positive app ID", "pass the app_id a deferred deletion reported")
+	}
 
 	if !f.yes {
 		// Without --yes the destructive `apps delete` flow REQUIRES a
@@ -2240,10 +2250,26 @@ func runAppsDelete(cmd *cobra.Command, args []string, f *appsDeleteFlags) error 
 		return err
 	}
 
-	res, err := doAPI(cfg, apiCall{
+	call := apiCall{
 		Method: "DELETE", Path: "/api/apps/" + slug, Op: "delete app",
 		Accept: []int{http.StatusNotFound},
-	})
+	}
+	if guarded {
+		// A server that ignores the header, or checks it against the app as
+		// it was before the deletion queued for the slug's lock, can delete
+		// an app that has taken the slug since. The guard is sent only to a
+		// server that advertises checking it under the lock.
+		info, err := probeServer(cfg)
+		if err != nil {
+			return fmt.Errorf("confirm the server enforces --if-app-id: %w", err)
+		}
+		if !info.Capabilities.GuardedAppDelete {
+			return validationErr("the server does not advertise guarded_app_delete, so it cannot be trusted to enforce --if-app-id; the deletion was not sent",
+				"upgrade the server, every control-plane instance of an HA deployment; meanwhile its next start finishes a deferred deletion")
+		}
+		call.Header = http.Header{"X-Shinyhub-If-App-Id": {strconv.FormatInt(f.ifAppID, 10)}}
+	}
+	res, err := doAPI(cfg, call)
 	if err != nil {
 		return err
 	}
@@ -2262,6 +2288,15 @@ func runAppsDelete(cmd *cobra.Command, args []string, f *appsDeleteFlags) error 
 		fields["cleanup"] = string(state)
 		if state == cleanupDeferred {
 			prose += " (cleanup deferred)"
+			// The retry must name the app, not just its slug, which another
+			// app can take once some retry has finished the deletion.
+			var resp struct {
+				AppID int64 `json:"app_id"`
+			}
+			if json.Unmarshal(res.Body, &resp) == nil && resp.AppID != 0 {
+				fields["app_id"] = resp.AppID
+				message += fmt.Sprintf(" (to retry: shinyhub apps delete %s --if-app-id %d)", slug, resp.AppID)
+			}
 		} else {
 			prose += " (cleanup outcome unknown)"
 		}
@@ -2303,7 +2338,7 @@ func deletionCleanup(body []byte, readErr error, key string) (cleanupState, stri
 	case string(cleanupDeferred):
 		message, _ := resp["message"].(string)
 		if message == "" {
-			message = "the deletion could not be finished yet; deleting again or the server's next start retries it"
+			message = "the deletion could not be finished yet; the server's next start retries it"
 		}
 		return cleanupDeferred, message
 	}

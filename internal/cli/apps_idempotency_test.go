@@ -3,10 +3,12 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -184,7 +186,7 @@ func TestAppsDelete_ReportsDeferredCleanup(t *testing.T) {
 			resetFormatState(t)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprint(w, `{"status":"deleted","cleanup":"deferred","message":"retried at next start"}`)
+				fmt.Fprint(w, `{"status":"deleted","cleanup":"deferred","app_id":7,"message":"retried at next start"}`)
 			}))
 			defer srv.Close()
 			t.Setenv("SHINYHUB_HOST", srv.URL)
@@ -198,18 +200,21 @@ func TestAppsDelete_ReportsDeferredCleanup(t *testing.T) {
 			if err := root.Execute(); err != nil {
 				t.Fatalf("delete: %v", err)
 			}
+			// The retry is pinned to the deleted app's ID, so it cannot hit
+			// another app that takes the slug once the deletion finishes.
 			if format == "json" {
 				var obj map[string]any
 				if err := json.Unmarshal(out.Bytes(), &obj); err != nil {
 					t.Fatalf("stdout not JSON: %s", out.String())
 				}
-				if obj["status"] != "deleted" || obj["cleanup"] != "deferred" {
-					t.Fatalf("output = %v, want status deleted and cleanup deferred", obj)
+				if obj["status"] != "deleted" || obj["cleanup"] != "deferred" || obj["app_id"] != float64(7) {
+					t.Fatalf("output = %v, want status deleted, cleanup deferred and app_id 7", obj)
 				}
 				return
 			}
-			if !strings.Contains(out.String(), "cleanup deferred") || !strings.Contains(errBuf.String(), "retried at next start") {
-				t.Fatalf("stdout %q / stderr %q do not report the deferred cleanup", out.String(), errBuf.String())
+			if !strings.Contains(out.String(), "cleanup deferred") || !strings.Contains(errBuf.String(), "retried at next start") ||
+				!strings.Contains(errBuf.String(), "shinyhub apps delete demo --if-app-id 7") {
+				t.Fatalf("stdout %q / stderr %q do not report the deferred cleanup and its guarded retry", out.String(), errBuf.String())
 			}
 		})
 	}
@@ -520,5 +525,178 @@ func TestScheduleAdd_DifferentConfig_ExitsConflict(t *testing.T) {
 	kind, _ := classify(err)
 	if kind != KindConflict {
 		t.Errorf("kind = %q, want conflict", kind)
+	}
+}
+
+// --if-app-id sends the app identity precondition, and the server's refusal of
+// a different app at the slug fails the command instead of reading as a
+// deletion.
+func TestAppsDelete_IfAppIDGuardsTheDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flagID  string
+		current string
+		wantErr bool
+	}{
+		{"matching app", "7", "7", false},
+		{"slug taken by another app", "7", "8", true},
+		{"unguarded", "", "8", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetFormatState(t)
+			var got []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/server-info" {
+					fmt.Fprint(w, `{"version":"v0.25.16","capabilities":{"guarded_app_delete":true}}`)
+					return
+				}
+				got = r.Header.Values("X-Shinyhub-If-App-Id")
+				if want := r.Header.Get("X-Shinyhub-If-App-Id"); want != "" && want != tc.current {
+					w.WriteHeader(http.StatusConflict)
+					fmt.Fprint(w, `{"error":"precondition failed: app identity changed (re-run plan)"}`)
+					return
+				}
+				fmt.Fprint(w, `{"status":"deleted","cleanup":"complete"}`)
+			}))
+			defer srv.Close()
+			t.Setenv("SHINYHUB_HOST", srv.URL)
+			t.Setenv("SHINYHUB_TOKEN", "shk_test")
+
+			args := []string{"apps", "delete", "--yes", "demo", "-o", "json"}
+			if tc.flagID != "" {
+				args = append(args, "--if-app-id", tc.flagID)
+			}
+			root := testRoot()
+			var out, errBuf bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(&errBuf)
+			root.SetArgs(args)
+			err := root.Execute()
+			wantHeader := []string(nil)
+			if tc.flagID != "" {
+				wantHeader = []string{tc.flagID}
+			}
+			if !slices.Equal(got, wantHeader) {
+				t.Errorf("If-App-Id header = %q, want %q", got, wantHeader)
+			}
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("delete err = %v, want error %v (stdout %q)", err, tc.wantErr, out.String())
+			}
+			if tc.wantErr && strings.Contains(out.String(), "deleted") {
+				t.Fatalf("refused deletion reported as deleted: %s", out.String())
+			}
+		})
+	}
+}
+
+// A server that predates the app identity precondition ignores the header,
+// and one that checks it against the app as it was before the deletion queued
+// for the slug's lock can still delete an app that took the slug meanwhile.
+// The CLI refuses to send a guarded deletion to either, or when the server
+// cannot be probed.
+func TestAppsDelete_IfAppIDRefusedWhenTheServerCannotEnforceIt(t *testing.T) {
+	for _, tc := range []struct{ name, info string }{
+		{"server without the precondition", `{"version":"v0.25.1","capabilities":{"fleet_preconditions":true}}`},
+		{"server checking a pre-lock snapshot", `{"version":"v0.25.13","capabilities":{"fleet_preconditions":true,"fleet_entitlements":true}}`},
+		{"server info unavailable", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetFormatState(t)
+			deletes := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/server-info" {
+					if tc.info == "" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					fmt.Fprint(w, tc.info)
+					return
+				}
+				if r.Method == http.MethodDelete {
+					deletes++
+				}
+				fmt.Fprint(w, `{"status":"deleted","cleanup":"complete"}`)
+			}))
+			defer srv.Close()
+			t.Setenv("SHINYHUB_HOST", srv.URL)
+			t.Setenv("SHINYHUB_TOKEN", "shk_test")
+
+			root := testRoot()
+			var out, errBuf bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(&errBuf)
+			root.SetArgs([]string{"apps", "delete", "--yes", "demo", "--if-app-id", "7", "-o", "json"})
+			err := root.Execute()
+			if err == nil {
+				t.Fatalf("guarded delete against %s succeeded (stdout %q)", tc.name, out.String())
+			}
+			if deletes != 0 {
+				t.Fatalf("server received %d DELETE requests, want 0", deletes)
+			}
+			// The refusal must not steer the caller to the unguarded
+			// deletion the flag was chosen to avoid.
+			var hinted *hintedMsgError
+			if tc.info != "" && (!errors.As(err, &hinted) || strings.Contains(hinted.hint, "without --if-app-id") || !strings.Contains(hinted.hint, "next start")) {
+				t.Errorf("refusal = %v, want a hint that names the upgrade and the server's next start, not an unguarded retry", err)
+			}
+		})
+	}
+}
+
+// An explicit --if-app-id that names no app is refused before any request: it
+// would otherwise drop the guard and delete whatever app holds the slug.
+func TestAppsDelete_RejectsANonPositiveIfAppID(t *testing.T) {
+	for _, id := range []string{"0", "-3"} {
+		t.Run(id, func(t *testing.T) {
+			resetFormatState(t)
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				fmt.Fprint(w, `{"status":"deleted","cleanup":"complete"}`)
+			}))
+			defer srv.Close()
+			t.Setenv("SHINYHUB_HOST", srv.URL)
+			t.Setenv("SHINYHUB_TOKEN", "shk_test")
+			root := testRoot()
+			var out, errBuf bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(&errBuf)
+			root.SetArgs([]string{"apps", "delete", "--yes", "demo", "--if-app-id=" + id})
+			err := root.Execute()
+			if err == nil {
+				t.Fatalf("delete --if-app-id %s succeeded after %d request(s), want a validation error", id, requests)
+			}
+			if kind, _ := classify(err); kind != KindValidation {
+				t.Fatalf("delete --if-app-id %s = %v (kind %v), want a validation error", id, err, kind)
+			}
+			if requests != 0 {
+				t.Fatalf("delete --if-app-id %s sent %d request(s), want none", id, requests)
+			}
+		})
+	}
+}
+
+// A deferred cleanup without a server message is reported without advising a
+// retry by slug alone, which could hit another app that has taken the slug.
+func TestAppsDelete_DeferredWithoutMessageAdvisesNoUnguardedRetry(t *testing.T) {
+	resetFormatState(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"status":"deleted","cleanup":"deferred"}`)
+	}))
+	defer srv.Close()
+	t.Setenv("SHINYHUB_HOST", srv.URL)
+	t.Setenv("SHINYHUB_TOKEN", "shk_test")
+	root := testRoot()
+	var out, errBuf bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errBuf)
+	root.SetArgs([]string{"apps", "delete", "--yes", "demo"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "next start retries it") || strings.Contains(errBuf.String(), "deleting again") {
+		t.Fatalf("stderr %q: want the deferred cleanup reported without an unguarded retry", errBuf.String())
 	}
 }

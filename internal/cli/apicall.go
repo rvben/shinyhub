@@ -22,6 +22,8 @@ type apiCall struct {
 	// instead of an error.
 	Accept           []int
 	MaxResponseBytes int64 // 0 keeps the ordinary buffered response behavior
+	// Header carries extra request headers, such as a precondition.
+	Header http.Header
 }
 
 // apiResult is a response whose body has been read in full and closed.
@@ -47,6 +49,11 @@ func doAPI(cfg *cliConfig, c apiCall) (*apiResult, error) {
 	req, err := http.NewRequest(c.Method, cfg.Host+c.Path, payload)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
+	}
+	for name, values := range c.Header {
+		for _, v := range values {
+			req.Header.Add(name, v)
+		}
 	}
 	req.Header.Set("Authorization", authHeader(cfg.Token))
 	if c.Body != nil {

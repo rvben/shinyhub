@@ -308,7 +308,7 @@ func refuseTombstonedMutation(w http.ResponseWriter, r *http.Request, app *db.Ap
 	case http.MethodGet, http.MethodHead, http.MethodDelete:
 		return false
 	}
-	writeError(w, http.StatusConflict, "app is being deleted; send DELETE again to finish the deletion")
+	writeError(w, http.StatusConflict, "app is being deleted; send DELETE /api/apps/"+app.Slug+" again "+guardedRetry(app.ID)+" to finish the deletion")
 	return true
 }
 

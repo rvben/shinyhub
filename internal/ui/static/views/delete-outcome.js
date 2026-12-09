@@ -18,7 +18,7 @@ export function deletionCleanupNotice(slug, text) {
   }
   if (body && body.cleanup === 'complete') return null;
   if (body && body.cleanup === 'deferred') {
-    return `Deleted ${slug}. ${body.message || 'Its deletion could not be finished yet; deleting it again or the server\'s next start retries it.'}`;
+    return `Deleted ${slug}. ${body.message || 'Its deletion could not be finished yet; the server\'s next start retries it.'}`;
   }
   return unknown;
 }

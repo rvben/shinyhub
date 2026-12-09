@@ -84,6 +84,10 @@ type serverCapabilities struct {
 	// DeploymentRepairState: list/detail expose deployment_repair_required,
 	// and deploy-preflight checks that a target can repair its producer barrier.
 	DeploymentRepairState bool `json:"deployment_repair_state"`
+	// GuardedAppDelete: DELETE /api/apps/{slug} checks X-Shinyhub-If-App-Id
+	// against the app as it is under the slug's deploy lock, so a deletion
+	// queued while its app was replaced cannot remove the replacement.
+	GuardedAppDelete bool `json:"guarded_app_delete"`
 }
 
 // handleServerInfo advertises server capability flags so a fleet-aware CLI
@@ -126,6 +130,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 			StaleUVLockRefusal:        true,
 			RedeployOutcome:           true,
 			DeploymentRepairState:     true,
+			GuardedAppDelete:          true,
 		},
 		Runtimes: detectRuntimes(),
 	})

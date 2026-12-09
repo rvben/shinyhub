@@ -240,6 +240,15 @@ It rebuilds dependencies and preserves the normal no-downtime deployment guard.`
 			return err
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Deleted draft %s and its preview\n", args[1])
+		if state == cleanupDeferred {
+			var resp struct {
+				PreviewSlug  string `json:"preview_slug"`
+				PreviewAppID int64  `json:"preview_app_id"`
+			}
+			if json.Unmarshal(data, &resp) == nil && resp.PreviewSlug != "" && resp.PreviewAppID != 0 {
+				message += fmt.Sprintf(" (to retry: shinyhub apps delete %s --if-app-id %d)", resp.PreviewSlug, resp.PreviewAppID)
+			}
+		}
 		if state != cleanupComplete {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: preview cleanup %s: %s\n", state, message)
 		}

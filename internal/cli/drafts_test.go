@@ -237,3 +237,23 @@ func TestDraftsDelete_ReportsAnUnstatedPreviewCleanupAsUnknown(t *testing.T) {
 		}
 	}
 }
+
+// A deferred preview cleanup names the retry pinned to the preview app's ID,
+// which another app cannot match once the deletion has finished and freed
+// the slug.
+func TestDraftsDelete_DeferredPreviewCleanupNamesTheGuardedRetry(t *testing.T) {
+	resetFormatState(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"status":"deleted","id":"draft123","preview_cleanup":"deferred","preview_slug":"preview-abc","preview_app_id":12,"message":"the preview is gone, but its deletion could not be finished yet"}`)
+	}))
+	defer srv.Close()
+	t.Setenv("SHINYHUB_HOST", srv.URL)
+	t.Setenv("SHINYHUB_TOKEN", "shk_test")
+	stdout, stderr, err := execCLISplit(t, "drafts", "delete", "demo", "draft123", "-o", "table")
+	if err != nil {
+		t.Fatalf("delete: %v (stdout %q, stderr %q)", err, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "preview cleanup deferred") || !strings.Contains(stderr, "shinyhub apps delete preview-abc --if-app-id 12") {
+		t.Fatalf("stderr %q does not report the deferred cleanup and its guarded retry", stderr)
+	}
+}

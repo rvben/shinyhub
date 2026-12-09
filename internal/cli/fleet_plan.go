@@ -218,6 +218,7 @@ type serverCaps struct {
 	StaleUVLockRefusal        bool   `json:"stale_uv_lock_refusal"`
 	RedeployOutcome           bool   `json:"redeploy_outcome"`
 	DeploymentRepairState     bool   `json:"deployment_repair_state"`
+	GuardedAppDelete          bool   `json:"guarded_app_delete"`
 }
 
 // fetchServerCaps reads GET /api/server-info (unauthenticated) and returns just

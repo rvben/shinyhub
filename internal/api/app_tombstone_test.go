@@ -2,8 +2,10 @@ package api
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/config"
@@ -23,6 +25,10 @@ func TestTombstonedApp_RefusesLifecycleMutations(t *testing.T) {
 	if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: "demo", Status: "deleting"}); err != nil {
 		t.Fatal(err)
 	}
+	tombstoned, err := store.GetAppBySlug("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
 	startCount := func() int {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
@@ -39,12 +45,21 @@ func TestTombstonedApp_RefusesLifecycleMutations(t *testing.T) {
 		// Ownership transfer authorizes through requireViewApp, not
 		// requireManageApp, and must refuse as well.
 		{http.MethodPost, "/api/apps/demo/owner", `{"username":"admin"}`},
+		// A sub-resource's 409 must name the app's own DELETE: a DELETE
+		// sent back to the sub-resource would not finish the deletion.
+		{http.MethodPatch, "/api/apps/demo/access", `{"access":"public"}`},
 	} {
 		action := m.method + " " + m.path
 		rr := httptest.NewRecorder()
 		srv.Router().ServeHTTP(rr, tombstoneRequest(t, m.method, m.path, []byte(m.body), token))
 		if rr.Code != http.StatusConflict {
 			t.Errorf("%s of a tombstoned app = %d, want 409; body=%s", action, rr.Code, rr.Body.String())
+		}
+		// The retry it advises is the app's own DELETE, pinned to this app,
+		// so it cannot delete another app that takes the slug once the
+		// deletion has finished.
+		if guard := fmt.Sprintf("DELETE /api/apps/demo again with header X-Shinyhub-If-App-Id: %d", tombstoned.ID); !strings.Contains(rr.Body.String(), guard) {
+			t.Errorf("%s of a tombstoned app = %s, want the DELETE retry guarded by %q", action, rr.Body.String(), guard)
 		}
 		app, err := store.GetAppBySlug("demo")
 		if err != nil {

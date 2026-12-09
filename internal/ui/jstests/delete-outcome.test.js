@@ -23,7 +23,7 @@ test('a deferred cleanup is reported with the server message', () => {
 test('a deferred cleanup without a message gets a default one', () => {
   assert.equal(
     deletionCleanupNotice('demo', '{"cleanup":"deferred"}'),
-    "Deleted demo. Its deletion could not be finished yet; deleting it again or the server's next start retries it.",
+    "Deleted demo. Its deletion could not be finished yet; the server's next start retries it.",
   );
 });
 
