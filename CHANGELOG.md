@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.7](https://github.com/rvben/shinyhub/compare/v0.26.6...v0.26.7) - 2026-12-09
+
+### Fixed
+
+- **mcp**: do not count a tool discovery probe as app traffic ([31f9a14](https://github.com/rvben/shinyhub/commit/31f9a14d950adb602c6cc27392f94772538f89cc))
+
 ## [0.26.6](https://github.com/rvben/shinyhub/compare/v0.26.5...v0.26.6) - 2026-12-08
 
 ### Added
