@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.5.6](https://github.com/rvben/shinyhub/compare/shinyhub-agent-v0.5.5...shinyhub-agent-v0.5.6) - 2026-12-09
+
+### Fixed
+
+- **agent**: publish analytical tools annotated with a plain dict or list ([7e3a89e](https://github.com/rvben/shinyhub/commit/7e3a89ee5557ffe0fb3300310567f8c3eb759507))
+
 ## [0.5.5](https://github.com/rvben/shinyhub/compare/shinyhub-agent-v0.5.4...shinyhub-agent-v0.5.5) - 2026-12-06
 
 ### Added
