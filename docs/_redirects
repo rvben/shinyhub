@@ -1,0 +1,6 @@
+# Legacy documentation links to repository sources.
+/loadtest/mixed/ https://github.com/rvben/shinyhub/blob/main/loadtest/mixed/README.md 301
+/examples/bookmarking-demo/ https://github.com/rvben/shinyhub/tree/main/examples/bookmarking-demo 301
+/deploy/prometheus/tracing-alerts.yml https://github.com/rvben/shinyhub/blob/main/deploy/prometheus/tracing-alerts.yml 301
+/packaging/vscode/ https://github.com/rvben/shinyhub/blob/main/packaging/vscode/README.md 301
+/packaging/r-publish/ https://github.com/rvben/shinyhub/blob/main/packaging/r-publish/README.md 301

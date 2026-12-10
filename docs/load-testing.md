@@ -233,7 +233,7 @@ WebSocket load while reporting and sleep/wake operations run concurrently. It
 records latency percentiles, failed and dropped work, CPU/memory, database-pool
 waits, durable usage counts, and CPU profiles. The runner owns and cleans up its
 container and database; it never targets an existing server. See
-[the mixed-load rig](../loadtest/mixed/README.md) for controls, workload limits,
+[the mixed-load rig](https://github.com/rvben/shinyhub/blob/main/loadtest/mixed/README.md) for controls, workload limits,
 repeatable commands, and evidence interpretation.
 
 The mixed rig also supports `--repeats 3 --require-quiet`, records generator

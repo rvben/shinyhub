@@ -630,7 +630,7 @@ messages, endpoints and payloads are omitted. Other SDK errors produce bounded
 
 ### Optional trace delivery alerts
 
-[`deploy/prometheus/tracing-alerts.yml`](../deploy/prometheus/tracing-alerts.yml)
+[`deploy/prometheus/tracing-alerts.yml`](https://github.com/rvben/shinyhub/blob/main/deploy/prometheus/tracing-alerts.yml)
 provides warning rules for export failures lasting five minutes, queue-full
 span drops, and queue occupancy above 80% for ten minutes. Add the rule file
 to your Prometheus configuration and route its `severity=warning` alerts in

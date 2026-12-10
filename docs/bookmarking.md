@@ -380,7 +380,7 @@ Applications should use the helper rather than emitting these events directly;
 the protocol is documented to make the ownership boundary and upgrade path
 clear.
 
-See [`examples/bookmarking-demo`](../examples/bookmarking-demo/) for a runnable
+See [`examples/bookmarking-demo`](https://github.com/rvben/shinyhub/tree/main/examples/bookmarking-demo) for a runnable
 four-filter app.
 
 ## Update hidden dashboards automatically

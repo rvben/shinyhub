@@ -13,11 +13,11 @@ saved-plan precondition instead of overwriting another deployment.
 Install the CLI with `uv tool install shinyhub` on the machine running the
 editor integration. Both client and server must support saved-plan apply.
 
-- **VS Code / Positron:** [local extension](../packaging/vscode/README.md).
+- **VS Code / Positron:** [local extension](https://github.com/rvben/shinyhub/blob/main/packaging/vscode/README.md).
   Commands appear in the command palette. Preflight and deployment run in
   dedicated task terminals. Workspace Trust is required; remote workspaces use
   a CLI installed on the remote host.
-- **RStudio on macOS/Linux:** [local R package](../packaging/r-publish/README.md).
+- **RStudio on macOS/Linux:** [local R package](https://github.com/rvben/shinyhub/blob/main/packaging/r-publish/README.md).
   Commands appear in the Addins menu. Preflight appears in the Console;
   development and deployment run in the Terminal.
 

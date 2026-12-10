@@ -9,6 +9,7 @@ test -f site/getting-started/installation/index.html
 test -f site/demo/index.html
 test -f site/images/favicon.png
 test -f site/search.json
+test -f site/_redirects
 test -f site/stylesheets/extra.css
 test ! -e site/superpowers
 test ! -e site/reports
@@ -18,3 +19,49 @@ if [[ -n "$unexpected_html" ]]; then
   echo "$unexpected_html" >&2
   exit 1
 fi
+
+# Check served links, not Markdown source paths: Zensical rewrites links to
+# repository files outside docs/ into nonexistent paths on the published site.
+python3 - <<'PYTHON'
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import unquote, urljoin, urlsplit
+
+
+class Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.hrefs.extend(value for key, value in attrs if key == "href" and value)
+
+
+root = Path("site").resolve()
+missing = set()
+for page in root.rglob("*.html"):
+    if page.name == "404.html":
+        # The error document is served at arbitrary request paths.
+        continue
+    url = "/" + page.relative_to(root).as_posix()
+    if url.endswith("/index.html"):
+        url = url.removesuffix("index.html")
+    links = Links()
+    links.feed(page.read_text(encoding="utf-8"))
+    for href in links.hrefs:
+        target_url = urlsplit(urljoin("https://shinyhub.dev" + url, href))
+        if target_url.netloc != "shinyhub.dev" or target_url.scheme not in ("http", "https"):
+            continue
+        target = (root / unquote(target_url.path).lstrip("/")).resolve()
+        if not target.is_relative_to(root) or not (
+            target.is_file()
+            or (target / "index.html").is_file()
+            or Path(str(target) + ".html").is_file()
+        ):
+            missing.add((str(page.relative_to(root)), target_url.path))
+if missing:
+    for page, target in sorted(missing):
+        print(f"{page}: missing published link target {target}")
+    raise SystemExit(1)
+PYTHON
