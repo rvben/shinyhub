@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.26.9](https://github.com/rvben/shinyhub/compare/v0.26.8...v0.26.9) - 2026-12-11
+
+### Added
+
+- **ui**: show a preview card when a dashboard link is shared ([0c5a4f0](https://github.com/rvben/shinyhub/commit/0c5a4f04dec431b7460b9d9a8e9af9535170f91e))
+- **docs**: give every docs page its own link-preview card ([6c42795](https://github.com/rvben/shinyhub/commit/6c4279572e04a3e6356e2dd372df3b84a7f8b2e5))
+- **docs**: show the ShinyHub card when a docs page is shared ([5d3fcc3](https://github.com/rvben/shinyhub/commit/5d3fcc39ddb5d624a7d02e05b12f988bdc882b2d))
+- **docs**: publish logo and icon downloads on shinyhub.dev ([9223fa1](https://github.com/rvben/shinyhub/commit/9223fa1be760c21e2914642cf54e06a7c28c8868))
+
+### Fixed
+
+- **deps**: build with Go 1.26.12 and x/net v0.64.0 for five advisories ([c64211a](https://github.com/rvben/shinyhub/commit/c64211aa82f181482f4274f554ec68d18a221e01))
+- **docs**: repair published links to repository files ([f5f84a1](https://github.com/rvben/shinyhub/commit/f5f84a1ffe5341423e9be3488ed170321afa8b10))
+
 ## [0.26.8](https://github.com/rvben/shinyhub/compare/v0.26.7...v0.26.8) - 2026-12-09
 
 ### Fixed
