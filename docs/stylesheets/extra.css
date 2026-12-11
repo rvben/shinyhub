@@ -562,3 +562,73 @@ button.md-header__button {
     transform: none;
   }
 }
+
+/* The header logo is the on-light icon; dark mode swaps in the on-dark icon.
+   A background swap rather than `content: url()` on the <img>, which not every
+   browser supports on replaced elements. */
+[data-md-color-scheme="slate"] .md-logo {
+  background: url("../brand/shinyhub-icon-on-dark.svg") center / auto 1.2rem no-repeat;
+  background-origin: content-box;
+}
+
+[data-md-color-scheme="slate"] .md-logo img {
+  visibility: hidden;
+}
+
+/* Logo downloads: each preview sits on the background its file is made for,
+   whatever the site theme. */
+.shiny-logo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 1rem;
+  margin: 1rem 0 1.5rem;
+}
+
+.md-typeset .shiny-logo-card {
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 12px;
+}
+
+.md-typeset .shiny-logo-card > p:first-child {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 9rem;
+  margin: 0;
+  padding: 1.5rem;
+}
+
+.md-typeset .shiny-logo-card img {
+  max-width: 100%;
+  height: auto;
+}
+
+.shiny-logo-card--light > p:first-child {
+  background: #ffffff;
+}
+
+.shiny-logo-card--dark > p:first-child {
+  background: #060914;
+}
+
+/* A neutral backdrop shows the avatar's own square tile. */
+.shiny-logo-card--avatar > p:first-child {
+  background: #c6d0e0;
+}
+
+.md-typeset .shiny-logo-card figcaption {
+  max-width: none;
+  margin: 0;
+  padding: 0.7rem 1rem;
+  border-top: 1px solid var(--md-default-fg-color--lightest);
+  background: var(--md-default-bg-color);
+  font-size: 0.75rem;
+  font-style: normal;
+  text-align: left;
+}

@@ -3,6 +3,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 ./scripts/docs-check-tracked.sh
+python3 scripts/brand-assets.py check
 
 # The pinned Zensical version builds every file under docs, including ignored
 # internal notes. Stage only Git-visible sources, including new public edits.
@@ -29,6 +30,8 @@ for name in set(files.decode().split("\0")):
     shutil.copy2(source, destination)
 shutil.copy2("zensical.toml", stage / "zensical.toml")
 PY
+# The logo downloads are the application's own SVGs, copied under public names.
+python3 scripts/brand-assets.py stage "$work/docs"
 (
   cd "$work"
   zensical build --clean

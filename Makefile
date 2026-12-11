@@ -645,6 +645,13 @@ resolve-image-digest:
 docs-build:
 	./scripts/docs-build.sh
 
+# brand-assets re-renders the logo PNGs published on the documentation site
+# from internal/ui/static/brand/. Run it after changing a logo SVG; docs-build
+# refuses PNGs rendered from an older source. Needs rsvg-convert.
+.PHONY: brand-assets
+brand-assets:
+	python3 scripts/brand-assets.py render
+
 # docs-check-tracked fails when internal planning or report files are tracked.
 docs-check-tracked:
 	./scripts/docs-check-tracked.sh

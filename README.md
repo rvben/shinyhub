@@ -431,3 +431,7 @@ Issues and pull requests are welcome. See
 ## License
 
 [MIT](LICENSE)
+
+The ShinyHub logo and icon, as SVG and high-resolution PNG for light and dark
+backgrounds, can be downloaded from
+[shinyhub.dev/logo](https://shinyhub.dev/logo/).

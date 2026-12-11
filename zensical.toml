@@ -4,7 +4,7 @@ site_description = "Deploy and operate fast, reliable R and Python dashboards."
 site_author = "Ruben Jongejan"
 site_url = "https://shinyhub.dev/"
 copyright = """
-Copyright &copy; 2026 Ruben Jongejan
+Copyright &copy; 2026 Ruben Jongejan · <a href="/logo/">Logo and icon downloads</a>
 """
 
 repo_url = "https://github.com/rvben/shinyhub"
@@ -94,6 +94,7 @@ nav = [
     { "CLI" = "cli.md" },
     { "Several servers" = "hosts.md" },
     { "Branding" = "branding.md" },
+    { "ShinyHub logo" = "logo.md" },
     { "Platform announcements" = "announcements.md" },
     { "Load testing" = "load-testing.md" },
     { "Managed runner contract" = "fargate-runner-contract.md" },
@@ -108,7 +109,7 @@ nav = [
 [project.theme]
 language = "en"
 favicon = "images/favicon.png"
-logo = "images/favicon.png"
+logo = "brand/shinyhub-icon-on-light.svg"
 font.text = "Manrope"
 font.code = "Space Mono"
 features = [

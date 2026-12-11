@@ -11,6 +11,12 @@ test -f site/images/favicon.png
 test -f site/search.json
 test -f site/_redirects
 test -f site/stylesheets/extra.css
+test -f site/logo/index.html
+for asset in logo-on-light logo-on-dark icon-on-light icon-on-dark; do
+  test -f "site/brand/shinyhub-$asset.svg"
+  test -f "site/brand/shinyhub-$asset.png"
+done
+test -f site/brand/shinyhub-avatar.png
 test ! -e site/superpowers
 test ! -e site/reports
 unexpected_html="$(find site -mindepth 1 -maxdepth 1 -type f -name '*.html' ! -name index.html ! -name 404.html -print)"
@@ -32,14 +38,20 @@ class Links(HTMLParser):
     def __init__(self):
         super().__init__()
         self.hrefs = []
+        self.downloads = []
 
     def handle_starttag(self, tag, attrs):
         if tag == "a":
-            self.hrefs.extend(value for key, value in attrs if key == "href" and value)
+            attrs = dict(attrs)
+            if attrs.get("href"):
+                self.hrefs.append(attrs["href"])
+                if "download" in attrs:
+                    self.downloads.append((attrs["href"], attrs["download"]))
 
 
 root = Path("site").resolve()
 missing = set()
+misnamed = set()
 for page in root.rglob("*.html"):
     if page.name == "404.html":
         # The error document is served at arbitrary request paths.
@@ -60,8 +72,17 @@ for page in root.rglob("*.html"):
             or Path(str(target) + ".html").is_file()
         ):
             missing.add((str(page.relative_to(root)), target_url.path))
+    # A bare `{ download }` in Markdown renders download="download", which
+    # saves every file as "download"; the name must be the file's own.
+    for href, name in links.downloads:
+        expected = unquote(urlsplit(href).path).rsplit("/", 1)[-1]
+        if name != expected:
+            misnamed.add((str(page.relative_to(root)), href, name))
+for page, href, name in sorted(misnamed):
+    print(f"{page}: download link {href} saves as {name!r}")
 if missing:
     for page, target in sorted(missing):
         print(f"{page}: missing published link target {target}")
+if missing or misnamed:
     raise SystemExit(1)
 PYTHON
