@@ -40,7 +40,7 @@ out of date.
 | Managed service | None | None documented; the vendor offers assisted deployment | Posit Connect Cloud, a separate hosted product with its own plans |
 | What you run | One Go binary and a SQLite file; for native apps, `uv` or R on the host | A Java 21 application and a container backend | Connect and the runtimes your content uses; Postgres for containerized and multi-server installs, plus shared storage for load balancing or Kubernetes execution |
 | How an app is packaged | Source bundle | Docker image | Source bundle |
-| Where apps run | Host processes or Docker for R and Python; AWS Fargate for Python; Scaleway Serverless for Python, or R with a custom runner image | Docker, Docker Swarm, Kubernetes, AWS Fargate | Processes beside the Connect server; separate Kubernetes jobs on the Advanced tier |
+| Where apps run | Host processes or Docker for R and Python; AWS ECS (Fargate or EC2) for Python; Scaleway Serverless for Python, or R with a custom runner image | Docker, Docker Swarm, Kubernetes, AWS Fargate | Processes beside the Connect server; separate Kubernetes jobs on the Advanced tier |
 | Default session model | Users share an app's workers | One container per user for each app | Users share an app's processes |
 | Deploy history and rollback | Yes, to a retained deployment | Not documented | Yes, to a retained bundle |
 | Built-in login | Password, GitHub, Google, OIDC, proxy headers | LDAP, OIDC, SAML, password, web service, proxy headers | SAML, OIDC, LDAP, PAM, Kerberos, password, proxy headers |
@@ -113,8 +113,8 @@ application and proxies that user to it.
   [cron-style jobs](schedules.md). Mutating actions are recorded in a
   platform-wide audit log for administrators. Away from the single host this
   narrows: data on a remote Docker worker stays on that worker and is not
-  replicated between workers, persistent data on Fargate and Scaleway
-  Serverless needs a durable backend you configure, secrets on Fargate need
+  replicated between workers, persistent data on AWS ECS and Scaleway
+  Serverless needs a durable backend you configure, secrets on AWS ECS need
   AWS Secrets Manager, and Scaleway Serverless runs no jobs.
   ShinyProxy's application configuration can create platform storage and
   secrets on Kubernetes, and its usage statistics can serve as an audit trail
@@ -170,10 +170,12 @@ commercial publishing platform for R and Python.
 - **You can read and change it.** The source is open, the server is one
   binary, and the default database is one SQLite file.
 - **Cloud containers without Kubernetes.** Python applications can run as
-  [AWS Fargate tasks](deployment/aws-ecs.md) or as
-  [Scaleway Serverless Containers](deployment/scaleway-serverless.md), where
-  idle application compute scales to zero. R applications are not supported
-  on Fargate, and need a runner image you build on Scaleway.
+  [AWS ECS tasks](deployment/aws-ecs.md), on Fargate or on EC2 container
+  instances you provide, or as
+  [Scaleway Serverless Containers](deployment/scaleway-serverless.md). On
+  Fargate and Scaleway, idle application compute scales to zero. R
+  applications are not supported on AWS ECS, and need a runner image you
+  build on Scaleway.
 
 ## Docker Compose by hand
 
@@ -199,7 +201,7 @@ Stated in one place, so you do not find out later:
   runtime, and the reference Compose stack is for trusted workloads too. For
   tenants who do not trust each other, use separate hosts, and read
   [Security](security.md) before deciding.
-- No R applications on AWS Fargate.
+- No R applications on AWS ECS (Fargate or EC2).
 - No SLA and no managed service. Paid support is not a published plan; it
   is arranged on request with the maintainer ([ruben@am8.nl](mailto:ruben@am8.nl)).
 
