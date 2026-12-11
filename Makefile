@@ -102,9 +102,13 @@ test-race-api:
 # vuln scans the module (and its dependencies) against the Go vulnerability
 # database. govulncheck is a tool dependency in go.mod, so every run, locally,
 # in CI and at release time, uses the same go.sum-verified version, and the
-# dependency updater bumps it with the other Go modules.
+# dependency updater bumps it with the other Go modules. Standard-library
+# findings depend on the Go that runs the scan, so it runs under the go.mod
+# version, the one CI's setup-go installs and releases build with; a newer
+# local Go would otherwise report its own advisories, or hide the build's.
+# GO_MOD_VERSION is defined with check-artifact below.
 vuln:
-	go tool govulncheck ./...
+	GOTOOLCHAIN=go$(GO_MOD_VERSION) go tool govulncheck ./...
 
 # scan-image builds the image a release ships and scans it for known
 # HIGH/CRITICAL CVEs with Trivy (base image layers + the Go binary's stdlib and
