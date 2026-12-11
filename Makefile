@@ -655,11 +655,17 @@ brand-assets:
 # server-social-card redraws the link-preview card the dashboard names in its
 # Open Graph tags. Run it after changing the card text or design in
 # scripts/social-cards.py; the PNG is committed because the Go build has no
-# Pillow.
+# Pillow. The card is embedded in the binary, so pngquant reduces it to a
+# palette image: 40 KB instead of 107 KB, with no visible difference. Pillow's
+# own quantizer shifts the brand colours at a comparable size. Needs pngquant.
 .PHONY: server-social-card
 server-social-card:
+	@command -v pngquant >/dev/null 2>&1 || { echo "pngquant not found (brew install pngquant)"; exit 1; }
+	@mkdir -p tmp
 	uv run --no-project --with "$$(grep -i '^pillow==' scripts/docs-requirements.txt)" \
-		python3 scripts/social-cards.py server internal/ui/static/brand/social-card.png
+		python3 scripts/social-cards.py server tmp/social-card-full.png
+	pngquant --quality=80-95 --speed 1 --strip --skip-if-larger \
+		--output internal/ui/static/brand/social-card.png --force tmp/social-card-full.png
 
 # docs-check-tracked fails when internal planning or report files are tracked.
 docs-check-tracked:
