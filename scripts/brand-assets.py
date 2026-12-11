@@ -4,7 +4,7 @@
 The outlined SVGs in internal/ui/static/brand/ are the only source. This script
 gives them public download names and derives the high-resolution PNGs that
 slide tools and content management systems need, because those often reject
-SVG uploads.
+SVG uploads, plus the social card that link previews of the docs show.
 
   render        Rasterize the PNGs into docs/brand/ and record the hash of every
                 input in scripts/brand-assets.sha256. Needs rsvg-convert.
@@ -49,12 +49,15 @@ PNG_WIDTHS = {
     "shinyhub-icon-on-dark.png": ("shinyhub-icon-on-dark.svg", 1024),
 }
 
-# Square, opaque avatar matching apple-touch-icon.png: the on-dark mark at 60%
-# of the tile width on the dashboard canvas colour.
-AVATAR = "shinyhub-avatar.png"
-AVATAR_SIZE = 1024
-AVATAR_MARK_SHARE = 0.6
-AVATAR_TILE = "#060914"
+# Opaque images built from one on-dark SVG centred on the dashboard canvas
+# colour: name -> (artwork, canvas width, canvas height, artwork share of the
+# width). The avatar matches apple-touch-icon.png. The social card is the
+# 1200 x 630 link preview every docs page names in its Open Graph tags.
+TILE = "#060914"
+COMPOSITES = {
+    "shinyhub-avatar.png": ("shinyhub-icon-on-dark.svg", 1024, 1024, 0.6),
+    "shinyhub-social-card.png": ("shinyhub-logo-on-dark.svg", 1200, 630, 0.62),
+}
 
 
 def inputs() -> list[Path]:
@@ -69,28 +72,28 @@ def manifest_text() -> str:
     return "\n".join(lines) + "\n"
 
 
-def avatar_svg() -> str:
-    mark = (SOURCE_DIR / SVGS["shinyhub-icon-on-dark.svg"]).read_text(encoding="utf-8")
-    mark = re.sub(r"^<\?xml[^>]*>\s*", "", mark)
-    box = re.search(r'viewBox="([\d.\s-]+)"', mark)
+def composite_svg(artwork: str, canvas_width: int, canvas_height: int, share: float) -> str:
+    svg = (SOURCE_DIR / SVGS[artwork]).read_text(encoding="utf-8")
+    svg = re.sub(r"^<\?xml[^>]*>\s*", "", svg)
+    box = re.search(r'viewBox="([\d.\s-]+)"', svg)
     if box is None:
-        raise SystemExit("brand assets: the on-dark mark has no viewBox")
+        raise SystemExit(f"brand assets: {artwork} has no viewBox")
     _, _, vb_width, vb_height = (float(v) for v in box.group(1).split())
-    width = AVATAR_SIZE * AVATAR_MARK_SHARE
+    width = canvas_width * share
     height = width * vb_height / vb_width
-    x = (AVATAR_SIZE - width) / 2
-    y = (AVATAR_SIZE - height) / 2
+    x = (canvas_width - width) / 2
+    y = (canvas_height - height) / 2
     # Position the nested root <svg>; it keeps its own viewBox and ids.
-    mark = re.sub(
+    svg = re.sub(
         r'<svg ([^>]*?)width="[^"]*" height="[^"]*"',
         lambda m: f'<svg {m.group(1)}x="{x:.3f}" y="{y:.3f}" width="{width:.3f}" height="{height:.3f}"',
-        mark,
+        svg,
         count=1,
     )
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{AVATAR_SIZE}" height="{AVATAR_SIZE}" '
-        f'viewBox="0 0 {AVATAR_SIZE} {AVATAR_SIZE}">'
-        f'<rect width="{AVATAR_SIZE}" height="{AVATAR_SIZE}" fill="{AVATAR_TILE}"/>{mark}</svg>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas_width}" height="{canvas_height}" '
+        f'viewBox="0 0 {canvas_width} {canvas_height}">'
+        f'<rect width="{canvas_width}" height="{canvas_height}" fill="{TILE}"/>{svg}</svg>\n'
     )
 
 
@@ -108,17 +111,18 @@ def render() -> int:
         stage(staged)
         for png, (svg, width) in PNG_WIDTHS.items():
             rasterize(staged / "brand" / svg, PNG_DIR / png, width)
-        avatar = staged / "avatar.svg"
-        avatar.write_text(avatar_svg(), encoding="utf-8")
-        rasterize(avatar, PNG_DIR / AVATAR, AVATAR_SIZE)
+        for png, (artwork, canvas_width, canvas_height, share) in COMPOSITES.items():
+            composed = staged / f"{png}.svg"
+            composed.write_text(composite_svg(artwork, canvas_width, canvas_height, share), encoding="utf-8")
+            rasterize(composed, PNG_DIR / png, canvas_width)
     MANIFEST.write_text(manifest_text(), encoding="utf-8")
-    print(f"brand assets: rendered {len(PNG_WIDTHS) + 1} PNGs into {PNG_DIR.relative_to(ROOT)}")
+    print(f"brand assets: rendered {len(PNG_WIDTHS) + len(COMPOSITES)} PNGs into {PNG_DIR.relative_to(ROOT)}")
     return 0
 
 
 def check() -> int:
     problems = []
-    expected = sorted([*PNG_WIDTHS, AVATAR])
+    expected = sorted([*PNG_WIDTHS, *COMPOSITES])
     present = sorted(p.name for p in PNG_DIR.glob("*.png")) if PNG_DIR.is_dir() else []
     if present != expected:
         problems.append(f"docs/brand/ holds {present}, expected {expected}")

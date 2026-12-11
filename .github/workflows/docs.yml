@@ -6,6 +6,7 @@ on:
     paths:
       - "docs/**"
       - "zensical.toml"
+      - "docs-theme/**"
       - "scripts/docs_search_test.mjs"
       - "functions/**"
       - "wrangler.toml"
@@ -22,6 +23,7 @@ on:
     paths:
       - "docs/**"
       - "zensical.toml"
+      - "docs-theme/**"
       - "scripts/docs_search_test.mjs"
       - "functions/**"
       - "wrangler.toml"

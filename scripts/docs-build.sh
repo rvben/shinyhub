@@ -29,6 +29,7 @@ for name in set(files.decode().split("\0")):
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
 shutil.copy2("zensical.toml", stage / "zensical.toml")
+shutil.copytree("docs-theme", stage / "docs-theme")
 PY
 # The logo downloads are the application's own SVGs, copied under public names.
 python3 scripts/brand-assets.py stage "$work/docs"

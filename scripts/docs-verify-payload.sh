@@ -17,6 +17,7 @@ for asset in logo-on-light logo-on-dark icon-on-light icon-on-dark; do
   test -f "site/brand/shinyhub-$asset.png"
 done
 test -f site/brand/shinyhub-avatar.png
+test -f site/brand/shinyhub-social-card.png
 test ! -e site/superpowers
 test ! -e site/reports
 unexpected_html="$(find site -mindepth 1 -maxdepth 1 -type f -name '*.html' ! -name index.html ! -name 404.html -print)"
@@ -39,9 +40,18 @@ class Links(HTMLParser):
         super().__init__()
         self.hrefs = []
         self.downloads = []
+        self.meta = {}
+        self.canonical = None
 
     def handle_starttag(self, tag, attrs):
-        if tag == "a":
+        if tag == "meta":
+            attrs = dict(attrs)
+            key = attrs.get("property") or attrs.get("name")
+            if key:
+                self.meta[key] = attrs.get("content")
+        elif tag == "link" and dict(attrs).get("rel") == "canonical":
+            self.canonical = dict(attrs).get("href")
+        elif tag == "a":
             attrs = dict(attrs)
             if attrs.get("href"):
                 self.hrefs.append(attrs["href"])
@@ -52,6 +62,7 @@ class Links(HTMLParser):
 root = Path("site").resolve()
 missing = set()
 misnamed = set()
+unshareable = set()
 for page in root.rglob("*.html"):
     if page.name == "404.html":
         # The error document is served at arbitrary request paths.
@@ -78,11 +89,26 @@ for page in root.rglob("*.html"):
         expected = unquote(urlsplit(href).path).rsplit("/", 1)[-1]
         if name != expected:
             misnamed.add((str(page.relative_to(root)), href, name))
+    # A shared link unfurls from these tags; without them a preview shows no
+    # image, or whatever picture the page happens to contain.
+    share = links.meta
+    problems = [key for key in ("og:title", "og:url", "og:image", "twitter:card") if not share.get(key)]
+    if share.get("og:description") != share.get("description"):
+        problems.append("og:description differs from the page description")
+    if share.get("og:url") and share.get("og:url") != links.canonical:
+        problems.append("og:url differs from the canonical URL")
+    image = urlsplit(share.get("og:image") or "")
+    if image.scheme != "https" or image.netloc != "shinyhub.dev" or not (root / unquote(image.path).lstrip("/")).is_file():
+        problems.append(f"og:image {share.get('og:image')!r} is not a published file")
+    for problem in problems:
+        unshareable.add((str(page.relative_to(root)), problem))
 for page, href, name in sorted(misnamed):
     print(f"{page}: download link {href} saves as {name!r}")
 if missing:
     for page, target in sorted(missing):
         print(f"{page}: missing published link target {target}")
-if missing or misnamed:
+for page, problem in sorted(unshareable):
+    print(f"{page}: link preview: {problem}")
+if missing or misnamed or unshareable:
     raise SystemExit(1)
 PYTHON

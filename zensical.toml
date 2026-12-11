@@ -110,6 +110,7 @@ nav = [
 language = "en"
 favicon = "images/favicon.png"
 logo = "brand/shinyhub-icon-on-light.svg"
+custom_dir = "docs-theme"
 font.text = "Manrope"
 font.code = "Space Mono"
 features = [
