@@ -100,6 +100,14 @@ func Handler() http.Handler {
 	fileServer := http.StripPrefix("/static/", http.FileServer(http.FS(Static())))
 	dev := os.Getenv("SHINYHUB_DEV_STATIC") != ""
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only files are served. A directory would answer with a listing or,
+		// for /static/ itself, with index.html: the raw dashboard shell, which
+		// bypasses RenderIndex and so carries the stock ShinyHub title and
+		// link-preview card on a branded server.
+		if strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, versionedPrefix) {
 			serveVersioned(w, r, fileServer)
 			return

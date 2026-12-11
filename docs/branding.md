@@ -64,6 +64,18 @@ If no `favicon` is set, ShinyHub uses its stock favicon. This fallback remains
 active when `site_title` or `logo` is customized; setting `favicon` replaces the
 complete stock icon set.
 
+### Link previews
+
+A link to the dashboard or its login page, pasted into chat or a document,
+unfurls as a preview card. By default the preview shows the ShinyHub card with
+a short description of the server. Setting `site_title` or `logo` removes the
+ShinyHub card, so the preview shows text only. The preview names the server as
+the browser tab does: by `site_title` when it is set, otherwise as ShinyHub.
+The Open Graph standard asks for an absolute image URL, which ShinyHub can
+only build when `server.base_url` is set; without it the preview names a root
+path, which not every service resolves. A server behind an authentication proxy shows no preview, because the
+service fetching the link cannot sign in.
+
 ### Brand slots
 
 A brand slot is anywhere ShinyHub shows product or instance identity: the

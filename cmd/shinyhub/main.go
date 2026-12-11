@@ -2755,6 +2755,32 @@ func registerBrandingRoutes(mux *http.ServeMux, cfg *config.Config, srv *api.Ser
 	mux.Handle("GET "+favicon.RootURL, platformFavicon)
 	mux.Handle("GET "+favicon.PlatformURL, platformFavicon)
 	devStatic := os.Getenv("SHINYHUB_DEV_STATIC") != ""
+	// shellHTML is the shell with its link-preview image made absolute against
+	// server.base_url. Computed once, except under SHINYHUB_DEV_STATIC, where
+	// ui.ShellHTML re-reads the file so edits show without a restart.
+	var (
+		shellOnce sync.Once
+		shellOut  []byte
+		shellErr  error
+	)
+	shellHTML := func() ([]byte, error) {
+		if devStatic {
+			raw, err := ui.ShellHTML()
+			if err != nil {
+				return nil, err
+			}
+			return ui.AbsoluteShareImage(raw, cfg.Server.BaseURL), nil
+		}
+		shellOnce.Do(func() {
+			raw, err := ui.ShellHTML()
+			if err != nil {
+				shellErr = err
+				return
+			}
+			shellOut = ui.AbsoluteShareImage(raw, cfg.Server.BaseURL)
+		})
+		return shellOut, shellErr
+	}
 	serveShell := func(w http.ResponseWriter, r *http.Request) {
 		// An authenticated request (the request that fetches the shell is itself
 		// behind forward auth or a session) gets the shell pre-marked "in" so the
@@ -2778,7 +2804,7 @@ func registerBrandingRoutes(mux *http.ServeMux, cfg *config.Config, srv *api.Ser
 			r.Header.Get("Range") == "" && ui.AcceptsGzip(r)
 		if !brandingActive && !authed {
 			if gzipEligible {
-				if raw, err := ui.ShellHTML(); err == nil {
+				if raw, err := shellHTML(); err == nil {
 					key := ""
 					if !devStatic {
 						key = "shell:stock"
@@ -2787,11 +2813,7 @@ func registerBrandingRoutes(mux *http.ServeMux, cfg *config.Config, srv *api.Ser
 					return
 				}
 			}
-			if devStatic {
-				http.ServeFileFS(w, r, ui.Static(), "index.html")
-				return
-			}
-			raw, err := ui.ShellHTML()
+			raw, err := shellHTML()
 			if err != nil {
 				http.Error(w, "internal error", http.StatusInternalServerError)
 				return
@@ -2800,7 +2822,7 @@ func registerBrandingRoutes(mux *http.ServeMux, cfg *config.Config, srv *api.Ser
 			http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(raw))
 			return
 		}
-		raw, err := ui.ShellHTML()
+		raw, err := shellHTML()
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return

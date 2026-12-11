@@ -652,6 +652,15 @@ docs-build:
 brand-assets:
 	python3 scripts/brand-assets.py render
 
+# server-social-card redraws the link-preview card the dashboard names in its
+# Open Graph tags. Run it after changing the card text or design in
+# scripts/social-cards.py; the PNG is committed because the Go build has no
+# Pillow.
+.PHONY: server-social-card
+server-social-card:
+	uv run --no-project --with "$$(grep -i '^pillow==' scripts/docs-requirements.txt)" \
+		python3 scripts/social-cards.py server internal/ui/static/brand/social-card.png
+
 # docs-check-tracked fails when internal planning or report files are tracked.
 docs-check-tracked:
 	./scripts/docs-check-tracked.sh

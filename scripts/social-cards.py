@@ -8,12 +8,15 @@ each page's title, description, navigation section and address, and draws the
 
   site <site>         Draw the card of every page under <site> that names one.
   card <png> [flags]  Draw one card: --title, --section, --description, --url.
+  server <png>        Draw the card the ShinyHub dashboard names, which the
+                      application embeds (internal/ui/static/brand/).
 
 The cards are drawn with Pillow from the brand files the application already
 ships: the outlined logo PNGs in docs/brand/ and the Manrope and Space Mono
 fonts in internal/ui/static/fonts/. Nothing is downloaded and no card is
 committed: they are rebuilt with the site, so a renamed page can never keep a
-stale card.
+stale card. The dashboard card is the one committed exception, because the
+application is built without Pillow; `make server-social-card` redraws it.
 """
 
 from __future__ import annotations
@@ -36,6 +39,10 @@ CARD_PATH = "/social/"
 SITE_SUFFIX = " - ShinyHub"
 SITE_PREFIX = "ShinyHub - "
 PRODUCT_LINE = "Self-hosted R and Python apps"
+# The dashboard card: what a link to any ShinyHub server opens.
+SERVER_SECTION = "Self-hosted app platform"
+SERVER_TITLE = "Your R and Python apps, in one place"
+SERVER_DESCRIPTION = "Open, deploy and manage the interactive apps on this server."
 
 WIDTH, HEIGHT = 1200, 630
 MARGIN = 80
@@ -208,13 +215,16 @@ def draw_card(path: Path, title: str, section: str, description: str, url: str) 
             draw.text((MARGIN, y), line, font=body_font, fill=BODY)
             y += BODY_STEP
 
-    parts = urlsplit(url)
-    host, rest = parts.netloc, parts.path.rstrip("/")
-    mono = space_mono(22, False)
-    footer_y = HEIGHT - 78
-    draw.text((MARGIN, footer_y), host, font=space_mono(22, True), fill=TITLE)
-    if rest:
-        draw.text((MARGIN + space_mono(22, True).getlength(host), footer_y), rest, font=mono, fill=QUIET)
+    # A card without an address (the dashboard's, whose server can live at any
+    # host) leaves the footer empty rather than naming the wrong one.
+    if url:
+        parts = urlsplit(url)
+        host, rest = parts.netloc, parts.path.rstrip("/")
+        mono = space_mono(22, False)
+        footer_y = HEIGHT - 78
+        draw.text((MARGIN, footer_y), host, font=space_mono(22, True), fill=TITLE)
+        if rest:
+            draw.text((MARGIN + space_mono(22, True).getlength(host), footer_y), rest, font=mono, fill=QUIET)
     path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(path, optimize=True)
 
@@ -284,9 +294,14 @@ def main(argv: list[str]) -> int:
     card.add_argument("--section", default="ShinyHub")
     card.add_argument("--description", default="")
     card.add_argument("--url", default=f"https://{SITE_HOST}/")
+    server = commands.add_parser("server")
+    server.add_argument("png", type=Path)
     args = parser.parse_args(argv)
     if args.command == "site":
         return draw_site(args.site)
+    if args.command == "server":
+        draw_card(args.png, SERVER_TITLE, SERVER_SECTION, SERVER_DESCRIPTION, "")
+        return 0
     draw_card(args.png, args.title, args.section, args.description, args.url)
     return 0
 

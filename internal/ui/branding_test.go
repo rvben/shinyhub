@@ -1,6 +1,9 @@
 package ui_test
 
 import (
+	"bytes"
+	"image/png"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -228,5 +231,125 @@ func TestStampAuthenticated(t *testing.T) {
 	none := []byte(`<body data-auth="out">`)
 	if got := string(ui.StampAuthenticated(none)); got != string(none) {
 		t.Errorf("no marker must be a no-op, got %q", got)
+	}
+}
+
+// stockShell is the embedded dashboard shell, the page a link to /, /login or
+// any dashboard route unfurls from.
+func stockShell(t *testing.T) []byte {
+	t.Helper()
+	raw, err := fs.ReadFile(ui.Static(), "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestStockShellNamesTheShinyHubShareCard(t *testing.T) {
+	shell := string(stockShell(t))
+	for _, tag := range []string{
+		`<meta name="description" content="Open, deploy and manage the interactive R and Python apps on this server.">`,
+		`<meta property="og:description" content="Open, deploy and manage the interactive R and Python apps on this server.">`,
+		`<meta property="og:title" content="ShinyHub" data-stock-share>`,
+		`<meta property="og:image" content="/static/brand/social-card.png" data-stock-share>`,
+		`<meta property="og:image:width" content="1200" data-stock-share>`,
+		`<meta property="og:image:height" content="630" data-stock-share>`,
+		`<meta name="twitter:card" content="summary_large_image" data-stock-share>`,
+	} {
+		if !strings.Contains(shell, tag) {
+			t.Errorf("shell is missing %s", tag)
+		}
+	}
+
+	// The card the tags name is embedded at that path, at the declared size.
+	card, err := fs.ReadFile(ui.Static(), "brand/social-card.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.DecodeConfig(bytes.NewReader(card))
+	if err != nil {
+		t.Fatalf("social card is not a PNG: %v", err)
+	}
+	if img.Width != 1200 || img.Height != 630 {
+		t.Fatalf("social card is %d x %d, the tags declare 1200 x 630", img.Width, img.Height)
+	}
+}
+
+func TestRenderIndexReplacesShinyHubShareTagsForAnOperatorIdentity(t *testing.T) {
+	shell := stockShell(t)
+
+	titled, err := ui.RenderIndex(shell, ui.Public{SiteTitle: `Acme "Apps"`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(titled)
+	if strings.Contains(got, "data-stock-share") || strings.Contains(got, "social-card.png") {
+		t.Fatalf("a branded title must remove the ShinyHub name and card from link previews:\n%s", got)
+	}
+	for _, tag := range []string{
+		`<meta property="og:site_name" content="Acme &#34;Apps&#34;">`,
+		`<meta property="og:title" content="Acme &#34;Apps&#34;">`,
+		`<meta name="twitter:card" content="summary">`,
+		`<meta property="og:description" content="Open, deploy and manage the interactive R and Python apps on this server.">`,
+	} {
+		if strings.Count(got, tag) != 1 {
+			t.Errorf("branded shell must carry %s exactly once", tag)
+		}
+	}
+
+	logoOnly, err := ui.RenderIndex(shell, ui.Public{Logo: "/branding/acme.svg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = string(logoOnly)
+	if strings.Contains(got, "social-card.png") || strings.Contains(got, `property="og:title"`) {
+		t.Fatalf("a branded logo must drop the ShinyHub card and name, and invent no title:\n%s", got)
+	}
+
+	// An environment badge alone does not replace the product identity.
+	env, err := ui.RenderIndex(shell, ui.Public{Environment: &config.EnvironmentConfig{Label: "staging", Color: "#f59e0b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(env), `<meta property="og:image" content="/static/brand/social-card.png" data-stock-share>`) {
+		t.Fatal("environment-only branding must keep the ShinyHub card")
+	}
+}
+
+func TestAbsoluteShareImage(t *testing.T) {
+	shell := stockShell(t)
+	cases := []struct{ base, want string }{
+		{"https://apps.example.com", `content="https://apps.example.com/static/brand/social-card.png"`},
+		{"https://example.com/hub/", `content="https://example.com/hub/static/brand/social-card.png"`},
+		{"", `content="/static/brand/social-card.png"`},
+	}
+	for _, c := range cases {
+		got := string(ui.AbsoluteShareImage(shell, c.base))
+		if !strings.Contains(got, `<meta property="og:image" `+c.want) {
+			t.Errorf("base %q: og:image is not %s", c.base, c.want)
+		}
+	}
+	if got := ui.AbsoluteShareImage(shell, ""); !bytes.Equal(got, shell) {
+		t.Error("without a base URL the shell must be returned unchanged")
+	}
+}
+
+// The raw shell is served only through the shell routes, where RenderIndex
+// applies branding; the static tree answers directories with 404.
+func TestStaticHandlerServesNoDirectory(t *testing.T) {
+	for _, dev := range []string{"", "./static"} {
+		t.Setenv("SHINYHUB_DEV_STATIC", dev)
+		for _, path := range []string{"/static/", "/static/brand/", "/static/views/"} {
+			rr := httptest.NewRecorder()
+			ui.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+			if rr.Code != http.StatusNotFound {
+				t.Errorf("dev %q: GET %s = %d, want 404", dev, path, rr.Code)
+			}
+		}
+		rr := httptest.NewRecorder()
+		ui.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/static/brand/social-card.png", nil))
+		if rr.Code != http.StatusOK {
+			t.Errorf("dev %q: the share card = %d, want 200", dev, rr.Code)
+		}
 	}
 }

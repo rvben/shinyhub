@@ -92,10 +92,30 @@ func ImageSources(p Public) []string {
 }
 
 var (
-	titleRe     = regexp.MustCompile(`(?s)<title>.*?</title>`)
-	headRe      = regexp.MustCompile(`</head>`)
-	stockIconRe = regexp.MustCompile(`(?m)^[ \t]*<link[^>\n]*data-stock-icon[^>\n]*>\r?\n?`)
+	titleRe      = regexp.MustCompile(`(?s)<title>.*?</title>`)
+	headRe       = regexp.MustCompile(`</head>`)
+	stockIconRe  = regexp.MustCompile(`(?m)^[ \t]*<link[^>\n]*data-stock-icon[^>\n]*>\r?\n?`)
+	stockShareRe = regexp.MustCompile(`(?m)^[ \t]*<meta[^>\n]*data-stock-share[^>\n]*>\r?\n?`)
 )
+
+// shareImageRef is how the stock shell names its link-preview card: a root
+// path, because the shell does not know the address it is served at.
+const shareImageRef = `content="/static/brand/social-card.png"`
+
+// AbsoluteShareImage points the shell's link-preview image at baseURL. Link
+// unfurlers (Slack, Teams, LinkedIn, X) expect og:image to be an absolute
+// URL, and only a configured server.base_url names the public address
+// reliably; without one the root path is kept, which most unfurlers resolve
+// against the shared link. A branded shell no longer names the card, and is
+// returned unchanged.
+func AbsoluteShareImage(shell []byte, baseURL string) []byte {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return shell
+	}
+	absolute := `content="` + html.EscapeString(base) + `/static/brand/social-card.png"`
+	return bytes.Replace(shell, []byte(shareImageRef), []byte(absolute), 1)
+}
 
 // BrandingAssetHandler serves ONLY the basenames in the allow-list. There is
 // no path arithmetic on request input: the trailing segment is looked up in
@@ -221,6 +241,18 @@ func RenderIndex(raw []byte, p Public) ([]byte, error) {
 	}
 
 	var head bytes.Buffer
+	// A server branded with its own title or logo is not presented as
+	// ShinyHub in link previews: the stock name and card are removed, and the
+	// preview names the operator's title on a text-only card.
+	if p.SiteTitle != "" || p.Logo != "" {
+		out = stockShareRe.ReplaceAll(out, nil)
+		if p.SiteTitle != "" {
+			name := html.EscapeString(p.SiteTitle)
+			fmt.Fprintf(&head, "<meta property=\"og:site_name\" content=\"%s\">\n", name)
+			fmt.Fprintf(&head, "<meta property=\"og:title\" content=\"%s\">\n", name)
+		}
+		head.WriteString("<meta name=\"twitter:card\" content=\"summary\">\n")
+	}
 	if p.Favicon != "" && p.Environment == nil {
 		fmt.Fprintf(&head, "<link rel=\"icon\" href=\"%s\">\n", html.EscapeString(p.Favicon))
 	}

@@ -4,7 +4,8 @@
 The outlined SVGs in internal/ui/static/brand/ are the only source. This script
 gives them public download names and derives the high-resolution PNGs that
 slide tools and content management systems need, because those often reject
-SVG uploads, plus the social card that link previews of the docs show.
+SVG uploads, plus the logo-only card that pages without a card of their own
+(the error page) show in link previews.
 
   render        Rasterize the PNGs into docs/brand/ and record the hash of every
                 input in scripts/brand-assets.sha256. Needs rsvg-convert.
@@ -52,7 +53,7 @@ PNG_WIDTHS = {
 # Opaque images built from one on-dark SVG centred on the dashboard canvas
 # colour: name -> (artwork, canvas width, canvas height, artwork share of the
 # width). The avatar matches apple-touch-icon.png. The social card is the
-# 1200 x 630 link preview every docs page names in its Open Graph tags.
+# logo-only 1200 x 630 link preview of a docs page without its own card.
 TILE = "#060914"
 COMPOSITES = {
     "shinyhub-avatar.png": ("shinyhub-icon-on-dark.svg", 1024, 1024, 0.6),

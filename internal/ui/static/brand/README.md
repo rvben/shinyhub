@@ -10,12 +10,17 @@ application.
   from the matching light/dark SVG marks.
 - `favicon.ico` is the universal fallback on a Deep Space tile.
 - `apple-touch-icon.png` is an opaque 180 px Deep Space application icon.
+- `social-card.png` is the 1200 x 630 link-preview card the dashboard shell
+  names in its Open Graph tags. `make server-social-card` redraws it with
+  `scripts/social-cards.py`, which also draws the per-page cards of the
+  documentation site at build time.
 - The matching documentation favicon lives in `docs/images/`.
 - The documentation site publishes the four SVGs as public downloads, copied at
   build time by `scripts/brand-assets.py`, along with high-resolution PNGs and
-  a square avatar and the 1200 x 630 link-preview card rendered from them into
-  `docs/brand/`. After changing an SVG, run `make brand-assets`; the docs
-  build refuses PNGs rendered from an older source.
+  a square avatar and a logo-only 1200 x 630 card (the preview of the error
+  page) rendered from them into `docs/brand/`. After changing an SVG, run
+  `make brand-assets`; the docs build refuses PNGs rendered from an older
+  source.
 
 The CSS in `../style.css` selects the correct lockup and mark from the resolved
 `data-theme`. The media-qualified favicon links in `../index.html` follow the

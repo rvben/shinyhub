@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	gziplib "compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -563,4 +565,44 @@ func buildBrandingConfigWithAssets(t *testing.T, assetsDir string) config.Brandi
 		t.Fatalf("config.Load: %v", err)
 	}
 	return cfg.Branding
+}
+
+// TestShellShareImageFollowsBaseURL drives the production route wiring: a link
+// to the dashboard or its login page unfurls with the ShinyHub card at an
+// absolute URL once server.base_url names the public address.
+func TestShellShareImageFollowsBaseURL(t *testing.T) {
+	store := dbtest.New(t)
+	cfg := &config.Config{
+		Auth:    config.AuthConfig{Secret: "test-secret"},
+		Storage: config.StorageConfig{AppsDir: t.TempDir(), AppDataDir: t.TempDir()},
+		Server:  config.ServerConfig{BaseURL: "https://apps.example.com/"},
+	}
+	srv := api.NewStandalone(cfg, store, nil, nil)
+	mux := http.NewServeMux()
+	registerBrandingRoutes(mux, cfg, srv, store, func(int64) (*auth.ContextUser, error) { return nil, nil })
+
+	want := `<meta property="og:image" content="https://apps.example.com/static/brand/social-card.png" data-stock-share>`
+	for _, path := range []string{"/", "/login"} {
+		for _, gzip := range []bool{false, true} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			if gzip {
+				req.Header.Set("Accept-Encoding", "gzip")
+			}
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, req)
+			body := rr.Body.Bytes()
+			if gzip {
+				zr, err := gziplib.NewReader(bytes.NewReader(body))
+				if err != nil {
+					t.Fatalf("GET %s (gzip): %v", path, err)
+				}
+				if body, err = io.ReadAll(zr); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if rr.Code != http.StatusOK || !strings.Contains(string(body), want) {
+				t.Errorf("GET %s (gzip %t) = %d, want the absolute card URL %s", path, gzip, rr.Code, want)
+			}
+		}
+	}
 }
