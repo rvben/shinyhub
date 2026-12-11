@@ -30,6 +30,7 @@ fi
 # Check served links, not Markdown source paths: Zensical rewrites links to
 # repository files outside docs/ into nonexistent paths on the published site.
 python3 - <<'PYTHON'
+import struct
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
@@ -42,6 +43,8 @@ class Links(HTMLParser):
         self.downloads = []
         self.meta = {}
         self.canonical = None
+        self.title = ""
+        self.in_title = False
 
     def handle_starttag(self, tag, attrs):
         if tag == "meta":
@@ -51,12 +54,22 @@ class Links(HTMLParser):
                 self.meta[key] = attrs.get("content")
         elif tag == "link" and dict(attrs).get("rel") == "canonical":
             self.canonical = dict(attrs).get("href")
+        elif tag == "title":
+            self.in_title = True
         elif tag == "a":
             attrs = dict(attrs)
             if attrs.get("href"):
                 self.hrefs.append(attrs["href"])
                 if "download" in attrs:
                     self.downloads.append((attrs["href"], attrs["download"]))
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
 
 
 root = Path("site").resolve()
@@ -97,9 +110,20 @@ for page in root.rglob("*.html"):
         problems.append("og:description differs from the page description")
     if share.get("og:url") and share.get("og:url") != links.canonical:
         problems.append("og:url differs from the canonical URL")
+    if share.get("og:title") != links.title.strip():
+        problems.append("og:title differs from the document title")
     image = urlsplit(share.get("og:image") or "")
-    if image.scheme != "https" or image.netloc != "shinyhub.dev" or not (root / unquote(image.path).lstrip("/")).is_file():
+    image_file = root / unquote(image.path).lstrip("/")
+    if image.scheme != "https" or image.netloc != "shinyhub.dev" or not image_file.is_file():
         problems.append(f"og:image {share.get('og:image')!r} is not a published file")
+    else:
+        # The declared size lets a preview lay out before the image arrives;
+        # a card of another size is cropped or letterboxed.
+        header = image_file.read_bytes()[:24]
+        size = struct.unpack(">II", header[16:24]) if header[:8] == b"\x89PNG\r\n\x1a\n" else None
+        declared = (share.get("og:image:width"), share.get("og:image:height"))
+        if size != (1200, 630) or declared != ("1200", "630"):
+            problems.append(f"og:image is {size or 'not a PNG'}, declared {declared}, not 1200 x 630")
     for problem in problems:
         unshareable.add((str(page.relative_to(root)), problem))
 for page, href, name in sorted(misnamed):

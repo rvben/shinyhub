@@ -1,0 +1,4 @@
+# The documentation build: Zensical renders the site, Pillow draws the
+# link-preview cards (scripts/social-cards.py).
+zensical==0.0.31
+pillow==13.0.0

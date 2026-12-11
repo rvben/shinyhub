@@ -1,23 +1,38 @@
-{#- Link previews: every page names the site social card and its own title,
-    description and canonical URL, so a shared link unfurls with the logo and
-    says which page it points to. -#}
+{#- Link previews: every page names its own card, title, description and
+    canonical URL, so a shared link unfurls with a picture of the page it
+    points to. -#}
 {% extends "base.html" %}
+{#- The document title, which the preview repeats. The home page leads with the
+    site name; Zensical leaves page.is_homepage unset, so it is recognised by
+    its empty address. -#}
+{%- if page.meta and page.meta.title %}
+  {%- set share_title = page.meta.title ~ " - " ~ config.site_name %}
+{%- elif page.title and page.url == "" %}
+  {%- set share_title = config.site_name ~ " - " ~ (page.title | striptags) %}
+{%- elif page.title %}
+  {%- set share_title = (page.title | striptags) ~ " - " ~ config.site_name %}
+{%- else %}
+  {%- set share_title = config.site_name %}
+{%- endif %}
+{% block htmltitle %}
+  <title>{{ share_title }}</title>
+{% endblock %}
 {% block extrahead %}
   {{ super() }}
-  {#- The same title as the document's <title>, so a preview names the site. -#}
-  {%- if page.meta and page.meta.title %}
-    {%- set share_title = page.meta.title ~ " - " ~ config.site_name %}
-  {%- elif page.title and not page.is_homepage %}
-    {%- set share_title = (page.title | striptags) ~ " - " ~ config.site_name %}
-  {%- else %}
-    {%- set share_title = config.site_name %}
-  {%- endif %}
   {%- if page.meta and page.meta.description %}
     {%- set share_description = page.meta.description %}
   {%- else %}
     {%- set share_description = config.site_description %}
   {%- endif %}
-  {%- set share_image = config.site_url ~ "brand/shinyhub-social-card.png" %}
+  {#- A page with an address of its own gets its own card, drawn after the build
+      by scripts/social-cards.py; the error page keeps the plain logo card. -#}
+  {%- if page.url[-1:] in ["", "/"] %}
+    {%- set share_image = config.site_url ~ "social/" ~ page.url ~ "card.png" %}
+    {%- set share_alt = share_title %}
+  {%- else %}
+    {%- set share_image = config.site_url ~ "brand/shinyhub-social-card.png" %}
+    {%- set share_alt = "The ShinyHub logo" %}
+  {%- endif %}
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="{{ config.site_name }}">
   <meta property="og:title" content="{{ share_title }}">
@@ -29,6 +44,6 @@
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="The ShinyHub logo">
+  <meta property="og:image:alt" content="{{ share_alt }}">
   <meta name="twitter:card" content="summary_large_image">
 {% endblock %}

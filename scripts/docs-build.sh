@@ -36,6 +36,13 @@ python3 scripts/brand-assets.py stage "$work/docs"
 (
   cd "$work"
   zensical build --clean
+  # Each page's link-preview card is drawn from its built title and section.
+  if python3 -c "import PIL" 2>/dev/null; then
+    python3 "$root/scripts/social-cards.py" site site
+  else
+    uv run --no-project --with "$(grep -i '^pillow==' "$root/scripts/docs-requirements.txt")" \
+      python3 "$root/scripts/social-cards.py" site site
+  fi
   bash "$root/scripts/docs-verify-payload.sh"
 )
 # site/ contains generated output only. Replace stale pages after a successful

@@ -28,7 +28,9 @@ login without file watching.
 
 ## Build the documentation
 
-Install Zensical 0.0.31, the version used by the documentation workflow, then run:
+Install the versions the documentation workflow uses
+(`python -m pip install -r scripts/docs-requirements.txt`: Zensical, plus Pillow
+for the link-preview cards), then run:
 
 ```bash
 make docs-build
