@@ -273,6 +273,7 @@ jobs:
       # Use the versioned binaries directly to bypass pg_wrapper.
       - name: Install PostgreSQL 16 client tools
         run: |
+          scripts/ci-apt-sources.sh
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-16
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
@@ -321,7 +322,7 @@ jobs:
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - uses: ./.github/actions/setup-playwright
       - name: Install isolated TLS proxy
-        run: sudo apt-get update && sudo apt-get install -y nginx
+        run: scripts/ci-apt-sources.sh && sudo apt-get update && sudo apt-get install -y nginx
       - name: Published wheel to candidate through Ansible and systemd
         run: make test-systemd-upgrade test-systemd-upgrade-negative
       - name: Retain sanitized continuity summary
@@ -509,7 +510,7 @@ jobs:
       - uses: ./.github/actions/setup-go
 
       - name: Install bash, zsh, and fish
-        run: sudo apt-get update && sudo apt-get install -y bash zsh fish
+        run: scripts/ci-apt-sources.sh && sudo apt-get update && sudo apt-get install -y bash zsh fish
 
       - name: Verify PowerShell is available on the runner
         run: command -v pwsh
@@ -617,6 +618,7 @@ jobs:
       # binary for the runner's distro falls back to source without saying so.
       - name: Install R helper dependencies
         run: |
+          scripts/ci-apt-sources.sh
           sudo apt-get update
           sudo apt-get install -y libsodium-dev libuv1-dev
           make bootstrap-r-identity

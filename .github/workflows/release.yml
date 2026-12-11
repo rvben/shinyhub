@@ -84,7 +84,7 @@ jobs:
         run: make test-cli-compatibility-e2e
 
       - name: Install completion test shells
-        run: sudo apt-get update && sudo apt-get install -y bash zsh fish
+        run: scripts/ci-apt-sources.sh && sudo apt-get update && sudo apt-get install -y bash zsh fish
 
       - name: Verify PowerShell is available on the runner
         run: command -v pwsh
@@ -185,7 +185,7 @@ jobs:
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - uses: ./.github/actions/setup-playwright
       - name: Install isolated TLS proxy
-        run: sudo apt-get update && sudo apt-get install -y nginx
+        run: scripts/ci-apt-sources.sh && sudo apt-get update && sudo apt-get install -y nginx
       - name: Published wheel to candidate through Ansible and systemd
         run: make test-systemd-upgrade test-systemd-upgrade-negative
 

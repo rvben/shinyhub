@@ -764,8 +764,10 @@ test-provisioning:
 # lint vets the tree as built, then once more with the build tags of the tests
 # that the default suite never compiles (integration = real AWS ECS, e2e =
 # proxy distribution). Without the second pass those tests rot silently when
-# the code they call is renamed.
+# the code they call is renamed. check-ci-apt keeps every CI apt refresh behind
+# scripts/ci-apt-sources.sh.
 lint:
+	./scripts/check-ci-apt.sh
 	go vet ./...
 	go vet -tags "integration e2e" ./...
 

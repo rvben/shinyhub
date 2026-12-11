@@ -51,4 +51,6 @@ runs:
     - name: Install the browser and its system libraries
       shell: bash
       working-directory: loadtest/render/driver
-      run: npx --no-install playwright install --with-deps "${{ inputs.browser }}"
+      run: |
+        "$GITHUB_WORKSPACE/scripts/ci-apt-sources.sh"
+        npx --no-install playwright install --with-deps "${{ inputs.browser }}"
