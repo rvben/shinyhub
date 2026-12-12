@@ -17,7 +17,7 @@ let signedIn = true;
 let user = { id: 1, username: 'fixture', role: 'viewer', can_manage_self: false };
 let providers = {};
 let documents = 0;
-let pendingRead;
+let pendingRequest;
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, 'http://localhost').pathname;
   if (path.startsWith('/static/')) {
@@ -33,9 +33,9 @@ const server = createServer(async (request, response) => {
   }
   if (path.startsWith('/api/')) {
     response.setHeader('content-type', 'application/json');
-    if (path === pendingRead?.path) {
-      pendingRead.resolve(response);
-      pendingRead = null;
+    if (path === pendingRequest?.path) {
+      pendingRequest.resolve(response);
+      pendingRequest = null;
       return;
     }
     if (path === '/api/auth/providers') { response.end(JSON.stringify(providers)); return; }
@@ -109,6 +109,205 @@ try {
   await renewal.close();
   console.log('passed: role change clears admin incidents');
 
+  async function holdRequest(tab, path, trigger, disconnect = false) {
+    // A socket close can be retried by Chromium. Intercept transport
+    // failures in the browser and stream real HTTP responses for the rest.
+    let accept;
+    const pending = new Promise(resolve => { accept = resolve; });
+    if (disconnect) await tab.route(origin + path, accept, { times: 1 });
+    else pendingRequest = { path, resolve: accept };
+    return Promise.all([tab.waitForRequest(origin + path), pending, trigger()]);
+  }
+
+  async function signInAgain(tab, next, view) {
+    await tab.route(origin + '/api/auth/me', route => route.fulfill({ status: 401 }), { times: 1 });
+    await tab.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+    await tab.waitForFunction(() => document.body.dataset.auth === 'out');
+    assert.equal(await tab.locator('#fleet-health').textContent(), '', 'admin incident kept across sign-out');
+    user = next;
+    await tab.locator('#login-username').fill(user.username);
+    await tab.locator('#login-password').fill('fixture');
+    await tab.locator('#login-form button[type=submit]').click();
+    await tab.waitForFunction(() => document.body.dataset.auth === 'in');
+    const destination = next === viewer ? tab.locator('#launchpad-view') : view;
+    await destination.waitFor();
+    if (next === admin) {
+      await tab.locator('#fleet-health').filter({ hasText: '3 apps' }).waitFor({ state: 'attached' });
+    }
+    return destination;
+  }
+
+  async function checkRenewal(tab, destination, read) {
+    // Require a new successful identity check after delivery. A stale
+    // sign-out stops the session controller and cannot pass this check.
+    user = { ...user, display_name: 'Renewed account' };
+    await tab.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+    await tab.waitForFunction(() => document.body.dataset.auth === 'out'
+      || document.getElementById('identity-name').textContent === 'Renewed account');
+    assert.equal(await tab.locator('body').getAttribute('data-auth'), 'in', `stale ${read} signed out ${user.role}`);
+    assert.equal(await destination.isVisible(), true, `stale ${read} hid the current view`);
+  }
+
+  const app = { id: 7, slug: 'reports', name: 'Reports', status: 'running', deploy_count: 1, can_manage: true };
+  const resource = '/api/apps/reports';
+  // A failed restart triggers a separate read. Race both responses, including
+  // a session change after the headers while the JSON body is still arriving.
+  for (const [action, status, split] of [
+    ['sleep', 401], ['sleep', 200], ['sleep', 409, true], ['sleep', 'disconnect'],
+    ['restart', 200], ['restart', 409], ['restart', 401],
+    ['refresh', 200, true], ['refresh', 401],
+  ]) {
+    user = admin;
+    const tab = await browser.newPage({ reducedMotion: 'reduce' });
+    const errors = [];
+    tab.on('pageerror', error => errors.push(error.message));
+    await tab.route(origin + '/api/apps', route => route.fulfill({ json: { items: [app] } }));
+    await tab.goto(origin + '/apps');
+    const card = tab.locator('#app-grid .app-card[data-slug="reports"]');
+    const menu = card.locator('.kebab-menu > button');
+    const badge = card.locator('.badge[data-slug]');
+    await menu.click();
+    const refresh = action === 'refresh';
+    const path = refresh ? resource : resource + '/' + action;
+    if (refresh) {
+      await tab.route(origin + resource + '/restart', route => route.fulfill({ status: 409, json: { error: 'Restart failed' } }));
+    }
+    const [held, delayed] = await holdRequest(tab, path, async () => {
+      if (action === 'sleep') await card.locator('[data-kebab="sleep"]').click();
+      else {
+        await card.locator('[data-kebab="restart"]').click();
+        await card.locator('[data-lifecycle-confirm]').click();
+      }
+    }, status === 'disconnect');
+    assert.equal(held.method(), refresh ? 'GET' : 'POST');
+    if (split) {
+      const headers = tab.waitForResponse(r => r.request() === held);
+      delayed.writeHead(status).write('{');
+      await headers;
+    }
+    await signInAgain(tab, admin, card);
+    await tab.evaluate(() => {
+      window.mutations = [];
+      document.addEventListener('shinyhub:mutated', event => window.mutations.push(event.detail.path));
+    });
+    const reads = [];
+    tab.on('request', request => { if (request.url() === origin + resource) reads.push(request.url()); });
+    // Complete a new Sleep before the old Restart. This also proves the
+    // notification listener sees a successful write by the current session.
+    const sleepFirst = action === 'restart' && status === 200;
+    if (sleepFirst) {
+      await tab.route(origin + resource + '/sleep', route => route.fulfill({ json: { ...app, status: 'hibernated' } }));
+      await menu.click();
+      await card.locator('[data-kebab="sleep"]').click();
+      await badge.filter({ hasText: 'Sleeping' }).waitFor();
+    }
+    if (status === 'disconnect') {
+      const failed = tab.waitForEvent('requestfailed', request => request === held);
+      await delayed.abort();
+      await failed;
+    } else {
+      const previous = action === 'sleep' ? { ...app, status: 'hibernated' } : app;
+      const result = refresh ? { app: { ...app, status: 'stopped' } } : previous;
+      const body = JSON.stringify(status === 200 ? result : { error: 'Previous error' });
+      if (!split) delayed.writeHead(status);
+      delayed.end(split ? body.slice(1) : body);
+      const delivered = await held.response();
+      assert.equal(delivered.status(), status);
+      await delivered.finished();
+    }
+    await checkRenewal(tab, card, path);
+    assert.deepEqual({
+      badge: await badge.textContent(),
+      feedback: await card.locator('.app-card-feedback').isVisible(),
+      enabled: await menu.isEnabled(),
+      error: await tab.locator('#app-error').textContent(),
+      mutations: await tab.evaluate(() => window.mutations),
+      reads,
+    }, {
+      badge: sleepFirst ? 'Sleeping' : 'Running',
+      feedback: false, enabled: true, error: '', reads: [],
+      mutations: sleepFirst ? [resource + '/sleep'] : [],
+    }, action + ' ' + status);
+    assert.deepEqual(errors, []);
+    await tab.close();
+    console.log('passed: stale ' + action + ' ' + status);
+  }
+
+  // Expiry of a success message must not dismiss a later confirmation,
+  // even when a new login renders the same app in the same document.
+  {
+    user = admin;
+    const tab = await browser.newPage({ reducedMotion: 'reduce' });
+    await tab.clock.install();
+    await tab.route(origin + '/api/apps', route => route.fulfill({ json: { items: [app] } }));
+    await tab.route(origin + resource + '/restart', route => route.fulfill({ json: app }));
+    await tab.goto(origin + '/apps');
+    const card = tab.locator('#app-grid .app-card[data-slug="reports"]');
+    const confirm = card.locator('[data-lifecycle-confirm]');
+    const success = card.locator('.app-card-feedback[data-phase="success"]');
+    const prompt = async () => {
+      await card.locator('.kebab-menu > button').click();
+      await card.locator('[data-kebab="restart"]').click();
+      await confirm.waitFor();
+    };
+    for (const step of ['expire', 'new login', 'same login']) {
+      await prompt();
+      await confirm.click();
+      await success.waitFor();
+      if (step === 'new login') await signInAgain(tab, admin, card);
+      if (step !== 'expire') await prompt();
+      await tab.clock.fastForward(6100);
+      assert.equal(await success.isVisible(), false, 'restart feedback never expired');
+      if (step !== 'expire') {
+        assert.equal(await confirm.isVisible(), true, step + ' lost its confirmation');
+        await card.locator('[data-lifecycle-cancel]').click();
+      }
+    }
+    await tab.close();
+    console.log('passed: restart feedback expires without dismissing later prompts');
+  }
+
+  // Detail controls survive sign-out. The new session must be able to
+  // start its own request and keep it disabled until that request finishes.
+  for (const recovery of [false, true]) {
+    user = admin;
+    const tab = await browser.newPage({ reducedMotion: 'reduce' });
+    const errors = [];
+    tab.on('pageerror', error => errors.push(error.message));
+    tab.on('dialog', dialog => dialog.accept());
+    const row = recovery ? { ...app, status: 'crashed' } : app;
+    await tab.route(origin + resource, route => route.fulfill({ json: { app: row, can_manage: true } }));
+    await tab.goto(origin + '/apps/reports');
+    const button = tab.locator(recovery ? '#overview-health-recover' : '#app-detail-sleep');
+    const open = async () => {
+      if (!recovery) await tab.locator('#app-detail-kebab').click();
+      await button.waitFor();
+    };
+    await open();
+    const path = resource + (recovery ? '/restart' : '/sleep');
+    const [old, previous] = await holdRequest(tab, path, () => button.click());
+    assert.equal(await button.isDisabled(), true);
+    const heading = tab.locator('#app-detail-heading').filter({ hasText: app.name });
+    await signInAgain(tab, admin, heading);
+    await open();
+    assert.equal(await button.isEnabled(), true, 'previous session blocked ' + path);
+    const [current, pending] = await holdRequest(tab, path, () => button.click());
+    const reads = [];
+    tab.on('request', request => { if (request.url() === origin + resource) reads.push(request.url()); });
+    previous.end(JSON.stringify({ ...app, status: 'stopped' }));
+    await (await old.response()).finished();
+    await checkRenewal(tab, heading, path);
+    assert.deepEqual(reads, [], 'old action refreshed the new session');
+    assert.equal(await button.isDisabled(), true, 'old action unlocked the new request');
+    pending.writeHead(401).end('{}');
+    await (await current.response()).finished();
+    await tab.waitForFunction(() => document.body.dataset.auth === 'out');
+    assert.match(await tab.locator('#login-error').innerText(), /session ended/i);
+    assert.deepEqual(errors, []);
+    await tab.close();
+    console.log('passed: detail controls and current 401 for ' + path);
+  }
+
   // A local sign-in reuses the document. Hold a real dashboard request
   // through expiry, then finish it after the replacement view has mounted.
   for (const { path, read, next, action } of [
@@ -129,11 +328,8 @@ try {
       await tab.goto(origin + path);
       await tab.locator(action === 'edit' ? trigger : '#fleet-health').waitFor();
     }
-    const [held, delayed] = await Promise.all([
-      tab.waitForRequest(url),
-      new Promise(resolve => { pendingRead = { path: read, resolve }; }),
-      action ? tab.locator(trigger).click() : tab.goto(origin + path),
-    ]);
+    const [held, delayed] = await holdRequest(tab, read, () =>
+      action ? tab.locator(trigger).click() : tab.goto(origin + path));
     if (action === 'refresh') {
       // The session changes after the headers, while the list is decoding.
       await tab.waitForFunction(() => document.getElementById('refresh-button').disabled);
@@ -144,20 +340,7 @@ try {
     await tab.waitForFunction(() => document.body.dataset.auth === 'in');
     const view = tab.locator(path === '/apps' ? '#apps-view' : '#project-detail-view');
     await view.waitFor();
-    await tab.route(origin + '/api/auth/me', route => route.fulfill({ status: 401 }), { times: 1 });
-    await tab.evaluate(() => window.dispatchEvent(new Event('pageshow')));
-    await tab.waitForFunction(() => document.body.dataset.auth === 'out');
-    assert.equal(await tab.locator('#fleet-health').textContent(), '', 'admin incident kept across sign-out');
-    user = next;
-    await tab.locator('#login-username').fill(user.username);
-    await tab.locator('#login-password').fill('fixture');
-    await tab.locator('#login-form button[type=submit]').click();
-    await tab.waitForFunction(() => document.body.dataset.auth === 'in');
-    const destination = next === viewer ? tab.locator('#launchpad-view') : view;
-    await destination.waitFor();
-    if (next === admin) {
-      await tab.locator('#fleet-health').filter({ hasText: '3 apps' }).waitFor({ state: 'attached' });
-    }
+    const destination = await signInAgain(tab, next, view);
     if (action === 'refresh') assert.equal(await tab.locator('#refresh-button').isEnabled(), true);
     if (action === 'edit') {
       delayed.end('{"items":[{"slug":"analytics","description":"Old account description"}]}');
@@ -170,14 +353,7 @@ try {
     assert.equal(delivered.status(), action ? 200 : 401);
     await delivered.finished();
 
-    // Require a new successful identity check after delivery. A stale
-    // sign-out stops the session controller and cannot pass this check.
-    user = { ...user, display_name: 'Renewed account' };
-    await tab.evaluate(() => window.dispatchEvent(new Event('pageshow')));
-    await tab.waitForFunction(() => document.body.dataset.auth === 'out'
-      || document.getElementById('identity-name').textContent === 'Renewed account');
-    assert.equal(await tab.locator('body').getAttribute('data-auth'), 'in', `stale ${read} signed out ${next.role}`);
-    assert.equal(await destination.isVisible(), true, `stale ${read} hid the current view`);
+    await checkRenewal(tab, destination, read);
     if (action === 'refresh') {
       assert.equal(await tab.locator('#app-error').textContent(), '', 'stale app list error');
       assert.equal(await tab.locator('#refresh-button').isEnabled(), true);

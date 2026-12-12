@@ -217,8 +217,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // rebuilt with the DOM and never retains detached cards.
   const appCardLifecycleControls = new Map();
   const appRestartFeedback = new Map();
+  const pendingLifecycleButtons = new Set();
   const appLiveViews = new Map();
-  let appRestartFeedbackVersion = 0;
 
   const loginView = document.getElementById('login-view');
   const overviewView = document.getElementById('overview-view');
@@ -494,13 +494,14 @@ document.addEventListener('DOMContentLoaded', () => {
       if (token) init.headers['X-CSRF-Token'] = token;
     }
     const coalesceable = !mutating && !init.body && !init.signal && init.cache !== 'no-store' && Object.keys(init.headers).length === 0;
+    const session = state.sessionIdentity;
     const resp = coalesceable ? await coalescedGET(path, init) : await fetch(path, init);
     // A successful mutating request means anything a view is holding may no
     // longer be true. Announce it here, at the one place every request passes
     // through, rather than asking each call site to remember: a view that caches
     // server data (the app-detail envelope) refetches before it renders again,
     // and a mutation added later is covered without touching it.
-    if (mutating && resp.ok) {
+    if (mutating && resp.ok && session === state.sessionIdentity) {
       document.dispatchEvent(new CustomEvent('shinyhub:mutated', { detail: { path, method } }));
     }
     return resp;
@@ -675,7 +676,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function setRestartFeedback(slug, phase, message = '') {
-    const entry = { phase, message, version: ++appRestartFeedbackVersion };
+    const entry = { phase, message };
     appRestartFeedback.set(slug, entry);
     const control = appCardLifecycleControls.get(slug);
     const grid = !projectDetailView.hidden ? projectDetailGrid : appGrid;
@@ -684,9 +685,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return entry;
   }
 
-  function clearRestartFeedback(slug, expectedVersion = null) {
-    const current = appRestartFeedback.get(slug);
-    if (expectedVersion !== null && current && current.version !== expectedVersion) return;
+  function clearRestartFeedback(slug) {
     appRestartFeedback.delete(slug);
     const control = appCardLifecycleControls.get(slug);
     const grid = !projectDetailView.hidden ? projectDetailGrid : appGrid;
@@ -1095,6 +1094,9 @@ document.addEventListener('DOMContentLoaded', () => {
     state.appIsolationWarning = false;
     if (appIsolationBanner) appIsolationBanner.hidden = true;
     supportRecovery.clear();
+    // Detail actions reuse the same buttons across sign-ins.
+    for (const button of pendingLifecycleButtons) button.disabled = false;
+    pendingLifecycleButtons.clear();
     appRestartFeedback.clear();
     appCardLifecycleControls.clear();
     appLiveViews.clear();
@@ -2438,17 +2440,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function performRestart(slug, btn, cardLocal = false) {
     if (cardLocal && appRestartFeedback.get(slug)?.phase === 'pending') return;
+    const session = state.sessionIdentity;
     setError(appError, '');
     if (cardLocal) setRestartFeedback(slug, 'pending');
-    if (btn) btn.disabled = true;
+    if (btn) {
+      pendingLifecycleButtons.add(btn);
+      btn.disabled = true;
+    }
 
     let result;
     try {
       result = await requestAppRestart(api, slug);
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn && session === state.sessionIdentity) {
+        pendingLifecycleButtons.delete(btn);
+        btn.disabled = false;
+      }
     }
 
+    if (session !== state.sessionIdentity) return;
     if (result.kind === 'unauthorized') {
       if (cardLocal) clearRestartFeedback(slug);
       await handleUnauthorized();
@@ -2488,7 +2498,9 @@ document.addEventListener('DOMContentLoaded', () => {
       // The restart endpoint responds only after deployRun has passed readiness
       // and the proxy has switched, so success here means the app is serving.
       const success = setRestartFeedback(slug, 'success');
-      window.setTimeout(() => clearRestartFeedback(slug, success.version), 6000);
+      window.setTimeout(() => {
+        if (appRestartFeedback.get(slug) === success) clearRestartFeedback(slug);
+      }, 6000);
     }
     return result;
   }
@@ -2499,16 +2511,19 @@ document.addEventListener('DOMContentLoaded', () => {
   // as it was: a stale card is a smaller lie than a card silently emptied by a
   // network blip.
   async function refreshApp(slug) {
+    const session = state.sessionIdentity;
     let response;
     try {
       response = await api(`/api/apps/${encodeURIComponent(slug)}`);
     } catch {
       return null;
     }
+    if (session !== state.sessionIdentity) return null;
     if (response.status === 401) { await handleUnauthorized(); return null; }
     if (!response.ok) return null;
     let body = null;
     try { body = await response.json(); } catch { return null; }
+    if (session !== state.sessionIdentity) return null;
     const fresh = body && body.app ? body.app : body;
     if (!fresh || !fresh.slug) return null;
     const app = state.apps.find((item) => item.slug === slug);
@@ -2523,6 +2538,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const control = card && appCardLifecycleControls.get(slug);
     if (card && control) {
       const returnFocus = card.querySelector('.kebab-menu > button');
+      appRestartFeedback.delete(slug);
       control.showConfirmation(returnFocus);
       return;
     }
@@ -2540,20 +2556,28 @@ document.addEventListener('DOMContentLoaded', () => {
   // 409 with the actual reason (the app is not running, the app uses elastic
   // worker isolation) and that reason is what tells the operator what to do.
   async function lifecycleAction(slug, path, btn, failureMessage) {
+    const session = state.sessionIdentity;
     clearRestartFeedback(slug);
     setError(appError, '');
-    if (btn) btn.disabled = true;
+    if (btn) {
+      pendingLifecycleButtons.add(btn);
+      btn.disabled = true;
+    }
 
     let response;
     try {
       response = await api(`/api/apps/${encodeURIComponent(slug)}${path}`, {method: 'POST'});
     } catch {
-      setError(appError, 'Network error');
+      if (session === state.sessionIdentity) setError(appError, 'Network error');
       return;
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn && session === state.sessionIdentity) {
+        pendingLifecycleButtons.delete(btn);
+        btn.disabled = false;
+      }
     }
 
+    if (session !== state.sessionIdentity) return;
     if (response.status === 401) {
       await handleUnauthorized();
       return;
@@ -2561,6 +2585,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     let body = null;
     try { body = await response.json(); } catch { /* non-JSON */ }
+    if (session !== state.sessionIdentity) return;
 
     if (!response.ok) {
       setError(appError, (body && body.error) || failureMessage);

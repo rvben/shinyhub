@@ -82,9 +82,10 @@ export function mountAppDetail(ctx) {
   recover?.addEventListener('click', async () => {
     if (!showing || showing.app.deployment_repair_required || !appCardActions(showing.app, showing.canManage).showStart) return;
     const { slug, app } = showing;
+    const session = ctx.state.sessionIdentity;
     if (app.status === 'crashed') await ctx.restart(slug, recover);
     else await ctx.start(slug, recover);
-    await revalidate(slug, true);
+    if (session === ctx.state.sessionIdentity) await revalidate(slug, true);
   });
   const panels = {
     overview:      document.getElementById('detail-overview-panel'),
