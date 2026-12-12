@@ -71,6 +71,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-go
+        with:
+          cache-name: suite
+          save: 'true'
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -233,7 +236,8 @@ jobs:
   # The race suite is split in two jobs of about equal length: internal/api is
   # a third of the suite's race time on its own and every other package fits
   # in the remainder, so the two halves finish together. Both build the same
-  # race-instrumented tree, which the per-job cache restores between runs.
+  # race-instrumented tree. Each seeds its own cache to keep the smaller
+  # API build independent of the full race suite.
   # This job keeps the historical test-race name.
   test-race:
     runs-on: ubuntu-latest
@@ -242,6 +246,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-go
+        with:
+          cache-name: race
+          save: 'true'
 
       - name: Test (race detector, every package except internal/api)
         run: make test-race-non-api
@@ -253,6 +260,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-go
+        with:
+          cache-name: race-api
+          save: 'true'
 
       - name: Test internal/api (race detector)
         run: make test-race-api
@@ -268,6 +278,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-go
+        with:
+          cache-name: suite
 
       # Newer pg_restore versions can emit settings the older server rejects.
       # Use the versioned binaries directly to bypass pg_wrapper.
@@ -294,6 +306,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-go
+        with:
+          cache-name: app
+          save: 'true'
 
       - name: Remote-worker E2E (Docker)
         run: make test-remote-e2e

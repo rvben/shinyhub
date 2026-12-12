@@ -1,26 +1,14 @@
-name: Set up Go with a per-job cache
-description: >-
-  Installs the Go toolchain from go.mod and restores/saves the module and build
-  caches under a key that is unique per job and per run. Each job restores the
-  newest cache of its own flavour (race-instrumented objects included) and saves
-  its own when it finishes, so the next run compiles only what changed.
-  setup-go's built-in cache keys on go.sum alone: it saved once, from whichever
-  job finished first, and then reported a hit on every later run without saving
-  again, so the other jobs downloaded modules and recompiled from scratch until
-  go.sum next changed.
+name: Set up Go with shared build caches
+description: Restore the module and build caches for the selected Go workload.
 
 inputs:
   cache-name:
-    description: >-
-      Distinguishes caches of jobs whose builds differ (race vs plain, one
-      matrix shard vs another). Defaults to the job id, which is enough for
-      any job without a matrix.
-    required: false
-    default: ${{ github.job }}
+    description: Build family (app, suite, race or race-api)
+    default: app
+  save:
+    description: Seed this family on a push to main if its dependencies changed
+    default: 'false'
 
-# The actions below are pinned to commits because the release workflow runs
-# this composite too, and a step that only runs at release time has no CI run
-# to catch a changed upstream tag before the tag is already pushed.
 runs:
   using: composite
   steps:
@@ -35,17 +23,25 @@ runs:
         echo "gocache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
         echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
-    # The exact key is never expected to hit (run id and attempt make it
-    # unique); it exists so this job saves a fresh cache. restore-keys pick the
-    # newest earlier cache, preferring the same job with the same dependency
-    # set, then the same job with any dependency set, then any Go job.
+    # Only one job per family seeds an immutable dependency snapshot. Go
+    # recompiles changed sources locally. Other jobs restore without packing
+    # and uploading the same modules and objects at the end of every run.
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.save == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
       with:
         path: |
           ${{ steps.go-env.outputs.gomodcache }}
           ${{ steps.go-env.outputs.gocache }}
-        key: go-${{ runner.os }}-${{ inputs.cache-name }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
-        restore-keys: |
-          go-${{ runner.os }}-${{ inputs.cache-name }}-${{ hashFiles('go.mod', 'go.sum') }}-
-          go-${{ runner.os }}-${{ inputs.cache-name }}-
-          go-${{ runner.os }}-
+        key: go-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-name }}-deps-${{ hashFiles('go.mod', 'go.sum') }}
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: ${{ !(inputs.save == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      with:
+        path: |
+          ${{ steps.go-env.outputs.gomodcache }}
+          ${{ steps.go-env.outputs.gocache }}
+        key: go-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-name }}-deps-${{ hashFiles('go.mod', 'go.sum') }}
+
+        # Readers can reuse unchanged modules during a dependency update.
+        # Writers start clean on a miss to avoid accumulating stale objects.
+        restore-keys: go-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-name }}-deps-
