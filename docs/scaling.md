@@ -416,10 +416,18 @@ Autoscale adjusts an app's replica count automatically from session saturation:
 it scales toward a **target** average number of active sessions per replica (a
 fraction of the per-replica cap) and biases up when the pool sheds 503s.
 In one scan, the controller can add several replicas or drain and remove one.
+Before adding replicas, the controller restores any parked workers.
+Once they are running, it can still reach the target in that scan.
 Each successful change starts the app's cooldown (`runtime.autoscale.cooldown`,
 three minutes by default). A later scan can act again once the cooldown from
 the last successful step expires. The database records the time so a restart
 or failover preserves the remaining wait.
+
+Before each step, the controller checks the app's replica count, session cap,
+target, replica bounds and warm floor. If an operator changes any of these
+while a step is waiting, the controller discards the queued work. The next
+eligible scan uses the new settings and current load. Any steps already
+completed keep their cooldown.
 
 Autoscale is **opt-in at two levels**, and both must be true for it to run:
 

@@ -30,12 +30,12 @@ type Signal interface {
 	RejectsByReason(slug string, d time.Duration) map[proxy.RejectReason]uint64
 }
 
-// Scaler rechecks the observed app's identity and opt-in under the deploy
-// lock before each step. A refused step returns false with no error.
+// Scaler rechecks the observed app's identity, policy and replica count
+// under the deploy lock before each step.
 type Scaler interface {
-	// ScaleUp can return true with an error when some parked slots recovered
-	// and another failed. Count that change but stop growing the pool.
-	ScaleUp(observed *db.App) (bool, error)
+	// ScaleUp returns zero for no change or the resulting replica count.
+	// Restoring parked slots preserves that count, even on partial success.
+	ScaleUp(observed *db.App) (int, error)
 	ScaleDown(observed *db.App, grace time.Duration) (bool, error)
 	// RetireWarmReplica also rechecks the count and parked state of the
 	// trailing slot so it cannot remove an expanded worker.
@@ -189,19 +189,14 @@ func (c *Controller) reconcileApp(a *db.App, now time.Time) {
 
 	desired, reason := desiredReplicas(scaleInput{
 		activeSessions: total,
-		// a.Replicas is a best-effort snapshot from the list query and is not
-		// held under the per-slug scale lock. The scale primitives re-read the
-		// live count under that lock and re-enforce floors and ceilings. Warm
-		// retirement also checks the expected count and the victim's warm state
-		// so a concurrent resize or expansion invalidates that decision.
-		current:    a.Replicas,
-		cap:        sessionCap,
-		target:     target,
-		min:        a.AutoscaleMinReplicas,
-		minWarm:    a.MinWarmReplicas,
-		max:        a.AutoscaleMaxReplicas,
-		runtimeMax: c.cfg.RuntimeMax,
-		saturated:  saturated,
+		current:        a.Replicas,
+		cap:            sessionCap,
+		target:         target,
+		min:            a.AutoscaleMinReplicas,
+		minWarm:        a.MinWarmReplicas,
+		max:            a.AutoscaleMaxReplicas,
+		runtimeMax:     c.cfg.RuntimeMax,
+		saturated:      saturated,
 	})
 	if desired == a.Replicas {
 		return
@@ -220,7 +215,7 @@ func (c *Controller) reconcileApp(a *db.App, now time.Time) {
 
 	var acted bool
 	if desired > a.Replicas {
-		acted = c.scaleUp(a, desired-a.Replicas) > 0
+		acted = c.scaleUp(a, desired)
 	} else {
 		// Never remove capacity from a degraded pool: defer to the self-healer,
 		// which is restoring the missing slot, and let autoscale resume scaling
@@ -322,14 +317,21 @@ func (c *Controller) armCooldown(a *db.App) {
 }
 
 // scaleUp adds capacity in one scan until the target, a refusal or an error.
-func (c *Controller) scaleUp(a *db.App, steps int) int {
+func (c *Controller) scaleUp(a *db.App, desired int) bool {
 	slug := a.Slug
-	added := 0
-	for i := 0; i < steps; i++ {
-		ok, err := c.scaler.ScaleUp(a)
-		if ok {
+	// Keep the scan's original count for the audit event. Only our own
+	// committed steps may advance the expected size between lock acquisitions.
+	expected := *a
+	// One step may restore all parked slots without growing the pool.
+	// Bound the extra work even if another operation keeps parking them.
+	maxSteps := desired - a.Replicas + 1
+	steps := 0
+	for steps < maxSteps && expected.Replicas < desired {
+		size, err := c.scaler.ScaleUp(&expected)
+		if size > 0 {
+			expected.Replicas = size
 			c.armCooldown(a)
-			added++
+			steps++
 		}
 		if err != nil {
 			if errors.Is(err, proxy.ErrStartupMemory) {
@@ -339,12 +341,12 @@ func (c *Controller) scaleUp(a *db.App, steps int) int {
 			}
 			break
 		}
-		if !ok {
+		if size <= 0 {
 			break
 		}
 	}
-	if added > 0 {
-		c.log.Info("autoscale: scaled up", "slug", slug, "added", added)
+	if steps > 0 {
+		c.log.Info("autoscale: scaled up", "slug", slug, "steps", steps, "from", a.Replicas, "to", expected.Replicas)
 	}
-	return added
+	return steps > 0
 }

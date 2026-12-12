@@ -37,7 +37,15 @@ func (s *Server) autoscaleAppLocked(observed *db.App, operation string) (*db.App
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: get app: %w", operation, slug, err)
 	}
-	if app.ID != observed.ID || !app.AutoscaleEnabled {
+	// The app settings used to calculate demand must still match. A change can
+	// reverse the decision even when it stays within the new bounds.
+	if app.ID != observed.ID || !app.AutoscaleEnabled ||
+		app.Replicas != observed.Replicas ||
+		app.MaxSessionsPerReplica != observed.MaxSessionsPerReplica ||
+		app.AutoscaleTarget != observed.AutoscaleTarget ||
+		app.AutoscaleMinReplicas != observed.AutoscaleMinReplicas ||
+		app.AutoscaleMaxReplicas != observed.AutoscaleMaxReplicas ||
+		app.MinWarmReplicas != observed.MinWarmReplicas {
 		return nil, nil
 	}
 	if err := s.guardActivationLifecycle(app.ID, operation+" "+slug); err != nil {
@@ -47,26 +55,27 @@ func (s *Server) autoscaleAppLocked(observed *db.App, operation string) (*db.App
 }
 
 // ScaleUp restores parked capacity or boots one additional trailing replica.
-// A partially restored pool can report both a change and a boot error.
-func (s *Server) ScaleUp(observed *db.App) (bool, error) {
+// It returns the resulting replica count on a change and zero on refusal.
+// A partial restoration returns the unchanged count and the boot error.
+func (s *Server) ScaleUp(observed *db.App) (int, error) {
 	release := s.acquireDeployLock(observed.Slug)
 	defer release()
 	app, err := s.autoscaleAppLocked(observed, "scale up")
 	if err != nil || app == nil {
-		return false, err
+		return 0, err
 	}
 	if err := s.guardCompatibilityQuarantine(app.ID, "scale up "+app.Slug); err != nil {
-		return false, err
+		return 0, err
 	}
 	if app.Status != "running" && app.Status != "degraded" {
-		return false, nil
+		return 0, nil
 	}
 	ceiling := s.cfg.Runtime.MaxReplicas
 	if ceiling <= 0 {
 		ceiling = defaultMaxReplicas
 	}
 	if app.Replicas >= min(ceiling, app.AutoscaleMaxReplicas) {
-		return false, nil
+		return 0, nil
 	}
 	return s.scaleUpLocked(app, true)
 }
@@ -74,15 +83,15 @@ func (s *Server) ScaleUp(observed *db.App) (bool, error) {
 // scaleUpLocked adds one trailing slot with the app operation lock held.
 // Manual reconciliation supplies the actual pool size in app.Replicas and
 // leaves the already-persisted requested size untouched.
-func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (bool, error) {
+func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (int, error) {
 	slug := app.Slug
 
 	current, err := s.store.GetServingDeployment(app.ID)
 	if err != nil {
-		return false, fmt.Errorf("scale up %s: no deployments", slug)
+		return 0, fmt.Errorf("scale up %s: no deployments", slug)
 	}
 	if err := s.checkColocatedShared(app.ID, s.tiersForApp(app)); err != nil {
-		return false, fmt.Errorf("scale up %s: %w", slug, err)
+		return 0, fmt.Errorf("scale up %s: %w", slug, err)
 	}
 
 	// Restore parked rows before adding: thaw frozen slots and cold-boot stopped
@@ -90,10 +99,10 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (bool, error) {
 	// requested trailing slot. This keeps the serving pool contiguous.
 	reps, err := s.store.ListReplicas(app.ID)
 	if err != nil {
-		return false, fmt.Errorf("scale up %s: list replicas: %w", slug, err)
+		return 0, fmt.Errorf("scale up %s: list replicas: %w", slug, err)
 	}
 	if persistSize && !s.replicaRowsMatchTarget(app, reps) {
-		return false, nil // a failed manual resize still needs reconciliation
+		return 0, nil // a failed manual resize still needs reconciliation
 	}
 	var warmVictims []warmVictim
 	for _, r := range reps {
@@ -135,7 +144,10 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (bool, error) {
 			})
 		}
 		if persistSize || bootErr != nil {
-			return restored > 0, bootErr
+			if restored == 0 {
+				return 0, bootErr
+			}
+			return app.Replicas, bootErr
 		}
 		// A manual resize must also reach the requested total, so after
 		// restoring parked slots continue to add the trailing slot below.
@@ -155,12 +167,12 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (bool, error) {
 	if tierPlaced && persistSize {
 		tier := lastPopulatedTier(placement, s.cfg.Runtime.TierOrder())
 		if tier == "" {
-			return false, fmt.Errorf("scale up %s: no populated tier to grow", slug)
+			return 0, fmt.Errorf("scale up %s: no populated tier to grow", slug)
 		}
 		placement[tier]++
 		b, err := json.Marshal(placement)
 		if err != nil {
-			return false, fmt.Errorf("scale up %s: marshal placement: %w", slug, err)
+			return 0, fmt.Errorf("scale up %s: marshal placement: %w", slug, err)
 		}
 		app.ReplicaPlacement = string(b)
 	}
@@ -194,7 +206,7 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (bool, error) {
 
 	releaseConsumerBoot, gateErr := s.acquireConsumerBootGate(app.ID)
 	if gateErr != nil {
-		return false, fmt.Errorf("scale up %s: acquire startup-data compatibility fence: %w", slug, gateErr)
+		return 0, fmt.Errorf("scale up %s: acquire startup-data compatibility fence: %w", slug, gateErr)
 	}
 	defer releaseConsumerBoot()
 	p = s.traceDeploy(context.Background(), p)
@@ -206,7 +218,7 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (bool, error) {
 		if s.proxy != nil {
 			s.proxy.SetPoolSize(slug, newIndex)
 		}
-		return false, fmt.Errorf("scale up %s: boot replica %d: %w", slug, newIndex, err)
+		return 0, fmt.Errorf("scale up %s: boot replica %d: %w", slug, newIndex, err)
 	}
 
 	// rollbackStarted undoes a successful boot when a durable write afterwards
@@ -252,20 +264,20 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (bool, error) {
 		ConsumerBooted:      true,
 	}); err != nil {
 		rollbackStarted(false)
-		return false, fmt.Errorf("scale up %s: upsert replica %d: %w", slug, r.Index, err)
+		return 0, fmt.Errorf("scale up %s: upsert replica %d: %w", slug, r.Index, err)
 	}
 	if tierPlaced && persistSize {
 		if err := s.store.SetAppPlacement(app.ID, app.ReplicaPlacement, total); err != nil {
 			rollbackStarted(true)
-			return false, fmt.Errorf("scale up %s: persist placement: %w", slug, err)
+			return 0, fmt.Errorf("scale up %s: persist placement: %w", slug, err)
 		}
 	} else if persistSize {
 		if err := s.store.UpdateAppReplicas(app.ID, total); err != nil {
 			rollbackStarted(true)
-			return false, fmt.Errorf("scale up %s: update replica count: %w", slug, err)
+			return 0, fmt.Errorf("scale up %s: update replica count: %w", slug, err)
 		}
 	}
-	return true, nil
+	return total, nil
 }
 
 func (s *Server) bootReplicaWithStartupMemory(p deploy.Params, index int) (*deploy.Result, error) {
@@ -326,9 +338,6 @@ func (s *Server) scaleDown(observed *db.App, grace time.Duration, warmOnly bool)
 		return false, nil
 	}
 	if warmOnly {
-		if app.Replicas != observed.Replicas {
-			return false, nil
-		}
 		parkedVictim := false
 		for _, row := range rows {
 			if row.Index == app.Replicas-1 && row.DesiredState == db.ReplicaDesiredWarm && (row.Status == "stopped" || row.Status == "suspended") {
@@ -521,7 +530,9 @@ func (s *Server) resizeAppLocked(slug string) (outcome, reason string, err error
 		app.Replicas = actual
 		var changed bool
 		if actual < target {
-			changed, err = s.scaleUpLocked(app, false)
+			var size int
+			size, err = s.scaleUpLocked(app, false)
+			changed = size == actual+1
 		} else {
 			changed, err = s.scaleDownLocked(app, rows, grace, false)
 		}

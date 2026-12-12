@@ -22,8 +22,8 @@ func TestRepairingScheduleActivationExcludesScaleAndWarmMutations(t *testing.T) 
 	if changed, err := srv.ScaleDown(app, time.Millisecond); changed || !errors.Is(err, errScheduleActivationInFlight) {
 		t.Fatalf("ScaleDown during repair = %v, %v; want false activation-in-flight", changed, err)
 	}
-	if changed, err := srv.ScaleUp(app); changed || !errors.Is(err, errScheduleActivationInFlight) {
-		t.Fatalf("ScaleUp during repair = %v, %v; want false activation-in-flight", changed, err)
+	if size, err := srv.ScaleUp(app); size != 0 || !errors.Is(err, errScheduleActivationInFlight) {
+		t.Fatalf("ScaleUp during repair = %v, %v; want zero activation-in-flight", size, err)
 	}
 	if changed, err := srv.WarmShrink(app.Slug, 1, time.Millisecond); changed || !errors.Is(err, errScheduleActivationInFlight) {
 		t.Fatalf("WarmShrink during repair = %v, %v; want false activation-in-flight", changed, err)
@@ -59,8 +59,8 @@ func TestCompatibilityQuarantineExcludesEveryAuxiliaryConsumerBoot(t *testing.T)
 		t.Fatal(err)
 	}
 
-	if changed, err := srv.ScaleUp(app); changed || !errors.Is(err, errCompatibilityQuarantined) {
-		t.Fatalf("ScaleUp during quarantine = %v, %v", changed, err)
+	if size, err := srv.ScaleUp(app); size != 0 || !errors.Is(err, errCompatibilityQuarantined) {
+		t.Fatalf("ScaleUp during quarantine = %v, %v", size, err)
 	}
 	if changed, err := srv.WarmExpand(app.Slug); changed || !errors.Is(err, errCompatibilityQuarantined) {
 		t.Fatalf("WarmExpand during quarantine = %v, %v", changed, err)

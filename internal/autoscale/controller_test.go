@@ -38,11 +38,9 @@ type fakeScaler struct {
 	ups         map[string]int
 	downs       map[string]int
 	retirements int
-	// upNoOp / downNoOp make the primitive return (false, nil) - the benign
-	// no-op the real primitives return at a ceiling/floor or for a non-running
-	// app - so tests can assert the controller does not arm a cooldown on it.
-	upNoOp   bool
-	downNoOp bool
+	upNoOp      bool
+	downNoOp    bool
+	restoreOnly bool
 	// onUp, when set, is called after each ScaleUp call with the running call
 	// count for this slug, so a test can observe cooldown state mid-loop.
 	onUp func(callNum int)
@@ -51,13 +49,19 @@ type fakeScaler struct {
 func newFakeScaler() *fakeScaler {
 	return &fakeScaler{ups: map[string]int{}, downs: map[string]int{}}
 }
-func (f *fakeScaler) ScaleUp(a *db.App) (bool, error) {
+func (f *fakeScaler) ScaleUp(a *db.App) (int, error) {
 	slug := a.Slug
 	f.ups[slug]++
 	if f.onUp != nil {
 		f.onUp(f.ups[slug])
 	}
-	return !f.upNoOp, nil
+	if f.upNoOp {
+		return 0, nil
+	}
+	if f.restoreOnly {
+		return a.Replicas, nil
+	}
+	return a.Replicas + 1, nil
 }
 func (f *fakeScaler) ScaleDown(a *db.App, _ time.Duration) (bool, error) {
 	f.downs[a.Slug]++
@@ -153,6 +157,22 @@ func TestController_ScalesUpToDesiredInOneTick(t *testing.T) {
 	}
 	if scaler.downs["demo"] != 0 {
 		t.Fatalf("unexpected ScaleDown calls = %d", scaler.downs["demo"])
+	}
+}
+
+func TestController_BoundsRepeatedWarmRecovery(t *testing.T) {
+	lister := &fakeLister{apps: []*db.App{app("demo", 2, 3, 3)}}
+	signal := &fakeSignal{counts: map[string][]int64{"demo": {1, -1}}}
+	scaler := newFakeScaler()
+	scaler.restoreOnly = true
+	scaler.onUp = func(n int) {
+		if n > 2 {
+			t.Fatal("repeated parking kept a single scan running")
+		}
+	}
+	testController(lister, signal, scaler).reconcile(time.Now())
+	if got := scaler.ups["demo"]; got != 2 {
+		t.Fatalf("got %d steps, want one recovery and one attempt to grow", got)
 	}
 }
 

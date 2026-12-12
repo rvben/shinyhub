@@ -163,8 +163,8 @@ func TestScaleUp_DefersWhileAnElasticWorkerIsStarting(t *testing.T) {
 	srv.deployReplica = func(deploy.Params, int) (*deploy.Result, error) {
 		return nil, errors.New("unexpected launch while memory is reserved")
 	}
-	if scaled, err := srv.ScaleUp(app); scaled || !errors.Is(err, proxy.ErrStartupMemory) {
-		t.Fatalf("ScaleUp = (%v, %v), want a capacity deferral", scaled, err)
+	if size, err := srv.ScaleUp(app); size != 0 || !errors.Is(err, proxy.ErrStartupMemory) {
+		t.Fatalf("ScaleUp = (%v, %v), want a capacity deferral", size, err)
 	}
 	if slots := len(srv.proxy.ReplicaSessionCounts("demo")); slots != 2 {
 		t.Fatalf("replica slots = %d, want 2", slots)
@@ -193,12 +193,12 @@ func TestScaleUp_BootsTrailingIndexAndGrowsPool(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
-	scaled, err := srv.ScaleUp(app)
+	size, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
-	if !scaled {
-		t.Fatal("ScaleUp reported no change for an app below the ceiling")
+	if size != 3 {
+		t.Fatalf("ScaleUp reported size %d, want 3", size)
 	}
 	if bootedIndex != 2 {
 		t.Errorf("ScaleUp booted index %d; want the new trailing index 2", bootedIndex)
@@ -262,11 +262,11 @@ func TestScaleUp_RollsBackStartedReplicaOnPersistFailure(t *testing.T) {
 		}, nil
 	}
 
-	scaled, err := srv.ScaleUp(app)
+	size, err := srv.ScaleUp(app)
 	if err == nil {
 		t.Fatal("ScaleUp returned nil error despite the persistence failing")
 	}
-	if scaled {
+	if size != 0 {
 		t.Error("ScaleUp reported success despite the persistence failing")
 	}
 	// The started replica must be stopped, not left orphaned/unmanaged.
@@ -316,12 +316,12 @@ func TestScaleUp_TierPlaced_KeepsPlacementInSync(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
-	scaled, err := srv.ScaleUp(app)
+	size, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
-	if !scaled {
-		t.Fatal("ScaleUp reported no change for a tier-placed app below the ceiling")
+	if size != 3 {
+		t.Fatalf("ScaleUp reported size %d, want 3", size)
 	}
 	if bootedIndex != 2 {
 		t.Errorf("ScaleUp booted index %d; want 2", bootedIndex)
@@ -406,11 +406,11 @@ func TestScaleUp_RefusesAboveMaxReplicas(t *testing.T) {
 		return &deploy.Result{Index: index}, nil
 	}
 
-	scaled, err := srv.ScaleUp(app)
+	size, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
-	if scaled {
+	if size != 0 {
 		t.Error("ScaleUp grew the pool past the max-replicas ceiling")
 	}
 	if called {
@@ -437,6 +437,7 @@ func TestScaleUp_RefusesAboveAutoscaleMax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SetAppAutoscale: %v", err)
 	}
+	app = autoscaleSnapshot(t, srv, app.ID)
 
 	called := false
 	srv.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
@@ -444,11 +445,11 @@ func TestScaleUp_RefusesAboveAutoscaleMax(t *testing.T) {
 		return &deploy.Result{Index: index}, nil
 	}
 
-	scaled, err := srv.ScaleUp(app)
+	size, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
-	if scaled {
+	if size != 0 {
 		t.Error("ScaleUp grew the pool past the app's autoscale_max_replicas")
 	}
 	if called {
@@ -474,6 +475,7 @@ func TestScaleDown_RefusesBelowAutoscaleMin(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SetAppAutoscale: %v", err)
 	}
+	app = autoscaleSnapshot(t, srv, app.ID)
 
 	scaled, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err != nil {
@@ -745,6 +747,7 @@ func TestScaleDown_RefusesBelowMinWarmReplicas(t *testing.T) {
 	if err := srv.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
 		t.Fatalf("UpdateAppMinWarmReplicas: %v", err)
 	}
+	app = autoscaleSnapshot(t, srv, app.ID)
 
 	scaled, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err != nil {
@@ -770,6 +773,7 @@ func TestScaleDown_AllowedAboveMinWarmFloor(t *testing.T) {
 	if err := srv.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
 		t.Fatalf("UpdateAppMinWarmReplicas: %v", err)
 	}
+	app = autoscaleSnapshot(t, srv, app.ID)
 
 	// Start a real process at index 2 (the victim) so StopReplica succeeds.
 	if _, err := srv.manager.Start(process.StartParams{
@@ -793,7 +797,7 @@ func TestScaleDown_AllowedAboveMinWarmFloor(t *testing.T) {
 	}
 
 	// Second ScaleDown: app is now at floor 2; must be refused.
-	scaled, err = srv.ScaleDown(app, 100*time.Millisecond)
+	scaled, err = srv.ScaleDown(got, 100*time.Millisecond)
 	if err != nil {
 		t.Fatalf("second ScaleDown: %v", err)
 	}
@@ -821,6 +825,7 @@ func TestScaleDown_MinWarmBeatsAutoscaleMin(t *testing.T) {
 	if err := srv.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
 		t.Fatalf("UpdateAppMinWarmReplicas: %v", err)
 	}
+	app = autoscaleSnapshot(t, srv, app.ID)
 
 	// With autoscale_min=1, the old code would allow removal (floor was 1).
 	// With min_warm=2 the effective floor is 2; must be refused.
@@ -837,10 +842,8 @@ func TestScaleDown_MinWarmBeatsAutoscaleMin(t *testing.T) {
 	}
 }
 
-// TestScaleUp_DefragmentsWarmPoolBeforeAdding proves that when warm rows exist,
-// ScaleUp boots ALL warm victims first (restoring them to running) and returns
-// true without adding a new trailing index. Only when no warm rows remain does
-// ScaleUp add index N. This keeps pools contiguous.
+// A step restores all parked slots before any trailing index can be
+// added. The reported count must match the configured pool size.
 func TestScaleUp_DefragmentsWarmPoolBeforeAdding(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
@@ -850,12 +853,12 @@ func TestScaleUp_DefragmentsWarmPoolBeforeAdding(t *testing.T) {
 	srv.proxy.SetPoolSize("demo", 3)
 
 	// ScaleUp must boot the warm victims (indices 1 and 2) and NOT add index 3.
-	scaled, err := srv.ScaleUp(app)
+	size, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
-	if !scaled {
-		t.Fatal("ScaleUp returned false; warm victims exist, so capacity grew")
+	if size != 3 {
+		t.Fatalf("ScaleUp reported size %d, want 3", size)
 	}
 
 	// Exactly 2 boots (indices 1 and 2), NOT a new trailing index 3.
@@ -903,12 +906,12 @@ func TestScaleUp_NoWarmRowsAddsNewIndex(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
-	scaled, err := srv.ScaleUp(app)
+	size, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
-	if !scaled {
-		t.Fatal("ScaleUp reported no change for an app below the ceiling")
+	if size != 3 {
+		t.Fatalf("ScaleUp reported size %d, want 3", size)
 	}
 	// No warm rows => new trailing index 2 booted.
 	if bootedIndex != 2 {

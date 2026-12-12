@@ -263,8 +263,8 @@ func TestAutoscaleDefersUnconvergedManualResize(t *testing.T) {
 	s, app := newAutoscalePool(t, "queued-resize", 3, &config.Config{})
 	assertDeferred := func() {
 		t.Helper()
-		if changed, err := s.ScaleUp(app); err != nil || changed {
-			t.Fatalf("autoscale grew an unconverged pool: changed=%v err=%v", changed, err)
+		if size, err := s.ScaleUp(app); err != nil || size != 0 {
+			t.Fatalf("autoscale grew an unconverged pool: size=%v err=%v", size, err)
 		}
 		if changed, err := s.ScaleDown(app, 0); err != nil || changed {
 			t.Fatalf("autoscale shrank an unconverged pool: changed=%v err=%v", changed, err)

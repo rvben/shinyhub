@@ -298,8 +298,8 @@ func TestGenerationDrainExcludesTopologyMutation(t *testing.T) {
 	if !srv.proxy.HasDrainingGeneration(app.Slug) {
 		t.Fatal("old generation not retained")
 	}
-	if changed, err := srv.ScaleUp(app); changed || !errors.Is(err, errGenerationDraining) {
-		t.Fatalf("scale during drain: %v %v", changed, err)
+	if size, err := srv.ScaleUp(app); size != 0 || !errors.Is(err, errGenerationDraining) {
+		t.Fatalf("scale during drain: %v %v", size, err)
 	}
 	if changed, err := srv.WarmExpand(app.Slug); changed || !errors.Is(err, errGenerationDraining) {
 		t.Fatalf("warm during drain: %v %v", changed, err)
