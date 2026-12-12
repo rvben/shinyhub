@@ -412,6 +412,34 @@ test('an older history response cannot overwrite a newer chart', async () => {
   } finally { Date.now = realNow; h.restore(); }
 });
 
+test('live metrics check a pending resize before the regular detail refresh and stop on completion', async () => {
+  const app = { ...CRASHED_APP, status: 'running', deploy_count: 1, resize_retry_seq: 0, redeploy_seq_launched: 4 };
+  let current = envelopeFor(app, null);
+  let pending = false;
+  const h = await mountDetail({ app, section: 'scaling', detailEnvelope: () => current, beforeMount(ctx) {
+    ctx.resizePending = slug => pending && slug === app.slug;
+    ctx.setDetailEnvelope = body => { if (body.app.last_redeploy?.seq === 4) pending = false; };
+  } });
+  try {
+    const reads = () => h.calls.filter(path => path === `/api/apps/${app.slug}`).length;
+    const initial = reads();
+    const tick = () => h.route.onLiveMetrics(app.slug, { status: 'running', resize_retry_seq: 0, replicas: [] });
+    tick();
+    await flush();
+    assert.equal(reads(), initial, 'unchanged metrics alone do not trigger a detail read');
+    pending = true;
+    current = envelopeFor({ ...app, last_redeploy: {seq: 4, outcome: 'completed'} }, null);
+    tick();
+    tick();
+    await flush();
+    assert.equal(reads(), initial + 1, 'one in-flight read even for back-to-back metrics ticks');
+    assert.equal(pending, false);
+    tick();
+    await flush();
+    assert.equal(reads(), initial + 1, 'the regular cadence resumes');
+  } finally { h.restore(); }
+});
+
 test('Overview marks failed live metrics and refreshes admission issues after the next check', async () => {
   const app = { ...CRASHED_APP, status: 'running', deploy_count: 1, last_deployment_status: 'succeeded' };
   let current = envelopeFor(app, null);

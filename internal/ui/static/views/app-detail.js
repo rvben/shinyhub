@@ -361,10 +361,14 @@ export function mountAppDetail(ctx) {
     renderAppHealth(showing.app, showing.body, liveMetrics, metricsStale, overviewEnvelopeError || Date.now() - overviewCheckedAt > 60000);
     if (overviewRefresh.disabled) return;
     const resizeChanged = metrics.resize_retry_seq != null && metrics.resize_retry_seq !== (showing.app.resize_retry_seq || 0);
-    if (overviewRefreshPending || (!statusChanged && !resizeChanged && Date.now() - overviewRefreshAt < 30000)) return;
-    overviewRefreshAt = Date.now();
+    // A successful resize can leave both status and retry sequence unchanged.
+    // Check its outcome on the live cadence without increasing chart traffic.
+    const refreshOverview = statusChanged || resizeChanged || Date.now() - overviewRefreshAt >= 30000;
+    if (overviewRefreshPending || (!refreshOverview && !ctx.resizePending?.(slug))) return;
     overviewRefreshPending = true;
     Promise.resolve(revalidate(slug, true)).finally(() => { overviewRefreshPending = false; });
+    if (!refreshOverview) return;
+    overviewRefreshAt = Date.now();
     refreshTrends(slug);
     if (activeTab === 'overview') void tabCleanup?.refresh?.();
   };

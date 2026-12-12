@@ -47,6 +47,7 @@ import { updateWorkerFields, switchWorkerFields } from '../static/views/configur
 import { readAutoscaleForm } from '../static/views/autoscale.js';
 const html = readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+const refresh=source.slice(source.indexOf('  async function refreshDetailFleetState('),source.indexOf('  // --- Settings dirty-state tracking'));
 const response = (body = {}, status = 200) => ({ok:status < 400,status,json:async () => body});
 const deferred = () => {let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
 function settingsForm() {
@@ -60,34 +61,35 @@ function settingsForm() {
   updateWorkerFields(doc);
   return doc;
 }
-function harness(name,{request,confirm=()=>true}={}) {
+function harness(name,{request,detailApp,handleUnauthorized=async()=>{},confirm=()=>true}={}) {
   const doc=settingsForm();
   const ids={scaling:['scaling-replicas','scaling-cap','scaling-cap-mode','worker-isolation','worker-grouped-size','worker-max-workers','worker-warm-spares'],hibernate:['hibernate-custom-minutes','hibernate-custom-minutes-mode','min-warm-replicas'],autoscale:['autoscale-enabled','autoscale-min','autoscale-max','autoscale-target','autoscale-target-mode']};
   const button=doc.getElementById(`${name}-save-btn`);button.hidden=false;
   const discard=doc.createElement('button');button.after(discard);
   const rec={btn:button,discard,dirtyEl:doc.getElementById(`${name}-dirty`),els:ids[name].map(id=>doc.getElementById(id))};
-  const calls=[],confirmations=[];
+  const calls=[],confirmations=[],timers=[];
   const scope={document:doc,directSettings,readDirectSetting,readAutoscaleForm,scalingSettingsSnapshot,scalingSettingsPatch,refreshDirectSetting,
-    window:{confirm:message=>{confirmations.push(message);return confirm(message);}},
+    window:{setTimeout:(run,ms)=>timers.push({run,ms}),confirm:message=>{confirmations.push(message);return confirm(message);}},
     setError:(el,message)=>{el.textContent=message;el.hidden=!message;},setHidden:(el,hidden)=>{el.hidden=hidden;},
     currentIsolationChoice:()=>doc.getElementById('worker-isolation').value||'multiplex',
-    updateConfigurationDirty:()=>{},refreshKeepWarmNote:()=>{},updateMinWarmWarning:()=>{},loadApps:async()=>{},refreshDetailFleetState:async()=>{},handleUnauthorized:async()=>{},
+    updateConfigurationDirty:()=>{},refreshKeepWarmNote:()=>{},updateMinWarmWarning:()=>{},loadApps:async()=>{},state:{apps:[]},initialApp:detailApp,
+    refreshFleetSurfaces:()=>{},applyConfigurationContext:()=>{},updateWorkerCapacity:()=>{},markConfigurationBehaviorStale:()=>{},handleUnauthorized,
     api:async(url,options)=>{calls.push({url,options});return request?request({url,options}):response({app:{replicas:2,status:'running',worker_isolation:'multiplex'}});},
   };
   const shared=source.slice(source.indexOf('  function focusSettingsFeedback('),source.indexOf('  function anySettingsDirty('));
   const scaling=source.slice(source.indexOf('  async function saveHibernateSettings('),source.indexOf('  async function saveRenderPacing('));
   const autoscale=source.slice(source.indexOf('  async function saveAutoscaleSettings('),source.indexOf('  function resetDangerZone('));
   const controls=new Function(...Object.keys(scope),'rec','name',`
-    let settingsSlug='test',settingsRevision=0,detailApp=null;
+    let settingsSlug='test',settingsRevision=0,detailApp=initialApp,detailLastEnvelope={};
     let originalScalingSettings=scalingSettingsSnapshot(document);
     const settingsSections={[name]:rec};
-    ${shared}\n${scaling}\n${autoscale}
+    ${refresh}\n${shared}\n${scaling}\n${autoscale}
     snapshotSettingsSection(name);
     const actions={scaling:saveScalingSettings,hibernate:saveHibernateSettings,autoscale:saveAutoscaleSettings};
-    return {save:()=>saveSettingsSection(name,actions[name]),retry:()=>saveSettingsSection(name,retryScaling),
+    return {resizePending,save:()=>saveSettingsSection(name,actions[name]),retry:()=>saveSettingsSection(name,retryScaling),
       observe:app=>syncResizeFeedback(app),changed:()=>recomputeDirty(name),dirty:()=>isSectionDirty(name),context:(slug='other')=>{settingsSlug=slug;settingsRevision++;}};
   `)(...Object.values(scope),rec,name);
-  return {doc,calls,confirmations,rec,...controls,edit(id,value){doc.getElementById(id).value=value;controls.changed();}};
+  return {doc,calls,confirmations,timers,rec,...controls,edit(id,value){doc.getElementById(id).value=value;controls.changed();}};
 }
 for(const [name,id,value] of [['scaling','scaling-cap','35'],['hibernate','min-warm-replicas','1'],['autoscale','autoscale-max','8']]) {
   test(`${name} save locks all controls, announces progress, and rejects duplicates`,async()=>{
@@ -117,6 +119,98 @@ for(const [name,id,value] of [['scaling','scaling-cap','35'],['hibernate','min-w
 
 const failedResize = {id: 42, slug: 'test', replicas: 2, status: 'running', can_manage: true,
   resize_retry_seq: 7, redeploy_seq_launched: 7, last_redeploy: {seq: 7, outcome: 'failed'}};
+
+const pendingResize = {...failedResize, resize_retry_seq: 0, redeploy_seq_launched: 8};
+const completedResize = {...pendingResize, last_redeploy: {seq: 8, outcome: 'completed'}};
+
+function resizeHarness(initial, followUp, handleUnauthorized) {
+  const reads = [response({app: failedResize, resource_revision: 'rev:app:test'}), response({app: initial}), followUp];
+  const h = harness('scaling', {
+    detailApp: {...failedResize},
+    handleUnauthorized,
+    request: ({options}) => options?.method === 'PATCH' ? response({redeploy_seq: 8}) : reads.shift(),
+  });
+  h.observe(failedResize);
+  return h;
+}
+
+test('a retry whose first detail read precedes completion checks again without locking the form', async () => {
+  const h = resizeHarness(pendingResize, response({app: completedResize}));
+  await h.retry();
+  const status = h.doc.getElementById('scaling-status');
+  assert.match(status.textContent, /Applying/);
+  assert.equal(h.doc.getElementById('scaling-replicas').disabled, false);
+  assert.equal(h.timers.length, 1, 'pending retry needs a follow-up before the next metrics tick');
+  const next = h.timers.shift();
+  assert.ok(next.ms > 0 && next.ms <= 1000);
+  await next.run();
+  assert.equal(status.textContent, 'Scaling settings applied.');
+  assert.equal(status.hidden, false);
+  assert.equal(h.timers.length, 0);
+  assert.deepEqual(h.calls.map(c => c.options?.method ?? 'GET'), ['GET', 'PATCH', 'GET', 'GET']);
+});
+
+test('a resize already completed at the first detail read needs no follow-up', async () => {
+  const h = resizeHarness(completedResize);
+  await h.retry();
+  assert.equal(h.doc.getElementById('scaling-status').textContent, 'Scaling settings applied.');
+  assert.equal(h.resizePending('test'), false);
+  assert.equal(h.timers.length, 0);
+});
+
+test('the follow-up for a saved replica count preserves a new draft', async () => {
+  const h = resizeHarness({...pendingResize, replicas: 3}, response({app: {...completedResize, replicas: 3}}));
+  h.edit('scaling-replicas', '3');
+  await h.save();
+  assert.deepEqual(JSON.parse(h.calls[1].options.body), {replicas: 3});
+  h.edit('scaling-replicas', '4');
+  await h.timers.shift().run();
+  assert.equal(h.resizePending('test'), false);
+  assert.equal(h.doc.getElementById('scaling-replicas').value, '4');
+  assert.equal(h.doc.getElementById('scaling-status').hidden, true);
+  assert.equal(h.dirty(), true);
+});
+
+test('a late pending snapshot cannot erase a failed resize reported by the follow-up', async () => {
+  const failed = {...pendingResize, resize_retry_seq: 8, last_redeploy: {seq: 8, outcome: 'failed'}};
+  const h = resizeHarness(pendingResize, response({app: failed}));
+  await h.retry();
+  await h.timers.shift().run();
+  const button = h.doc.getElementById('scaling-retry-btn');
+  assert.equal(button.hidden, false);
+  h.observe(pendingResize);
+  assert.equal(button.hidden, false, 'a pending detail response hid the retry');
+  h.observe({...failed, resize_retry_seq: 0});
+  assert.equal(button.hidden, true, 'the same target can be repaired');
+});
+
+test('a different settings context cannot inherit a pending resize or its follow-up', async () => {
+  const h = resizeHarness(pendingResize);
+  await h.retry();
+  assert.equal(h.resizePending('test'), true);
+  h.context('other');
+  assert.equal(h.resizePending('other'), false);
+  h.context('test');
+  assert.equal(h.resizePending('test'), false);
+  const calls = h.calls.length;
+  await h.timers.shift().run();
+  assert.equal(h.calls.length, calls);
+});
+
+for (const replaced of [false, true]) {
+  test(`a delayed resize 401 respects the ${replaced ? 'replacement' : 'current'} settings context`, async () => {
+    const followUp = deferred();
+    let logouts = 0;
+    const h = resizeHarness(pendingResize, followUp.promise, async () => { logouts++; });
+    await h.retry();
+    const refreshing = h.timers.shift().run();
+    assert.equal(h.calls.length, 4);
+    if (replaced) h.context('test');
+    followUp.resolve(response({}, 401));
+    await refreshing;
+    assert.equal(logouts, replaced ? 0 : 1);
+  });
+}
 
 test('retry is distinct from saving a draft and only submits the failed sequence', async () => {
   const h = harness('scaling', {request: ({options}) => options?.method === 'PATCH'
@@ -224,7 +318,6 @@ test('validation opens a collapsed autoscale policy and focuses its invalid boun
 
 test('post-save detail refresh respects a replaced settings context for the same app',async()=>{
   const pending=deferred(),doc=settingsForm(),initial={slug:'test',id:1};let active=true,paints=0;
-  const refresh=source.slice(source.indexOf('  async function refreshDetailFleetState('),source.indexOf('  // --- Settings dirty-state tracking'));
   const run=new Function('document','api','markConfigurationBehaviorStale','refreshFleetSurfaces','applyConfigurationContext','updateWorkerCapacity',`let detailApp={slug:'test',id:1},detailLastEnvelope={};${refresh};return refreshDetailFleetState;`)(doc,()=>pending.promise,()=>paints++,()=>paints++,()=>paints++,()=>paints++);
   const result=run('test',()=>active);active=false;pending.resolve(response({app:{...initial,worker_isolation:'grouped'}}));await result;
   assert.equal(paints,0);

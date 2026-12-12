@@ -2627,8 +2627,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (stillCurrent()) { markConfigurationBehaviorStale(document); }
       return;
     }
+    if (!stillCurrent()) return;
     if (resp.status === 401) { await handleUnauthorized(); return; }
-    if (!resp.ok) { if (stillCurrent()) { markConfigurationBehaviorStale(document); } return; }
+    if (!resp.ok) { markConfigurationBehaviorStale(document); return; }
     let body;
     try { body = await resp.json(); } catch { if (stillCurrent()) { markConfigurationBehaviorStale(document); } return; }
     // The user may have navigated while the refresh was in flight.
@@ -3834,7 +3835,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const rec = settingsSections.scaling;
     if (!app || app.slug !== settingsSlug || (rec.appID != null && rec.appID !== app.id)) return;
     const seq = app.redeploy_seq_launched;
-    if (seq < rec.sequence) return;
+    // A detail read started before the failure can arrive after it.
+    // A repaired pool still reports the outcome for the same sequence.
+    if (!Number.isSafeInteger(seq) || seq < rec.sequence ||
+        (rec.retry?.seq === seq && app.last_redeploy?.seq !== seq)) return;
     rec.sequence = seq;
     const retry = app.can_manage && app.resize_retry_seq > 0 && app.resize_retry_seq === seq;
     const sameTarget = app.replicas === originalScalingSettings.replicas && app.replica_placement === rec.placement;
@@ -3848,8 +3852,8 @@ document.addEventListener('DOMContentLoaded', () => {
         : 'Scaling settings changed. Reload to review the latest target before retrying.';
       if (rec.awaiting) setHidden(status, true);
       rec.awaiting = null;
-    } else if (rec.awaiting && seq >= rec.awaiting) {
-      if (seq > rec.awaiting) {
+    } else if (resizePending(app.slug) && seq >= rec.awaiting.seq) {
+      if (seq > rec.awaiting.seq) {
         status.textContent = 'Newer settings were saved. Reload to review them.';
         rec.awaiting = null;
       } else if (app.last_redeploy?.seq === seq) {
@@ -3865,12 +3869,29 @@ document.addEventListener('DOMContentLoaded', () => {
   function applyingScaling(seq) {
     const rec = settingsSections.scaling;
     rec.sequence = seq;
-    rec.awaiting = seq;
+    rec.awaiting = { seq, revision: settingsRevision };
     rec.retry = null;
     document.getElementById('scaling-retry').hidden = true;
     const status = document.getElementById('scaling-status');
     status.textContent = 'Applying saved scaling settings…';
     setHidden(status, false);
+  }
+
+  function resizePending(slug) {
+    return settingsSlug === slug && settingsSections.scaling.awaiting?.revision === settingsRevision;
+  }
+
+  // The immediate detail read can race the asynchronous resize. Give a
+  // quick resize one more read without holding the form's save lock.
+  async function refreshScalingAfterSave(slug, current) {
+    const rec = settingsSections.scaling;
+    const operation = rec.awaiting;
+    await refreshDetailFleetState(slug, current);
+    const pending = () => current() && rec.awaiting === operation;
+    if (!operation || !pending()) return;
+    window.setTimeout(() => {
+      if (pending() && !rec.saving) return refreshDetailFleetState(slug, pending);
+    }, 500);
   }
 
   async function retryScaling() {
@@ -3921,7 +3942,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!current()) return;
       if (!(result.redeploy_seq > retry.seq)) throw new Error();
       applyingScaling(result.redeploy_seq);
-      await refreshDetailFleetState(slug, current);
+      await refreshScalingAfterSave(slug, current);
     } catch {
       if (!current()) return;
       setHidden(status, true);
@@ -4056,7 +4077,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updateMinWarmWarning(replicas, parseInt(document.getElementById('min-warm-replicas').value, 10) || 0, effectiveIsolation);
     await loadApps();
     if (!current()) return;
-    await refreshDetailFleetState(slug, current);
+    await refreshScalingAfterSave(slug, current);
     if (!current()) return;
     // Isolation is the one saved field the header menu is derived from, and the
     // metrics poller only ever merges status and deploying. Without folding the
@@ -6640,6 +6661,7 @@ document.addEventListener('DOMContentLoaded', () => {
     loadSchedules,
     refreshMemberList,
     refreshGroupAccessList,
+    resizePending,
     // setDetailEnvelope is called by renderOverview in app-detail.js to keep
     // the stored envelope current so onMetrics can refresh the autoscale
     // summary on each 10s poll without a full GET /api/apps/:slug refetch.
