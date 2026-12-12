@@ -425,7 +425,7 @@ func (s *Store) claimNextDeployObligation(appID, deploymentID int64, scoped bool
 		FROM schedule_deploy_obligations o
 		JOIN app_schedules sc ON sc.id = o.schedule_id
 		WHERE o.status = 'pending'
-		  AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= CURRENT_TIMESTAMP)
+		  AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= `+s.deployRetryTime(0)+`)
 		  AND sc.enabled = 1
 		  AND sc.deploy_trigger <> 'never'
 		  AND NOT EXISTS (SELECT 1 FROM apps tomb WHERE tomb.id = sc.app_id AND tomb.status = 'deleting')
@@ -500,6 +500,15 @@ func prefixedDeployObligationColumns(alias string) string {
 	return strings.Join(columns, ", ")
 }
 
+// SQLite's whole-second clock can make a one-second retry eligible almost
+// immediately. Use the same precision when recording and checking the deadline.
+func (s *Store) deployRetryTime(seconds int) string {
+	if s.IsPostgres() {
+		return s.d.nowPlusSeconds(seconds)
+	}
+	return fmt.Sprintf("datetime('now', 'subsec', '+%d seconds')", seconds)
+}
+
 func (s *Store) ReleaseDeployObligation(id int64, cause error) error {
 	msg := ""
 	if cause != nil {
@@ -522,7 +531,7 @@ func (s *Store) ReleaseDeployObligation(id int64, cause error) error {
 	}
 	_, err := s.db.Exec(`
 		UPDATE schedule_deploy_obligations
-		SET status = 'pending', last_error = ?, next_attempt_at = `+s.d.nowPlusSeconds(int(delay/time.Second))+`, updated_at = CURRENT_TIMESTAMP
+		SET status = 'pending', last_error = ?, next_attempt_at = `+s.deployRetryTime(int(delay/time.Second))+`, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND status = 'dispatching'`, msg, id)
 	return err
 }

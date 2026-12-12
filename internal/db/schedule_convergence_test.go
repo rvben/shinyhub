@@ -547,6 +547,17 @@ func TestScheduleConvergence_ReleasedWorkWaitsForDatabaseDeadline(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// SQLite keeps 'now' fixed for a statement, including its triggers. Check
+	// the entire first retry delay even when release falls near a second boundary.
+	if !store.IsPostgres() {
+		if _, err := store.DB().Exec(`CREATE TEMP TRIGGER check_first_retry
+			AFTER UPDATE OF next_attempt_at ON schedule_deploy_obligations
+			WHEN OLD.status = 'dispatching' AND NEW.status = 'pending'
+			  AND NEW.next_attempt_at IS NOT datetime('now', 'subsec', '+1 second')
+			BEGIN SELECT RAISE(ABORT, 'first retry must wait a full second'); END`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := store.ReleaseDeployObligation(claimed.ID, errors.New("retry later")); err != nil {
 		t.Fatal(err)
 	}
