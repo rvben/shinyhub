@@ -365,21 +365,52 @@ func (s *Server) scaleDown(observed *db.App, grace time.Duration, warmOnly bool)
 func (s *Server) scaleDownLocked(app *db.App, rows []*db.Replica, grace time.Duration, persistSize bool) (bool, error) {
 	slug := app.Slug
 	victim := app.Replicas - 1
-	originalDesired := "running"
+	var slot *db.Replica
 	for _, row := range rows {
-		if row.Index == victim && row.DesiredState == db.ReplicaDesiredWarm {
-			originalDesired = db.ReplicaDesiredWarm
+		if row.Index == victim {
+			slot = row
+			break
 		}
+	}
+	if persistSize && slot == nil {
+		return false, fmt.Errorf("scale down %s: missing replica %d", slug, victim)
+	}
+	// Draining is transient, even if an interrupted attempt left it on disk.
+	originalDesired := "running"
+	if slot != nil && slot.DesiredState == db.ReplicaDesiredWarm {
+		originalDesired = db.ReplicaDesiredWarm
+	}
+
+	// Compute placement before stopping anything. The last populated tier
+	// owns the trailing index, and its count must shrink with the pool.
+	placementJSON := app.ReplicaPlacement
+	if placement := app.PlacementMap(); persistSize && len(placement) > 0 {
+		tier := lastPopulatedTier(placement, s.cfg.Runtime.TierOrder())
+		if tier == "" {
+			return false, fmt.Errorf("scale down %s: no populated tier to shrink", slug)
+		}
+		placement[tier]--
+		if placement[tier] == 0 {
+			delete(placement, tier)
+		}
+		b, err := json.Marshal(placement)
+		if err != nil {
+			return false, fmt.Errorf("scale down %s: marshal placement: %w", slug, err)
+		}
+		placementJSON = string(b)
 	}
 
 	if s.proxy != nil {
 		s.proxy.DrainReplica(slug, victim)
 	}
-	// Persist intent before waiting so the dashboard observes draining even on
-	// a single node, and other instances stop admitting new sessions to the slot.
-	if err := s.store.SetReplicaDesiredState(app.ID, victim, "draining"); err != nil {
-		// The local drain remains active if the advisory write fails.
-		slog.Warn("scale down: set desired_state draining", "slug", slug, "index", victim, "err", err)
+	// Other instances need drain intent for routable workers. Parked slots
+	// already reject traffic and must retain warm intent across a restart.
+	parked := slot != nil && slot.DesiredState == db.ReplicaDesiredWarm && (slot.Status == "stopped" || slot.Status == "suspended")
+	if !parked {
+		if err := s.store.SetReplicaDesiredState(app.ID, victim, "draining"); err != nil {
+			// The local drain remains active if the advisory write fails.
+			slog.Warn("scale down: set desired_state draining", "slug", slug, "index", victim, "err", err)
+		}
 	}
 	if s.proxy != nil {
 		s.waitForDrain(slug, victim, grace, s.clusteredFleetWait(app.ID, victim))
@@ -412,37 +443,57 @@ func (s *Server) scaleDownLocked(app *db.App, rows []*db.Replica, grace time.Dur
 	if s.proxy != nil {
 		s.proxy.SetPoolSize(slug, victim)
 	}
-	if err := s.store.DeleteReplica(app.ID, victim); err != nil {
-		return false, fmt.Errorf("scale down %s: delete replica %d: %w", slug, victim, err)
+	if !persistSize {
+		// A manual resize has already persisted the requested size.
+		if err := s.store.DeleteReplica(app.ID, victim); err != nil {
+			return false, fmt.Errorf("scale down %s: delete replica %d: %w", slug, victim, err)
+		}
+		return true, nil
 	}
-
-	// Keep tier placement authoritative: shrink the tier that owns the highest
-	// index (the last populated tier in tier order) so a later full deploy does
-	// not expand from a stale placement map and recreate the removed replica.
-	// victim >= 1 guarantees at least one tier still has a positive count.
-	placement := app.PlacementMap()
-	if len(placement) > 0 && persistSize {
-		tier := lastPopulatedTier(placement, s.cfg.Runtime.TierOrder())
-		if tier == "" {
-			return false, fmt.Errorf("scale down %s: no populated tier to shrink", slug)
+	if err := s.store.CommitScaleDown(slot, placementJSON); err != nil {
+		// The worker is gone. Leave an empty proxy slot for its replacement
+		// and restore the original intent so the watcher can reconcile it.
+		if s.proxy != nil {
+			s.proxy.SetPoolSize(slug, app.Replicas)
 		}
-		placement[tier]--
-		if placement[tier] <= 0 {
-			delete(placement, tier)
+		if repairErr := s.store.RecordFailedScaleDown(context.Background(), slot, originalDesired); repairErr != nil {
+			s.retryScaleDownRepair(slug, slot, originalDesired)
+			err = errors.Join(err, fmt.Errorf("record stopped replica: %w", repairErr))
 		}
-		b, err := json.Marshal(placement)
-		if err != nil {
-			return false, fmt.Errorf("scale down %s: marshal placement: %w", slug, err)
-		}
-		if err := s.store.SetAppPlacement(app.ID, string(b), victim); err != nil {
-			return false, fmt.Errorf("scale down %s: persist placement: %w", slug, err)
-		}
-	} else if persistSize {
-		if err := s.store.UpdateAppReplicas(app.ID, victim); err != nil {
-			return false, fmt.Errorf("scale down %s: update replica count: %w", slug, err)
-		}
+		return false, fmt.Errorf("scale down %s: %w", slug, err)
 	}
 	return true, nil
+}
+
+// A database outage can outlast both the resize and the first recovery write.
+// Retry only the confirmed stop, never the scaling decision.
+func (s *Server) retryScaleDownRepair(slug string, slot *db.Replica, desired string) {
+	ctx := s.generationCtx
+	if ctx == nil {
+		return
+	}
+	s.generationWG.Add(1)
+	safego.Go("scale down repair", func() {
+		defer s.generationWG.Done()
+		for delay := time.Second; ; delay = min(2*delay, time.Minute) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			// A resize can hold a snapshot of this row until its drain finishes.
+			release, ok := s.TryAcquireAppOperation(slug)
+			if !ok {
+				continue
+			}
+			err := s.store.RecordFailedScaleDown(ctx, slot, desired)
+			release()
+			if err == nil {
+				return
+			}
+			slog.Warn("scale down: retry recording stopped replica", "app_id", slot.AppID, "index", slot.Index, "err", err)
+		}
+	})
 }
 
 // cycleResize serves a replica-count-only settings redeploy under the caller's

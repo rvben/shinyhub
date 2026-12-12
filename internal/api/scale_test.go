@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/dbtest"
 	"github.com/rvben/shinyhub/internal/deploy"
+	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/proxy"
 )
@@ -538,6 +540,168 @@ func TestScaleDown_DrainsAndRemovesHighestReplica(t *testing.T) {
 		if r.Index == 1 {
 			t.Errorf("replica row index 1 not deleted after ScaleDown; rows=%+v", reps)
 		}
+	}
+}
+
+func TestScaleDown_PersistFailureRecoversStoppedSlot(t *testing.T) {
+	s, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{MaxReplicas: 8})
+	defer s.Close()
+	rt.serveTraffic = true
+	app := createGenerationTestApp(t, store, "shrink", 2, 16)
+	if rec := deployBareGeneration(t, s, token, app.Slug, "print('v1')", false); rec.Code != http.StatusOK {
+		t.Fatalf("deploy: %d %s", rec.Code, rec.Body.String())
+	}
+	app = enablePoolAutoscale(t, s, app.ID)
+	victim, ok := mgr.GetReplica(app.Slug, 1)
+	if !ok {
+		t.Fatal("missing second worker before scale-down")
+	}
+	// A previous attempt can leave drain intent behind if the server exits
+	// during the wait. Recovery must still request a running replacement.
+	if err := store.SetReplicaDesiredState(app.ID, 1, "draining"); err != nil {
+		t.Fatal(err)
+	}
+	removeFault := installDBFailureTrigger(t, store, dbFailureTrigger{
+		name: "reject_shrink", table: "apps", event: "UPDATE", condition: "NEW.replicas < OLD.replicas",
+	})
+	if changed, err := s.ScaleDown(app, 0); changed || err == nil || !strings.Contains(err.Error(), "injected checkpoint failure") {
+		t.Fatalf("expected rejected scale-down, got changed=%v err=%v", changed, err)
+	}
+	removeFault()
+	rows, err := store.ListReplicas(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := autoscaleSnapshot(t, s, app.ID); got.Replicas != 2 || len(rows) != 2 ||
+		rows[1].Status != "stopped" || rows[1].DesiredState != "running" ||
+		rows[1].PID != nil || rows[1].Port != nil || rows[1].EndpointURL != "" || rows[1].WorkerID != "" {
+		t.Errorf("after failed shrink: replicas=%d rows=%d, want two slots with a stopped, restartable victim", got.Replicas, len(rows))
+		if len(rows) == 2 {
+			t.Logf("victim state: %s/%s", rows[1].Status, rows[1].DesiredState)
+		}
+	}
+	boot := func(_ context.Context, _, _ string, index int) (*deploy.Result, error) {
+		current, err := store.GetServingDeployment(app.ID)
+		if err != nil {
+			return nil, err
+		}
+		p := s.activationDeployParams(autoscaleSnapshot(t, s, app.ID), current)
+		p.AppID = app.ID
+		p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
+		return deploy.RunReplica(p, index)
+	}
+	watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 5}, mgr, s.proxy, store, boot)
+	watcher.SetTryAppOperation(s.TryAcquireAppOperation)
+	watcher.RunOnce()
+	worker, ok := mgr.GetReplica(app.Slug, 1)
+	counts := s.proxy.ReplicaSessionCounts(app.Slug)
+	if !ok || worker.PID == victim.PID || worker.Status != process.StatusRunning || len(counts) != 2 || counts[1] < 0 {
+		t.Errorf("watcher did not restore stopped worker: worker=%+v slots=%v", worker, counts)
+	}
+	runAutoscaleScan(t, s, nil)
+	if got := autoscaleSnapshot(t, s, app.ID); got.Replicas != 1 || got.LastAutoscaleAt == 0 {
+		t.Fatalf("retry: replicas=%d status=%s cooldown=%d", got.Replicas, got.Status, got.LastAutoscaleAt)
+	}
+	if status, body := proxyGenerationBody(s, app.Slug, ""); status != http.StatusOK || body != victim.AppVersion {
+		t.Fatalf("surviving worker: %d %q, want %q", status, body, victim.AppVersion)
+	}
+}
+
+func TestScaleDown_PersistFailureRetriesInterruptedRepair(t *testing.T) {
+	s, app := newAutoscaleScanPool(t, 2)
+	defer s.Close()
+	app = enablePoolAutoscale(t, s, app.ID)
+	allowResize := installDBFailureTrigger(t, s.store, dbFailureTrigger{
+		name: "reject_resize", table: "apps", event: "UPDATE", condition: "NEW.replicas < OLD.replicas",
+	})
+	allowRepair := installDBFailureTrigger(t, s.store, dbFailureTrigger{
+		name: "reject_repair", table: "replicas", event: "UPDATE", condition: "NEW.status = 'stopped'",
+	})
+	if changed, err := s.ScaleDown(app, 0); changed || err == nil || !strings.Contains(err.Error(), "record stopped replica") {
+		t.Fatalf("expected both writes to fail, got changed=%v err=%v", changed, err)
+	}
+	done := make(chan struct{})
+	go func() { s.generationWG.Wait(); close(done) }()
+	// Another resize can be between reading the victim and marking it draining.
+	// A delayed repair must not change its runtime identity under that lock.
+	release := s.acquireDeployLock(app.Slug)
+	allowResize()
+	allowRepair()
+	select {
+	case <-done:
+		release()
+		t.Fatal("repair bypassed the lifecycle lock")
+	case <-time.After(1500 * time.Millisecond):
+		release()
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("repair did not finish after the database recovered")
+	}
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("read interrupted shrink: %d rows, err=%v", len(rows), err)
+	}
+	if rows[1].Status != "stopped" || rows[1].DesiredState != "running" {
+		t.Fatalf("after database recovery: %s/%s, want stopped/running", rows[1].Status, rows[1].DesiredState)
+	}
+}
+
+func TestScaleDown_PersistFailureKeepsWarmIntentAtShutdown(t *testing.T) {
+	s, app, _ := newWarmExpandServer(t, "demo", 2, []int{1}, nil)
+	app = enableWarmRetirement(t, s, app.ID)
+	installDBFailureTrigger(t, s.store, dbFailureTrigger{
+		name: "reject_removal", table: "replicas", event: "DELETE", condition: "OLD.idx = 1",
+	})
+	installDBFailureTrigger(t, s.store, dbFailureTrigger{
+		name: "reject_cleanup", table: "replicas", event: "UPDATE", condition: "NEW.pid IS NULL AND OLD.idx = 1",
+	})
+	changed, err := s.RetireWarmReplica(app)
+	s.Close()
+	if changed || err == nil || !strings.Contains(err.Error(), "record stopped replica") {
+		t.Fatalf("expected rejected retirement and cleanup, got changed=%v err=%v", changed, err)
+	}
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("read interrupted retirement: %d rows, err=%v", len(rows), err)
+	}
+	if rows[1].DesiredState != db.ReplicaDesiredWarm {
+		t.Fatalf("intent left for startup recovery = %q, want warm", rows[1].DesiredState)
+	}
+}
+
+func TestScaleDown_PersistFailurePreservesWarmPlacement(t *testing.T) {
+	for _, fault := range []dbFailureTrigger{
+		{name: "reject_placement", table: "apps", event: "UPDATE", condition: "NEW.replica_placement <> OLD.replica_placement"},
+		{name: "reject_delete", table: "replicas", event: "DELETE", condition: "OLD.idx = 1"},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			s, app, rt := newWarmExpandServer(t, "demo", 2, []int{1}, nil)
+			s.cfg.Runtime.Tiers = []config.TierConfig{{Name: "local", Runtime: "native"}}
+			if err := s.store.SetAppPlacement(app.ID, `{"local":2}`, 2); err != nil {
+				t.Fatal(err)
+			}
+			app = enableWarmRetirement(t, s, app.ID)
+			removeFault := installDBFailureTrigger(t, s.store, fault)
+			if changed, err := s.RetireWarmReplica(app); changed || err == nil || !strings.Contains(err.Error(), "injected checkpoint failure") {
+				t.Fatalf("expected rejected retirement, got changed=%v err=%v", changed, err)
+			}
+			removeFault()
+			got := autoscaleSnapshot(t, s, app.ID)
+			if got.Replicas != 2 || got.PlacementMap()["local"] != 2 {
+				t.Fatalf("partial shrink: replicas=%d placement=%s", got.Replicas, got.ReplicaPlacement)
+			}
+			rows, err := s.store.ListReplicas(app.ID)
+			if err != nil || len(rows) != 2 || rows[1].Status != "stopped" || rows[1].DesiredState != db.ReplicaDesiredWarm {
+				t.Fatalf("parked slot lost: rows=%+v err=%v", rows, err)
+			}
+			runAutoscaleScan(t, s, nil)
+			got = autoscaleSnapshot(t, s, app.ID)
+			if got.Replicas != 1 || got.PlacementMap()["local"] != 1 || len(rt.boosted()) != 0 {
+				t.Fatalf("retry: replicas=%d placement=%s boots=%v", got.Replicas, got.ReplicaPlacement, rt.boosted())
+			}
+		})
 	}
 }
 

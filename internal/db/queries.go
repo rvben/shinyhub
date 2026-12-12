@@ -5469,6 +5469,55 @@ func (s *Store) DeleteReplica(appID int64, index int) error {
 	return nil
 }
 
+// CommitScaleDown removes a stopped trailing slot and shrinks its configured
+// pool together. The caller holds the app operation lock through the stop.
+func (s *Store) CommitScaleDown(slot *Replica, placement string) error {
+	tx, err := s.d.beginWrite(context.Background(), s.rawDB(), 0)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM replicas WHERE `+scaleDownSlot,
+		slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID)
+	if err != nil {
+		return fmt.Errorf("delete replica: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("check replica deletion: %w", err)
+	} else if n != 1 {
+		return errors.New("scale-down replica changed")
+	}
+	res, err = tx.Exec(`UPDATE apps SET replicas = ?, replica_placement = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND replicas = ?`, slot.Index, placement, slot.AppID, slot.Index+1)
+	if err != nil {
+		return fmt.Errorf("persist scale-down: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("check pool resize: %w", err)
+	} else if n != 1 {
+		return errors.New("scale-down pool size changed")
+	}
+	return tx.Commit()
+}
+
+// A slot index can be reused. Neither cleanup nor recovery may touch a
+// replacement that acquired a different deployment or runtime identity.
+const scaleDownSlot = `app_id = ? AND idx = ? AND deployment_id IS NOT DISTINCT FROM ?
+	AND pid IS NOT DISTINCT FROM ? AND port IS NOT DISTINCT FROM ?
+	AND endpoint_url = ? AND worker_id = ?`
+
+// RecordFailedScaleDown keeps the slot available for lifecycle recovery
+// without advertising the stopped worker or waking a parked replica.
+// A late retry is a no-op if the slot has been removed or replaced.
+func (s *Store) RecordFailedScaleDown(ctx context.Context, slot *Replica, desired string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE replicas SET status = 'stopped', desired_state = ?,
+		pid = NULL, port = NULL, endpoint_url = '', worker_id = '', updated_at = `+s.d.nowEpoch()+`
+		WHERE `+scaleDownSlot+` AND status = ? AND desired_state IN ('draining', ?)`,
+		desired, slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port,
+		slot.EndpointURL, slot.WorkerID, slot.Status, slot.DesiredState)
+	return err
+}
+
 // SetReplicaDesiredState updates the desired_state column for a single replica
 // row identified by (app_id, idx). It is used by the distributed scale-down
 // path to record drain intent before the stop, so other instances' pool syncers
