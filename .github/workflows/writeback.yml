@@ -1,0 +1,65 @@
+name: Go cache writeback experiment
+
+on:
+  workflow_dispatch:
+    inputs:
+      cache:
+        description: Existing main test-race cache suffix (run ID and attempt, separated by a hyphen)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Compare the same commit and immutable cache on fresh hosted machines.
+# Restore only, so samples cannot replace a production cache or seed each other.
+jobs:
+  race:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        mode: [default, delayed]
+    name: Race ${{ matrix.sample }} (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Record the runner and configure writeback
+        id: setup
+        env:
+          MODE: ${{ matrix.mode }}
+          RUNNER_TYPE: ${{ runner.environment }}
+          CACHE_SUFFIX: ${{ inputs.cache }}
+        run: make -f scripts/ci-writeback.mk prepare
+
+      - name: Restore the same race cache
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.setup.outputs.gomodcache }}
+            ${{ steps.setup.outputs.gocache }}
+          key: go-Linux-test-race-${{ hashFiles('go.mod', 'go.sum') }}-${{ inputs.cache }}
+          fail-on-cache-miss: true
+
+      - name: Verify the exact cache and record extraction counters
+        env:
+          EXACT_HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: make -f scripts/ci-writeback.mk restored
+
+      - name: Test every package except internal/api
+        run: make test-race-non-api
+
+      - name: Record final counters
+        if: always()
+        run: make -f scripts/ci-writeback.mk counters

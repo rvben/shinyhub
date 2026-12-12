@@ -33,3 +33,11 @@ fi
 if [ "$moved" -eq 0 ]; then
   echo "ci-apt-sources: no packages.microsoft.com source configured"
 fi
+
+# apt also refreshes localised descriptions, software centre and shell
+# suggestions. Package installs, including Playwright, only need the indexes.
+sudo tee /etc/apt/apt.conf.d/99ci-indexes >/dev/null <<'APT'
+Acquire::Languages "none";
+Acquire::IndexTargets::deb::DEP-11::DefaultEnabled "false";
+Acquire::IndexTargets::deb::CNF::DefaultEnabled "false";
+APT
