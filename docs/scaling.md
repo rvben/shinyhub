@@ -332,9 +332,11 @@ process is already listening.
 
 ### What it does
 
-- **Idle floor.** When the watcher would normally stop all replicas, it stops
-  only enough to bring the pool down to `min_warm_replicas`. Those replicas stay
-  alive and accepting connections.
+- **Idle floor.** The watcher keeps `min_warm_replicas` workers accepting
+  connections and parks the rest without changing the configured replica count.
+  Before suspending or stopping a worker, ShinyHub records the drain so other
+  routers can stop sending new sessions to it. If that write fails, the worker
+  stays in service. Existing sessions have until the drain deadline to finish.
 - **Instant first response.** A user hitting a warm idle app skips the loading
   page entirely. Burst traffic re-expands the pool to full capacity (up to
   `replicas`) through the same admission logic as a running app; a single

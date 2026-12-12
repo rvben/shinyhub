@@ -1977,8 +1977,27 @@ func (w *Watcher) retryWorkerDrain(app *db.App, slot *db.Replica) {
 			continue
 		}
 		rt := mgr.RuntimeForTier(r.Tier)
-		if live, ok := mgr.GetReplica(fresh.Slug, r.Index); ok {
-			retryDrainPublication(store, mgr, prx, fresh, r, live)
+		if live, stopping, exited := mgr.ReplicaDrainSnapshot(fresh.Slug, r.Index, w.pendingStopRetryBudget()); live != nil {
+			if live.WorkerID != r.WorkerID || live.DeploymentID != *r.DeploymentID || live.AppID != fresh.ID {
+				return
+			}
+			if stopping == 0 {
+				retryDrainPublication(store, mgr, prx, fresh, r, live)
+				return
+			}
+			// A stop can outlast its grace period. Keep the route draining
+			// until the monitor proves exit, even if status still says running.
+			if !exited {
+				return
+			}
+			if err := store.RecoverReplicaDrain(r, fresh.Replicas, true, ""); err != nil {
+				slog.Warn("watcher: record drained worker exit", "slug", fresh.Slug, "idx", r.Index, "err", err)
+				return
+			}
+			prx.DeregisterReplicaIfIdentity(fresh.Slug, r.Index, live.EndpointURL, live.DeploymentID)
+			if err := mgr.StopReplicaIncarnationWithin(fresh.Slug, r.Index, stopping, w.pendingStopRetryBudget()); err != nil && !errors.Is(err, process.ErrIncarnationGone) {
+				slog.Warn("watcher: clean up drained worker", "slug", fresh.Slug, "idx", r.Index, "err", err)
+			}
 			return
 		}
 		if lister, ok := rt.(ContainerLister); ok && r.Provider == "docker" {
@@ -2004,8 +2023,7 @@ func (w *Watcher) retryWorkerDrain(app *db.App, slot *db.Replica) {
 // A pool sync can drop the adopted route or restore its old token while
 // publication is pending. Never overwrite another deployment or a new target.
 func retryDrainPublication(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, app *db.App, r *db.Replica, live *process.ProcessInfo) {
-	if live.Status != process.StatusRunning || live.WorkerID != r.WorkerID ||
-		live.DeploymentID != *r.DeploymentID || live.EndpointURL == "" || live.AppID != app.ID {
+	if live.Status != process.StatusRunning || live.EndpointURL == "" {
 		return
 	}
 	target := prx.ReplicaTargetURL(app.Slug, r.Index)

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
+	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/proxy"
 )
@@ -60,6 +63,268 @@ func (r *recordingRuntime) stoppedPIDs() []int {
 	out := make([]int, len(r.pids))
 	copy(out, r.pids)
 	return out
+}
+
+// Use a real manager entry and its matching durable identity for drain and
+// rollback tests. The floor worker is outside the operation.
+func newIdlePool(t *testing.T, rt process.Runtime) (*Server, *db.App, *process.ProcessInfo) {
+	t.Helper()
+	s, app := newScaleTestServer(t, "idle", 2, &config.Config{})
+	s.SetCluster("owner")
+	s.manager.RegisterRuntime("default", rt)
+	t.Cleanup(func() { s.Close(); _ = s.manager.Stop(app.Slug) })
+	dep, err := s.store.GetServingDeployment(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.manager.Start(process.StartParams{
+		Slug: app.Slug, AppID: app.ID, DeploymentID: dep.ID, Index: 1, Tier: "default",
+		Dir: dep.BundleDir, Command: []string{"sleep", "60"}, Port: 19302,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.proxy.SetPoolSize(app.Slug, 2)
+	if err := s.proxy.RegisterReplica(app.Slug, 1, info.EndpointURL, nil, dep.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.UpsertReplica(db.UpsertReplicaParams{
+		AppID: app.ID, Index: 1, Status: "running", DesiredState: "running", PID: &info.PID, Port: &info.Port,
+		WorkerID: info.WorkerID, Provider: info.Provider, Tier: info.Tier, DeploymentID: &dep.ID, EndpointURL: info.EndpointURL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s, app, info
+}
+
+// A peer can accept a session between the idle check and the drain.
+func TestWarmShrinkRejectedDrainKeepsServing(t *testing.T) {
+	for _, freeze := range []bool{false, true} {
+		t.Run(fmt.Sprintf("freeze=%t", freeze), func(t *testing.T) {
+			var rt process.Runtime = process.NewNativeRuntime()
+			if freeze {
+				rt = &retirementSnapshotter{NativeRuntime: process.NewNativeRuntime()}
+			}
+			s, app, info := newIdlePool(t, rt)
+			peer := &Server{proxy: proxy.New()}
+			peer.proxy.SetPoolSize(app.Slug, 2)
+			peer.proxy.SetPoolAppID(app.Slug, app.ID)
+			syncer := proxy.NewPoolSyncer(peer.proxy, s.store, drainTransport{}, slog.Default(), false)
+			syncer.RunOnce(t.Context())
+			conn, check := resizeSession(t, peer, app.Slug, 1)
+			endpoint := peer.proxy.ReplicaTargetURL(app.Slug, 1)
+			if err := s.proxy.RegisterReplica(app.Slug, 1, endpoint, nil, info.DeploymentID); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.store.UpdateReplicaEndpoint(app.ID, 1, endpoint); err != nil {
+				t.Fatal(err)
+			}
+			flush := func() {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				proxy.NewSessionReporter(peer.proxy, s.store, "peer", nil).Run(ctx)
+			}
+			flush()
+			if s.clusteredFleetWait(app.ID, 1)() {
+				t.Fatal("missing peer session")
+			}
+			allow := installDBFailureTrigger(t, s.store, dbFailureTrigger{name: "deny_idle_drain", table: "replicas", event: "UPDATE", condition: "NEW.idx=1 AND NEW.desired_state='draining'"})
+			changed, err := s.WarmShrink(app.Slug, 1, 50*time.Millisecond)
+			allow()
+			if changed || err == nil || !strings.Contains(err.Error(), "injected checkpoint failure") {
+				t.Errorf("rejected drain: changed=%v err=%v", changed, err)
+			}
+			worker, ok := s.manager.GetReplica(app.Slug, 1)
+			if !ok || worker.Status != process.StatusRunning || worker.PID != info.PID {
+				t.Errorf("worker changed with active peer session: %+v", worker)
+			}
+			if s.proxy.ReplicaTargetURL(app.Slug, 1) != endpoint || s.proxy.IsDraining(app.Slug, 1) {
+				t.Error("owner route lost")
+			}
+			rows, err := s.store.ListReplicas(app.ID)
+			if err != nil || len(rows) != 2 || rows[1].Status != "running" || rows[1].DesiredState != "running" {
+				t.Fatalf("replica no longer serving: rows=%+v err=%v", rows, err)
+			}
+			syncer.RunOnce(t.Context())
+			check()
+			done := make(chan error, 1)
+			go func() {
+				changed, err := s.WarmShrink(app.Slug, 1, 5*time.Second)
+				if err == nil && !changed {
+					err = errors.New("retry did not park a worker")
+				}
+				done <- err
+			}()
+			waitResize(t, func() bool { return s.proxy.IsDraining(app.Slug, 1) })
+			syncer.RunOnce(t.Context())
+			if !peer.proxy.IsDraining(app.Slug, 1) {
+				t.Error("peer missed committed drain")
+			}
+			check()
+			_ = conn.Close()
+			waitResize(t, func() bool { return peer.proxy.ReplicaSessionCounts(app.Slug)[1] == 0 })
+			flush()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("retry did not finish after peer drained")
+			}
+		})
+	}
+}
+
+func TestWarmShrinkFailedParkRestoresCapacity(t *testing.T) {
+	s, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{MaxReplicas: 8})
+	rt.serveTraffic = true
+	app := createGenerationTestApp(t, store, "park", 2, 16)
+	t.Cleanup(func() { s.Close(); _ = mgr.Stop(app.Slug) })
+	if rec := deployBareGeneration(t, s, token, app.Slug, "print('v1')", false); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body.String())
+	}
+	app = enablePoolAutoscale(t, s, app.ID)
+	victim, ok := mgr.GetReplica(app.Slug, 1)
+	if !ok {
+		t.Fatal("missing second worker")
+	}
+	allow := installDBFailureTrigger(t, store, dbFailureTrigger{name: "deny_park", table: "replicas", event: "UPDATE", condition: "NEW.desired_state='warm'"})
+	if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); changed || err == nil || !strings.Contains(err.Error(), "injected checkpoint failure") {
+		t.Fatalf("expected rejected park, got %v %v", changed, err)
+	}
+	allow()
+	if _, ok := mgr.GetReplica(app.Slug, 1); ok {
+		t.Fatal("worker never stopped")
+	}
+	runScaleRecoveryWatcher(t, s, app)
+	worker, ok := mgr.GetReplica(app.Slug, 1)
+	if !ok || worker.PID == victim.PID || worker.Status != process.StatusRunning || s.proxy.ReplicaTargetURL(app.Slug, 1) != worker.EndpointURL {
+		t.Fatalf("watcher did not restore stopped worker: %+v", worker)
+	}
+}
+
+func TestWarmShrinkFailedParkThawsWorker(t *testing.T) {
+	rt := &retirementSnapshotter{NativeRuntime: process.NewNativeRuntime()}
+	s, app, info := newIdlePool(t, rt)
+	allow := installDBFailureTrigger(t, s.store, dbFailureTrigger{name: "deny_park", table: "replicas", event: "UPDATE", condition: "NEW.desired_state='warm'"})
+	if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); changed || err == nil || !strings.Contains(err.Error(), "injected checkpoint failure") {
+		t.Fatalf("expected rejected park, got %v %v", changed, err)
+	}
+	allow()
+	worker, ok := s.manager.GetReplica(app.Slug, 1)
+	if !ok || worker.PID != info.PID || worker.Status != process.StatusRunning || rt.resumes != 1 {
+		t.Errorf("frozen worker not restored: %+v resumes=%d", worker, rt.resumes)
+	}
+	if s.proxy.ReplicaTargetURL(app.Slug, 1) != info.EndpointURL || s.proxy.IsDraining(app.Slug, 1) {
+		t.Error("original route not restored")
+	}
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 || rows[1].Status != "running" || rows[1].DesiredState != "running" {
+		t.Errorf("serving intent not restored: %v %v", rows, err)
+	}
+}
+
+func TestWarmShrinkPreservesReplacementDuringStop(t *testing.T) {
+	rt := newDrainingCheckRuntime()
+	s, app, _ := newIdlePool(t, rt)
+	const replacement = "http://127.0.0.1:19303"
+	rt.onSignal = func() {
+		if err := s.store.UpsertReplica(db.UpsertReplicaParams{AppID: app.ID, Index: 1, Status: "running", DesiredState: "running", WorkerID: "replacement", EndpointURL: replacement}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.proxy.RegisterReplica(app.Slug, 1, replacement, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); changed || err == nil {
+		t.Errorf("stale shrink succeeded: %v %v", changed, err)
+	}
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 || rows[1].WorkerID != "replacement" || rows[1].Status != "running" || s.proxy.ReplicaTargetURL(app.Slug, 1) != replacement {
+		t.Errorf("replacement lost: %v %v route=%q", rows, err, s.proxy.ReplicaTargetURL(app.Slug, 1))
+	}
+}
+
+// Signal delivery does not prove that the worker has exited.
+type lateParkExit struct {
+	*drainingCheckRuntime
+	offline   bool
+	signalled chan struct{}
+}
+
+func (r lateParkExit) Signal(process.RunHandle, syscall.Signal) error {
+	select {
+	case <-r.signalled:
+	default:
+		close(r.signalled)
+	}
+	return nil
+}
+
+func (r lateParkExit) Wait(ctx context.Context, h process.RunHandle) error {
+	if r.offline {
+		<-r.signalled
+		select {
+		case <-r.exited:
+			return nil
+		default:
+			return errors.New("worker unreachable")
+		}
+	}
+	return r.drainingCheckRuntime.Wait(ctx, h)
+}
+
+func TestWarmShrinkWaitsForExitProof(t *testing.T) {
+	for _, offline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("offline=%t", offline), func(t *testing.T) {
+			rt := lateParkExit{newDrainingCheckRuntime(), offline, make(chan struct{})}
+			s, app, info := newIdlePool(t, rt)
+			s.manager.SetStopGrace(10 * time.Millisecond)
+			t.Cleanup(func() { rt.exitOnce.Do(func() { close(rt.exited) }) })
+			if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); changed || !errors.Is(err, process.ErrStopUnconfirmed) {
+				t.Fatalf("expected unconfirmed stop, got %v %v", changed, err)
+			}
+			watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 5}, s.manager, s.proxy, s.store, nil)
+			watcher.SetTryAppOperation(s.TryAcquireAppOperation)
+			watcher.RunOnce()
+			rows, err := s.store.ListReplicas(app.ID)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("replicas: %v %v", rows, err)
+			}
+			if rows[1].DesiredState != "draining" || rows[1].WorkerID != info.WorkerID || !s.proxy.IsDraining(app.Slug, 1) {
+				t.Errorf("unconfirmed stop: %s/%s draining=%t", rows[1].Status, rows[1].DesiredState, s.proxy.IsDraining(app.Slug, 1))
+			}
+			rt.exitOnce.Do(func() { close(rt.exited) })
+			waitResize(t, func() bool {
+				live, ok := s.manager.GetReplica(app.Slug, 1)
+				return !ok || live.Status == process.StatusStopped
+			})
+			watcher.RunOnce()
+			rows, err = s.store.ListReplicas(app.ID)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("replicas: %v %v", rows, err)
+			}
+			if rows[1].Status != "stopped" || rows[1].DesiredState != "running" || s.proxy.ReplicaTargetURL(app.Slug, 1) != "" {
+				t.Errorf("after exit: %s/%s route=%q", rows[1].Status, rows[1].DesiredState, s.proxy.ReplicaTargetURL(app.Slug, 1))
+			}
+		})
+	}
+}
+
+func TestWarmShrinkLeavesManualResizeAlone(t *testing.T) {
+	s, app := newScaleTestServer(t, "idle", 2, &config.Config{})
+	defer s.Close()
+	if err := s.store.UpdateAppReplicas(app.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); changed || err != nil {
+		t.Errorf("idle operation took over a manual shrink: %v %v", changed, err)
+	}
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 || rows[1].DesiredState != "running" {
+		t.Errorf("manual retry lost its slot: rows=%v err=%v", rows, err)
+	}
 }
 
 // TestWarmShrink_DrainsToFloor proves WarmShrink drains every running replica

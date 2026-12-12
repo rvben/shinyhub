@@ -13,17 +13,9 @@ import (
 	"github.com/rvben/shinyhub/internal/proxy"
 )
 
-// WarmShrink drains and stops every running replica above floor, marking the
-// rows desired_state='warm' so reconcile, recovery, and warm-expansion can
-// distinguish them from crash-stopped and manually-stopped replicas.
-// app.Replicas is not touched: configured capacity is immutable here; only
-// runtime state changes. Runs under the per-slug deploy lock, serializing
-// against deploys, ScaleDown, and restarts.
-//
-// Returns (false, nil) when the app is not running/degraded, or when nothing
-// above the (replica-clamped) floor is running. On a partial failure the loop
-// stops and returns the error; rows already written as stopped/warm survive so
-// a re-run can complete idempotently.
+// WarmShrink parks serving workers above the idle floor without changing
+// configured capacity. The app lock serializes idle work with deploys and
+// resizes. A failed step leaves earlier parked slots intact for the next tick.
 func (s *Server) WarmShrink(slug string, floor int, grace time.Duration) (bool, error) {
 	release := s.acquireDeployLock(slug)
 	defer release()
@@ -60,119 +52,22 @@ func (s *Server) WarmShrink(slug string, floor int, grace time.Duration) (bool, 
 		return false, fmt.Errorf("warm shrink %s: list replicas: %w", slug, err)
 	}
 
-	// Collect running victims: indices >= effectiveFloor whose current status is
-	// running. Already-stopped/warm rows from a prior cycle are left untouched.
-	type victim struct {
-		index int
-		rep   *db.Replica
-	}
-	var victims []victim
-	for _, r := range reps {
-		if r.Index >= effectiveFloor && r.Status == "running" {
-			victims = append(victims, victim{index: r.Index, rep: r})
+	// ListReplicas is ordered by index. Drain from the end of the pool.
+	// Extra slots and in-progress drains belong to resize reconciliation.
+	changed := false
+	for i := len(reps) - 1; i >= 0; i-- {
+		slot := reps[i]
+		if slot.Index < effectiveFloor || slot.Index >= app.Replicas ||
+			slot.Status != db.ReplicaStatusRunning || slot.DesiredState != "running" {
+			continue
 		}
+		if err := s.parkReplica(app, slot, grace); err != nil {
+			return false, fmt.Errorf("warm shrink %s: replica %d: %w", slug, slot.Index, err)
+		}
+		changed = true
 	}
-	if len(victims) == 0 {
+	if !changed {
 		return false, nil
-	}
-
-	// Drain and stop in descending order so the highest index goes first.
-	// Descending order mirrors ScaleDown's single-victim pattern and ensures
-	// the proxy pool drains from the trailing end toward the floor.
-	for i := len(victims) - 1; i >= 0; i-- {
-		v := victims[i]
-		idx := v.index
-
-		if s.proxy != nil {
-			s.proxy.DrainReplica(slug, idx)
-		}
-		// In clustered mode, persist the drain intent to the DB immediately after
-		// the local CAS so remote pool syncers observe it and stop routing new
-		// sessions to this slot before the drain wait completes. Mirrors
-		// ScaleDown's pre-drain write exactly.
-		if s.clustered {
-			if err := s.store.SetReplicaDesiredState(app.ID, idx, "draining"); err != nil {
-				// Advisory for remote instances; local drain and stop proceed.
-				slog.Warn("warm shrink: set desired_state draining", "slug", slug, "index", idx, "err", err)
-			}
-		}
-		if s.proxy != nil {
-			s.waitForDrain(slug, idx, grace, s.clusteredFleetWait(app.ID, idx))
-		}
-
-		// Park the victim. Prefer a warm-wake freeze (SIGSTOP + reclaim to swap) so a
-		// later expansion thaws it in ~ms instead of cold-booting; fall back to a
-		// full Stop when the runtime cannot snapshot or too little RAM was reclaimed.
-		// Either way the slot is recorded desired_state='warm'.
-		victimStatus := "stopped"
-		if s.manager != nil {
-			frozen, suspErr := s.manager.SuspendReplica(slug, idx)
-			switch {
-			case frozen:
-				victimStatus = "suspended"
-			default:
-				if suspErr != nil && !errors.Is(suspErr, process.ErrRuntimeNotSnapshotter) {
-					// A real suspend error (not "runtime can't snapshot"): log and stop,
-					// which always frees the replica's RAM.
-					slog.Warn("warm shrink: suspend failed; stopping instead", "slug", slug, "index", idx, "err", suspErr)
-				}
-				if stopErr := s.manager.StopReplica(slug, idx); stopErr != nil {
-					if !errors.Is(stopErr, process.ErrReplicaNotFound) {
-						// A genuine stop failure: the replica may still be running.
-						// Undrain it so it resumes serving, and in clustered mode revert
-						// the desired_state row so remote syncers restore full routing.
-						// Rows already written as stopped/warm in earlier loop iterations
-						// survive; a re-run skips them and retries the remaining victims.
-						if s.proxy != nil {
-							s.proxy.UndrainReplica(slug, idx)
-						}
-						if s.clustered {
-							if rerr := s.store.SetReplicaDesiredState(app.ID, idx, "running"); rerr != nil {
-								slog.Warn("warm shrink: revert desired_state running", "slug", slug, "index", idx, "err", rerr)
-							}
-						}
-						return false, fmt.Errorf("warm shrink %s: stop replica %d: %w", slug, idx, stopErr)
-					}
-					// ErrReplicaNotFound is benign: the process was already gone.
-					slog.Warn("warm shrink: stop replica not found", "slug", slug, "index", idx, "err", stopErr)
-				}
-			}
-		}
-
-		// Deregister the proxy slot for this victim. ScaleDown relies on
-		// SetPoolSize to implicitly truncate trailing slots, but WarmShrink does
-		// not shrink the pool size (app.Replicas is unchanged, and the pool must
-		// keep its slots so a later warm-expansion can register new backends at
-		// the same indices without resizing). We use DeregisterReplicaIfTarget to
-		// null out only the slot that belonged to this victim.
-		if s.proxy != nil {
-			url := s.proxy.ReplicaTargetURL(slug, idx)
-			if url != "" {
-				s.proxy.DeregisterReplicaIfTarget(slug, idx, url)
-			}
-		}
-
-		// Persist the parked state (stopped or suspended) with desired_state='warm'.
-		// Preserve the row's existing metadata (PID, port, provider, tier, version,
-		// deployment ID) so the row stays a faithful record of what was running:
-		// expansion thaws a 'suspended' row by PID/port and cold-boots a 'stopped'
-		// one, and recovery uses the PID to clean up a frozen process after a crash.
-		if err := s.store.UpsertReplica(db.UpsertReplicaParams{
-			AppID:        app.ID,
-			Index:        idx,
-			PID:          v.rep.PID,
-			Port:         v.rep.Port,
-			Status:       victimStatus,
-			Provider:     v.rep.Provider,
-			Tier:         v.rep.Tier,
-			EndpointURL:  v.rep.EndpointURL,
-			WorkerID:     v.rep.WorkerID,
-			AppVersion:   v.rep.AppVersion,
-			DesiredState: db.ReplicaDesiredWarm,
-			DeploymentID: v.rep.DeploymentID,
-		}); err != nil {
-			return false, fmt.Errorf("warm shrink %s: upsert replica %d: %w", slug, idx, err)
-		}
 	}
 
 	// Single audit event after the whole batch completes.
@@ -184,6 +79,64 @@ func (s *Server) WarmShrink(slug string, floor int, grace time.Duration) (bool, 
 	})
 
 	return true, nil
+}
+
+func (s *Server) parkReplica(app *db.App, slot *db.Replica, grace time.Duration) error {
+	if s.manager == nil {
+		return errors.New("process manager unavailable")
+	}
+	slug, index := app.Slug, slot.Index
+	var target string
+	var deployment int64
+	if s.proxy != nil {
+		target = s.proxy.ReplicaTargetURL(slug, index)
+		deployment = s.proxy.ReplicaDeploymentID(slug, index)
+	}
+	if err := s.drainReplica(app, slot, grace); err != nil {
+		return err
+	}
+
+	incarnation, _, _ := s.manager.ReplicaIncarnation(slug, index)
+	frozen, err := s.manager.SuspendReplica(slug, index)
+	if !frozen {
+		if err != nil && !errors.Is(err, process.ErrRuntimeNotSnapshotter) && !errors.Is(err, process.ErrReplicaNotFound) {
+			slog.Warn("warm shrink: suspend failed, stopping replica", "slug", slug, "index", index, "err", err)
+		}
+		if err := s.stopDrainedReplica(app, slot); err != nil {
+			return err
+		}
+	}
+
+	drain := *slot
+	drain.DesiredState = "draining"
+	err = s.store.ParkReplica(&drain, app.Replicas, frozen)
+	if err != nil && frozen {
+		// Keep the original route attached until parking commits. If the
+		// write fails, thaw the same worker before allowing traffic again.
+		if current, _, ok := s.manager.ReplicaIncarnation(slug, index); !ok || current != incarnation {
+			return err
+		}
+		_, resumeErr := s.manager.Resume(slug, index)
+		if resumeErr == nil {
+			rollback := s.store.RecoverReplicaDrain(&drain, app.Replicas, false, slot.EndpointURL)
+			if rollback == nil && s.proxy != nil {
+				s.proxy.UndrainReplica(slug, index)
+			}
+			return errors.Join(err, rollback)
+		}
+		err = errors.Join(err, resumeErr)
+		if stopErr := s.manager.StopReplicaIncarnation(slug, index, incarnation); stopErr != nil {
+			return errors.Join(err, stopErr)
+		}
+	}
+	if target != "" {
+		s.proxy.DeregisterReplicaIfIdentity(slug, index, target, deployment)
+	}
+	if err != nil {
+		// A confirmed exit without a parked row needs a replacement.
+		return s.recordStoppedReplica(slug, &drain, "running", err)
+	}
+	return nil
 }
 
 // warmVictim is an index + its DB row, used by the shared boot loop.

@@ -2689,14 +2689,34 @@ func (m *Manager) AllForSlug(slug string) []*ProcessInfo {
 
 // GetReplica returns a snapshot of the ProcessInfo for a specific replica.
 func (m *Manager) GetReplica(slug string, index int) (*ProcessInfo, bool) {
+	info, _, _ := m.ReplicaDrainSnapshot(slug, index, 0)
+	return info, info != nil
+}
+
+// ReplicaDrainSnapshot reads the occupant and stop progress together. A
+// signalled worker can still report running until its exit monitor finishes.
+// A nonzero stopping incarnation identifies the exact worker to clean up.
+// A positive budget permits a second Wait if the monitor lost contact.
+func (m *Manager) ReplicaDrainSnapshot(slug string, index int, budget time.Duration) (info *ProcessInfo, stopping uint64, exited bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	pool := m.entries[m.activePoolKeyLocked(slug)]
-	if index >= len(pool) || pool[index] == nil {
-		return nil, false
+	if index < 0 || index >= len(pool) || pool[index] == nil {
+		m.mu.Unlock()
+		return nil, 0, false
 	}
-	snap := *pool[index].info
-	return &snap, true
+	e := pool[index]
+	snap := *e.info
+	if !e.stopped {
+		m.mu.Unlock()
+		return &snap, 0, false
+	}
+	stopping, exited = e.incarnation, e.exitObserved
+	handle, tier, done := e.handle, e.tier, e.done
+	m.mu.Unlock()
+	if budget > 0 && !exited && monitorDone(done) {
+		exited = m.awaitExitProof(m.runtimeFor(tier), handle, done, e, budget)
+	}
+	return &snap, stopping, exited
 }
 
 // HoldsLiveProcess reports whether any process of slug, in any pool (active,

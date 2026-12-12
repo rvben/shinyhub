@@ -859,11 +859,15 @@ func TestScaleDownLiveDrainRetriesRoutePublication(t *testing.T) {
 
 func TestScaleDownRemoteRecoveryAfterInterruptedRepair(t *testing.T) {
 	for _, rolled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("rolled=%t", rolled), func(t *testing.T) { testInterruptedRemoteShrink(t, rolled) })
+		t.Run(fmt.Sprintf("rolled=%t", rolled), func(t *testing.T) { testInterruptedRemoteShrink(t, rolled, false) })
 	}
 }
 
-func testInterruptedRemoteShrink(t *testing.T, rolled bool) {
+func TestWarmShrinkRemoteRecoveryAfterInterruptedPark(t *testing.T) {
+	testInterruptedRemoteShrink(t, false, true)
+}
+
+func testInterruptedRemoteShrink(t *testing.T, rolled, idle bool) {
 	s, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{MaxReplicas: 8})
 	rt.serveTraffic = true
 	rt.provider = "remote_docker"
@@ -905,7 +909,14 @@ func testInterruptedRemoteShrink(t *testing.T, rolled bool) {
 	allowRepair := installDBFailureTrigger(t, store, dbFailureTrigger{
 		name: "reject_repair", table: "replicas", event: "UPDATE", condition: "NEW.status = 'stopped'",
 	})
-	changed, err := s.ScaleDown(app, 0)
+	var changed bool
+	var err error
+	if idle {
+		s.SetCluster("owner")
+		changed, err = s.WarmShrink(app.Slug, 1, 30*time.Second)
+	} else {
+		changed, err = s.ScaleDown(app, 0)
+	}
 	s.Close()
 	allowResize()
 	allowRepair()

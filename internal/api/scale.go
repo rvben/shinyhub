@@ -437,12 +437,15 @@ func drainRollbackState(slot *db.Replica) string {
 	return "running"
 }
 
-// drainAndStopReplica publishes intent before changing any routes. Parked
+func parkedReplica(slot *db.Replica) bool {
+	return slot.DesiredState == db.ReplicaDesiredWarm && (slot.Status == "stopped" || slot.Status == "suspended")
+}
+
+// drainReplica publishes intent before changing any routes. Parked
 // slots already reject traffic and retain warm intent across a restart.
-func (s *Server) drainAndStopReplica(app *db.App, slot *db.Replica, grace time.Duration) error {
+func (s *Server) drainReplica(app *db.App, slot *db.Replica, grace time.Duration) error {
 	slug, index := app.Slug, slot.Index
-	parked := slot.DesiredState == db.ReplicaDesiredWarm && (slot.Status == "stopped" || slot.Status == "suspended")
-	if !parked {
+	if !parkedReplica(slot) {
 		if err := s.store.BeginReplicaDrain(slot, app.Replicas); err != nil {
 			return err
 		}
@@ -451,6 +454,18 @@ func (s *Server) drainAndStopReplica(app *db.App, slot *db.Replica, grace time.D
 		s.proxy.DrainReplica(slug, index)
 		s.waitForDrain(slug, index, grace, s.clusteredFleetWait(app.ID, index))
 	}
+	return nil
+}
+
+func (s *Server) drainAndStopReplica(app *db.App, slot *db.Replica, grace time.Duration) error {
+	if err := s.drainReplica(app, slot, grace); err != nil {
+		return err
+	}
+	return s.stopDrainedReplica(app, slot)
+}
+
+func (s *Server) stopDrainedReplica(app *db.App, slot *db.Replica) error {
+	slug, index := app.Slug, slot.Index
 	if s.manager == nil {
 		return nil
 	}
@@ -463,12 +478,16 @@ func (s *Server) drainAndStopReplica(app *db.App, slot *db.Replica, grace time.D
 		}
 		return nil
 	}
+	if errors.Is(err, process.ErrStopUnconfirmed) {
+		// A signal was delivered. Keep the route draining until exit is proven.
+		return err
+	}
 	if err != nil {
 		// A managed worker that refused to stop can still serve.
 		if s.proxy != nil {
 			s.proxy.UndrainReplica(slug, index)
 		}
-		if !parked {
+		if !parkedReplica(slot) {
 			if rollbackErr := s.store.SetReplicaDesiredState(app.ID, index, drainRollbackState(slot)); rollbackErr != nil {
 				return errors.Join(err, rollbackErr)
 			}

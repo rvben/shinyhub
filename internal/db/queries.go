@@ -5627,6 +5627,19 @@ func (s *Store) BeginReplicaDrain(slot *Replica, target int) error {
 	return s.changeReplicaDrain(slot, target, "desired_state = 'draining'")
 }
 
+// ParkReplica commits the drain only if the original worker still owns the
+// slot. Keep its identity and deployment metadata for thaw and recovery.
+func (s *Store) ParkReplica(slot *Replica, target int, frozen bool) error {
+	if slot.Index >= target || slot.Status != ReplicaStatusRunning || slot.DesiredState != "draining" {
+		return errors.New("not an in-pool drain")
+	}
+	status := "stopped"
+	if frozen {
+		status = ReplicaStatusSuspended
+	}
+	return s.changeReplicaDrain(slot, target, "desired_state = 'warm', status = ?, updated_at = "+s.d.nowEpoch(), status)
+}
+
 // RecoverReplicaDrain restores an interrupted drain inside the saved pool.
 // Only a confirmed exit releases the runtime identity for replacement.
 func (s *Store) RecoverReplicaDrain(slot *Replica, target int, stopped bool, endpoint string) error {
