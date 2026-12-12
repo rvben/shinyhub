@@ -3,6 +3,7 @@ package backup
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/config"
@@ -146,5 +147,36 @@ func TestCreate_FencesConcurrentDeployDuringSnapshotWalk(t *testing.T) {
 	}
 	if err := Verify(archive); err != nil {
 		t.Errorf("Verify on archive produced under simulated concurrent deploy pressure: %v", err)
+	}
+}
+
+func TestCreateDetectsReplacedStorageDuringSnapshot(t *testing.T) {
+	dbtest.SkipIfPostgres(t)
+	for _, change := range []string{"removed", "replaced"} {
+		t.Run(change, func(t *testing.T) {
+			cfg := fenceTestCfg(t)
+			dbtest.WriteSQLiteFile(t, cfg.Database.DSN)
+			mkVersionDir(t, cfg.Storage.AppDataDir)
+			testHookAfterSnapshot = func(cfg *config.Config) {
+				root := cfg.Storage.AppDataDir
+				if err := os.Rename(root, root+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if change == "replaced" {
+					if err := os.Mkdir(root, 0o750); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			defer func() { testHookAfterSnapshot = nil }()
+			dir := t.TempDir()
+			err := Create(cfg, "test", filepath.Join(dir, "snapshot.tar.gz"))
+			if err == nil || !strings.Contains(err.Error(), cfg.Storage.AppDataDir) {
+				t.Fatalf("want failure naming the lost app-data directory, got %v", err)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("failed backup left files behind: %v, %v", entries, err)
+			}
+		})
 	}
 }

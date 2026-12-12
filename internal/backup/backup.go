@@ -142,23 +142,6 @@ func dbFilePath(dsn string) (path string, ok bool) {
 	return dsn, true
 }
 
-// pathWithin reports whether target resolves to base itself or a path beneath
-// it. Both are made absolute and cleaned first. It does not resolve symlinks
-// (target typically does not exist yet), so it is a best-effort guard.
-func pathWithin(base, target string) (bool, error) {
-	ab, err := filepath.Abs(base)
-	if err != nil {
-		return false, fmt.Errorf("resolve %s: %w", base, err)
-	}
-	at, err := filepath.Abs(target)
-	if err != nil {
-		return false, fmt.Errorf("resolve %s: %w", target, err)
-	}
-	ab = filepath.Clean(ab)
-	at = filepath.Clean(at)
-	return at == ab || strings.HasPrefix(at, ab+string(os.PathSeparator)), nil
-}
-
 // testHookAfterSnapshot runs (in tests only) right after the DB snapshot has
 // been taken and before the filesystem walk begins, so a test can simulate a
 // concurrent deploy+prune landing exactly in the window Create must fence.
@@ -178,7 +161,8 @@ var testHookAfterSnapshot func(cfg *config.Config)
 // bundle_dir (harmless: the snapshot still names the old one, which survives
 // because nothing prunes it while the fence is held) but cannot delete the
 // version directory the snapshot names as active.
-func writeDurableState(cfg *config.Config, tw *tar.Writer, version string, postgres bool, dbPath, outPath string) error {
+func writeDurableState(cfg *config.Config, tw *tar.Writer, version string, paths backupPaths) error {
+	postgres := db.IsPostgresDSN(cfg.Database.DSN)
 	release, err := storage.AcquireBackupFence(cfg.Storage.AppsDir, unix.LOCK_SH)
 	if err != nil {
 		return fmt.Errorf("acquire backup fence: %w", err)
@@ -198,8 +182,13 @@ func writeDurableState(cfg *config.Config, tw *tar.Writer, version string, postg
 	// Stage the DB snapshot in a temp dir on a filesystem we can write: next to
 	// the live SQLite file (same device as VACUUM INTO wants), or beside the
 	// archive for Postgres.
-	snapBase, snapName, dbArchiveEntry, backend := filepath.Dir(outPath), dbDumpEntry, dbDumpEntry, backendPostgres
+	snapBase, snapName, dbArchiveEntry, backend := filepath.Dir(paths.destination), dbDumpEntry, dbDumpEntry, backendPostgres
 	if !postgres {
+		dbPath, err := openedSQLitePath(store, paths.database)
+		if err != nil {
+			_ = store.Close()
+			return err
+		}
 		snapBase, snapName, dbArchiveEntry, backend = filepath.Dir(dbPath), dbEntry, dbEntry, backendSQLite
 	}
 	snapDir, err := os.MkdirTemp(snapBase, "shinyhub-snap-")
@@ -235,75 +224,49 @@ func writeDurableState(cfg *config.Config, tw *tar.Writer, version string, postg
 	if err := addFile(tw, snapPath, dbArchiveEntry); err != nil {
 		return err
 	}
-	if err := addTree(tw, cfg.Storage.AppsDir, appsPrefix); err != nil {
+	if err := addTree(tw, cfg.Storage.AppsDir, appsPrefix, paths.apps); err != nil {
 		return err
 	}
 	// The apps-tree walk is done, so the fence's job is done too: release it
 	// before the (potentially much larger) app-data walk instead of holding it
 	// for the rest of the archive, since nothing prunes app-data.
 	release()
-	return addTree(tw, cfg.Storage.AppDataDir, appDataPrefix)
+	return addTree(tw, cfg.Storage.AppDataDir, appDataPrefix, paths.data)
 }
 
 // Create writes a consistent backup archive of all durable state to outPath.
 func Create(cfg *config.Config, version, outPath string) error {
-	postgres := db.IsPostgresDSN(cfg.Database.DSN)
-
-	// SQLite snapshots write next to the live DB file; Postgres has no local
-	// file, so dbPath stays empty and the pg_dump output lands beside the
-	// archive instead.
-	var dbPath string
-	if !postgres {
-		var ok bool
-		dbPath, ok = dbFilePath(cfg.Database.DSN)
-		if !ok {
-			return fmt.Errorf("database %q is in-memory; nothing to back up", cfg.Database.DSN)
-		}
-	}
-
-	// The output archive must not live inside a tree we are about to walk:
-	// addTree would otherwise capture the partially written .partial file,
-	// producing a self-containing archive that can corrupt or grow until the
-	// disk fills.
-	for _, root := range []string{cfg.Storage.AppsDir, cfg.Storage.AppDataDir} {
-		within, err := pathWithin(root, outPath)
-		if err != nil {
-			return err
-		}
-		if within {
-			return fmt.Errorf("--out %q is inside backed-up dir %q; write the archive elsewhere", outPath, root)
-		}
-	}
-
-	tmpOut := outPath + ".partial"
-	// Owner-only: the archive contains the full database (password and API-key
-	// hashes, the audit log) plus all app source and data.
-	out, err := os.OpenFile(tmpOut, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	paths, err := checkBackupPaths(cfg, outPath)
 	if err != nil {
-		return fmt.Errorf("create %s: %w", tmpOut, err)
+		return err
 	}
+
+	// Each writer owns a new 0600 file beside the destination. A stale
+	// partial file can have different permissions or belong to another run.
+	out, err := os.CreateTemp(filepath.Dir(paths.destination), ".shinyhub-*.partial")
+	if err != nil {
+		return fmt.Errorf("stage backup for %s: %w", outPath, err)
+	}
+	tmpOut := out.Name()
+	defer os.Remove(tmpOut)
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
 
-	if err := writeDurableState(cfg, tw, version, postgres, dbPath, outPath); err != nil {
+	if err := writeDurableState(cfg, tw, version, paths); err != nil {
 		closeAll(tw, gz, out)
-		_ = os.Remove(tmpOut)
 		return err
 	}
 
 	if err := tw.Close(); err != nil {
 		_ = gz.Close()
 		_ = out.Close()
-		_ = os.Remove(tmpOut)
 		return fmt.Errorf("finalize tar: %w", err)
 	}
 	if err := gz.Close(); err != nil {
 		_ = out.Close()
-		_ = os.Remove(tmpOut)
 		return fmt.Errorf("finalize gzip: %w", err)
 	}
 	if err := out.Close(); err != nil {
-		_ = os.Remove(tmpOut)
 		return fmt.Errorf("close %s: %w", tmpOut, err)
 	}
 	// Re-open and fully decode what was just written before reporting success:
@@ -311,11 +274,9 @@ func Create(cfg *config.Config, version, outPath string) error {
 	// as a silently truncated archive an operator only discovers during a
 	// restore.
 	if err := Verify(tmpOut); err != nil {
-		_ = os.Remove(tmpOut)
 		return fmt.Errorf("backup archive failed verification: %w", err)
 	}
-	if err := os.Rename(tmpOut, outPath); err != nil {
-		_ = os.Remove(tmpOut)
+	if err := os.Rename(tmpOut, paths.destination); err != nil {
 		return fmt.Errorf("finalize %s: %w", outPath, err)
 	}
 	return nil
@@ -991,20 +952,23 @@ func addFile(tw *tar.Writer, src, name string) error {
 // addTree walks root and writes every dir/regular file under it into the
 // archive under prefix. A missing root is not an error (a fresh install may
 // have no apps yet).
-func addTree(tw *tar.Writer, root, prefix string) error {
-	if _, err := os.Stat(root); os.IsNotExist(err) {
-		return nil
-	}
+func addTree(tw *tar.Writer, root, prefix string, original os.FileInfo) error {
 	return filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if p == root && original == nil && os.IsNotExist(err) {
+			return nil
+		}
 		if err != nil {
 			return err
+		}
+		if p == root {
+			if !fi.IsDir() || (original != nil && !os.SameFile(original, fi)) {
+				return fmt.Errorf("storage root %q changed during backup", root)
+			}
+			return nil
 		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
-		}
-		if rel == "." {
-			return nil
 		}
 		name := prefix + filepath.ToSlash(rel)
 		switch {

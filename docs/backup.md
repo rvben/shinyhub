@@ -33,7 +33,9 @@ the same database and storage paths the running service uses:
   `storage.apps_dir`, of `storage.app_data_dir` and, for SQLite, of the
   database file. Check that before you need a restore.
 
-A command pointed at the wrong paths succeeds against the wrong data.
+Backup rejects a missing or empty SQLite file. It cannot tell whether an
+existing database belongs to the intended server. Check the configured
+paths before running either command.
 
 ## What the archive holds
 
@@ -44,10 +46,16 @@ A command pointed at the wrong paths succeeds against the wrong data.
 - A manifest naming the ShinyHub version, the schema version, and the
   database backend that produced it.
 
-Symbolic links are not followed. A symlink used as `storage.apps_dir` or
-`storage.app_data_dir` is skipped, and the backup can succeed without that tree. A
-symlink inside a tree is archived as a link, without the files it points to.
-Set both settings to the real directories.
+Set `storage.apps_dir` and `storage.app_data_dir` to real directories.
+Backup rejects a symlink at either root, including a broken link. A symlink
+inside a tree is archived as a link, without copying its target. A directory
+that has never been created can be absent, so check that any storage volumes
+are mounted before starting the backup.
+
+If you previously backed up a symlinked root, check the archive with
+`tar -tzf backup.tar.gz` for the expected files under `apps/` and
+`app-data/`. Older backups could succeed while omitting that entire tree.
+Take a new backup with the real directories before relying on it.
 
 ## What it leaves out
 
@@ -86,9 +94,15 @@ sudo -u shinyhub shinyhub backup \
 
 The server can keep serving during a backup. Do not delete applications
 until the command has finished, or the archive can hold a database that
-still lists an application whose files are gone. `--out` is required,
-and an existing file at that path is replaced, so give every run its own
-name. A Postgres backup needs `pg_dump` on `PATH`.
+still lists an application whose files are gone. Choose a unique `--out`
+path outside both storage trees and away from the SQLite database and its
+recovery files. Backup verifies the archive before replacing an existing
+regular file. It refuses to replace a symlink. A Postgres backup needs
+`pg_dump` on `PATH`.
+
+An interrupted process can leave a hidden `.shinyhub-*.partial` file in
+the destination directory. Treat it as sensitive and incomplete. Remove
+it only after confirming that no backup is still writing it.
 
 The database in the archive has one consistent recovery point. Application
 data does not: its files are copied one by one while applications can still
