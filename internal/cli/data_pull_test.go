@@ -218,6 +218,63 @@ func TestDataPull_DestinationCreatedDuringDownload(t *testing.T) {
 	}
 }
 
+func TestDataPull_ForceRequiresFullResponse(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusPartialContent, "abc"},
+		{http.StatusNoContent, ""},
+		{http.StatusOK, ""}, // A complete file may be empty.
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			setupCLITestHandler(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.status == http.StatusPartialContent {
+					w.Header().Set("Content-Range", "bytes 0-2/9")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			dest := filepath.Join(t.TempDir(), "check.csv")
+			if err := os.WriteFile(dest, []byte("original"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := execCLI(t, "data", "pull", "demo", "seed.csv", "--dest", dest, "--force")
+			want := "original"
+			if tc.status == http.StatusOK {
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = tc.body
+			} else if err == nil || !strings.Contains(err.Error(), http.StatusText(tc.status)) {
+				t.Errorf("expected an error identifying HTTP %d, got %v", tc.status, err)
+			}
+			if got, err := os.ReadFile(dest); err != nil || string(got) != want {
+				t.Errorf("destination = %q, %v, want %q", got, err, want)
+			}
+		})
+	}
+}
+
+func TestDataPull_StalledErrorBodyPreservesStatus(t *testing.T) {
+	setupCLITestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+			t.Error("pull kept waiting for the error body past the stall timeout")
+		}
+	})
+	_, err := execCLI(t, "data", "pull", "demo", "missing.csv", "--dest", "-", "--timeout", "150ms")
+	if err == nil {
+		t.Fatal("pull succeeded despite HTTP 404")
+	}
+	if kind, code := classify(err); kind != KindNotFound || code != 1 {
+		t.Errorf("expected the server's 404 (not_found, exit 1), got %v (%s, exit %d)", err, kind, code)
+	}
+}
+
 // TestDataPull_LeavesNoFileWhenTheTransferFails is why the download goes
 // through a temp file. A failed pull that leaves a file behind is worse than
 // one that writes nothing: the operator checking a restore sees a file with the

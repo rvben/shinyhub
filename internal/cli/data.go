@@ -235,13 +235,22 @@ func runDataPull(host, token, slug, remotePath string, opts dataPullOptions, std
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return 0, "", httpError(token, "pull data", resp, body)
-	}
-
 	watchdog := newStallWatchdogReader(resp.Body, timeout, cancel)
 	defer watchdog.stop()
+
+	if resp.StatusCode >= 400 {
+		// The status is authoritative even if the diagnostic body stalls.
+		body, _ := io.ReadAll(io.LimitReader(watchdog, 64<<10))
+		return 0, "", httpError(token, "pull data", resp, body)
+	}
+	// This GET requests the entire file. A range can reach EOF cleanly
+	// even though it contains only part of the requested data.
+	if resp.StatusCode != http.StatusOK {
+		return 0, "", &httpStatusError{
+			Status: resp.StatusCode,
+			msg:    fmt.Sprintf("pull data: expected a complete file (HTTP 200), got %s", resp.Status),
+		}
+	}
 
 	h := sha256.New()
 

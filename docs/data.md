@@ -54,14 +54,18 @@ By default, `data pull` refuses to overwrite an existing destination, including
 a dangling symlink or a file created while the download is in progress. Pass
 `--force` to allow replacement. The CLI downloads to a temporary file in the
 destination directory first, so an interrupted transfer leaves any existing
-file intact even with `--force`.
+file intact even with `--force`. A pull requires an HTTP 200 response. An
+empty file is valid, but the CLI rejects a partial response (206) or a
+response with no content (204).
 
 To verify a restore, compare the SHA-256 digest reported by `data pull` with
 the digest from the original `data push`. Matching names and sizes in
 `data ls` alone cannot confirm the contents.
 
 With `--dest -` the file's bytes are the only thing on stdout and the summary
-goes to stderr, so piping into a checksum stays clean.
+goes to stderr, so piping into a checksum stays clean. A stream can contain
+partial data if the transfer fails. Check the exit status of `data pull`
+before trusting the digest.
 
 ## Authorization
 
