@@ -72,32 +72,33 @@ func (f *fakeScaler) RetireWarmReplica(slug string, _ int) (bool, error) {
 // app pointers (via cooldownStoreFor) a write reflects into the app so the next
 // tick's reconcile reads the persisted value - simulating the DB round-trip.
 type fakeCooldownStore struct {
-	apps   map[string]*db.App
+	now    int64
+	apps   map[int64]*db.App
 	writes int
-	setErr error // when non-nil, SetAppLastAutoscaleAt returns it (write still counted)
+	setErr error // when non-nil, MarkAppAutoscaled returns it (write still counted)
 }
 
-func (f *fakeCooldownStore) SetAppLastAutoscaleAt(slug string, epoch int64) error {
+func (f *fakeCooldownStore) MarkAppAutoscaled(appID int64) error {
 	f.writes++
 	if f.setErr != nil {
 		return f.setErr
 	}
-	if a, ok := f.apps[slug]; ok {
-		a.LastAutoscaleAt = epoch
+	if a, ok := f.apps[appID]; ok {
+		a.LastAutoscaleAt = f.now
 	}
 	return nil
 }
 
 // NowEpoch satisfies CooldownStore. The cooldown tests drive c.reconcile(now)
 // directly with a controlled time, so this is only exercised if Run is used.
-func (f *fakeCooldownStore) NowEpoch() (int64, error) { return time.Now().Unix(), nil }
+func (f *fakeCooldownStore) NowEpoch() (int64, error) { return f.now, nil }
 
 func cooldownStoreFor(apps []*db.App) *fakeCooldownStore {
-	m := make(map[string]*db.App, len(apps))
+	m := make(map[int64]*db.App, len(apps))
 	for _, a := range apps {
-		m[a.Slug] = a
+		m[a.ID] = a
 	}
-	return &fakeCooldownStore{apps: m}
+	return &fakeCooldownStore{apps: m, now: time.Now().Unix()}
 }
 
 func testCfg() Config {
@@ -133,7 +134,7 @@ func testController(lister Lister, signal Signal, scaler Scaler) *Controller {
 
 func app(slug string, replicas, min, max int) *db.App {
 	return &db.App{
-		Slug: slug, Status: "running", Replicas: replicas,
+		ID: 1, Slug: slug, Status: "running", Replicas: replicas,
 		AutoscaleEnabled: true, AutoscaleMinReplicas: min, AutoscaleMaxReplicas: max,
 	}
 }
@@ -187,9 +188,8 @@ func TestController_CooldownBlocksSecondAction(t *testing.T) {
 	lister := &fakeLister{apps: []*db.App{app("demo", 2, 1, 8)}}
 	signal := &fakeSignal{counts: map[string][]int64{"demo": {20, 20}}}
 	scaler := newFakeScaler()
-	c := testController(lister, signal, scaler)
-
-	start := time.Now()
+	c, clock := newTestControllerCD(lister, signal, scaler, &fakeAuditor{})
+	start := time.Unix(clock.now, 0)
 	c.reconcile(start)
 	first := scaler.ups["demo"]
 	if first == 0 {
@@ -235,7 +235,8 @@ func TestCooldownSeconds(t *testing.T) {
 		{999 * time.Millisecond, 1},          // rounds up
 		{1 * time.Second, 1},                 // exact
 		{1*time.Second + time.Nanosecond, 2}, // rounds up past a whole second
-		{3 * time.Minute, 180},               // typical value, exact
+		{time.Duration(1<<63 - 1), 9_223_372_037},
+		{3 * time.Minute, 180}, // typical value, exact
 	}
 	for _, c := range cases {
 		if got := cooldownSeconds(c.in); got != c.want {
@@ -276,25 +277,22 @@ func TestController_ArmsCooldownOnFirstScaleUpStep(t *testing.T) {
 	signal := &fakeSignal{counts: map[string][]int64{"demo": {20, 20}}} // total 40 -> desired 5 (3 steps)
 	scaler := newFakeScaler()
 	cd := cooldownStoreFor(lister.apps)
-	var armedBeforeSecondStep bool
+	cd.now = 1_730_000_000
 	scaler.onUp = func(callNum int) {
-		// By the second ScaleUp call the cooldown must already be persisted.
-		if callNum >= 2 && cd.writes >= 1 {
-			armedBeforeSecondStep = true
+		if callNum > 1 && lister.apps[0].LastAutoscaleAt != cd.now {
+			t.Errorf("before step %d cooldown = %d, want %d", callNum, lister.apps[0].LastAutoscaleAt, cd.now)
 		}
+		cd.now += 120
 	}
 	c := New(testCfg(), lister, signal, scaler, &fakeAuditor{}, cd, testLogger())
 
-	c.reconcile(time.Now())
+	c.reconcile(time.Unix(cd.now, 0))
 
 	if scaler.ups["demo"] != 3 {
 		t.Fatalf("ScaleUp calls = %d, want 3 (2 -> 5)", scaler.ups["demo"])
 	}
-	if !armedBeforeSecondStep {
-		t.Fatal("cooldown was not armed after the first successful step")
-	}
-	if cd.writes != 1 {
-		t.Fatalf("cooldown writes = %d, want exactly 1 for one scale-up action", cd.writes)
+	if got := lister.apps[0].LastAutoscaleAt; got != cd.now {
+		t.Errorf("after final step cooldown = %d, want %d", got, cd.now)
 	}
 }
 
@@ -631,5 +629,45 @@ func TestController_WarmParkedScaleDown(t *testing.T) {
 				t.Fatalf("cooldown armed = %v; want %v", got, tt.wantDown)
 			}
 		})
+	}
+}
+
+// A scan can spend a full cooldown on a boot before it reaches the next app.
+// A fresh controller must still observe a full window for both decisions.
+func TestController_SlowScanCooldown(t *testing.T) {
+	grow, shrink := app("grow", 1, 1, 4), app("shrink", 3, 1, 4)
+	shrink.ID = 2
+	lister := &fakeLister{apps: []*db.App{grow, shrink}}
+	signal := &fakeSignal{counts: map[string][]int64{"grow": {10}, "shrink": {0, 0, 0}}}
+	scaler := newFakeScaler()
+	c, clock := newTestControllerCD(lister, signal, scaler, &fakeAuditor{})
+	start := time.Unix(1_730_000_000, 0)
+	clock.now = start.Unix()
+	scaler.onUp = func(int) { clock.now += 181 }
+	c.reconcile(start)
+	if scaler.ups["grow"] != 1 || scaler.downs["shrink"] != 1 {
+		t.Fatalf("first scan up=%v down=%v", scaler.ups, scaler.downs)
+	}
+	for _, a := range lister.apps {
+		if a.LastAutoscaleAt != clock.now {
+			t.Errorf("%s cooldown stamped at %d, want %d", a.Slug, a.LastAutoscaleAt, clock.now)
+		}
+	}
+	// The larger app is still idle, and the newly grown one can now shrink.
+	grow.Replicas, shrink.Replicas = 2, 2
+	signal.counts["grow"], signal.counts["shrink"] = []int64{0, 0}, []int64{0, 0}
+	fresh := New(testCfg(), lister, signal, scaler, &fakeAuditor{}, clock, testLogger())
+	finished := time.Unix(clock.now, 0)
+	for _, elapsed := range []time.Duration{time.Second, testCfg().Cooldown - time.Second} {
+		clock.now = finished.Add(elapsed).Unix()
+		fresh.reconcile(time.Unix(clock.now, 0))
+		if scaler.downs["grow"] != 0 || scaler.downs["shrink"] != 1 {
+			t.Fatalf("scaled again after %v: downs=%v", elapsed, scaler.downs)
+		}
+	}
+	clock.now = finished.Add(testCfg().Cooldown).Unix()
+	fresh.reconcile(time.Unix(clock.now, 0))
+	if scaler.downs["grow"] != 1 || scaler.downs["shrink"] != 2 {
+		t.Fatalf("expected both apps to resume at expiry: downs=%v", scaler.downs)
 	}
 }

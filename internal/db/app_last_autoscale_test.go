@@ -24,7 +24,7 @@ func TestNowEpoch(t *testing.T) {
 func TestAppLastAutoscaleAt_RoundTrip(t *testing.T) {
 	s := dbtest.New(t)
 	owner := mustCreateUser(t, s, "owner", "developer")
-	mustCreateApp(t, s, "demo", owner.ID)
+	app := mustCreateApp(t, s, "demo", owner.ID)
 
 	got, err := s.GetAppBySlug("demo")
 	if err != nil {
@@ -34,19 +34,43 @@ func TestAppLastAutoscaleAt_RoundTrip(t *testing.T) {
 		t.Fatalf("default last_autoscale_at = %d, want 0", got.LastAutoscaleAt)
 	}
 
-	if err := s.SetAppLastAutoscaleAt("demo", 1730000000); err != nil {
+	before, err := s.NowEpoch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkAppAutoscaled(app.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.NowEpoch()
+	if err != nil {
 		t.Fatal(err)
 	}
 	got, err = s.GetAppBySlug("demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LastAutoscaleAt != 1730000000 {
-		t.Fatalf("last_autoscale_at = %d, want 1730000000", got.LastAutoscaleAt)
+	if got.LastAutoscaleAt < before || got.LastAutoscaleAt > after {
+		t.Fatalf("last_autoscale_at = %d, want DB time in [%d, %d]", got.LastAutoscaleAt, before, after)
 	}
+}
 
-	// An unknown slug is a no-op, not an error.
-	if err := s.SetAppLastAutoscaleAt("nope", 1); err != nil {
-		t.Fatalf("set on unknown slug: %v", err)
+func TestCooldownDoesNotFollowReusedSlug(t *testing.T) {
+	s := dbtest.New(t)
+	owner := mustCreateUser(t, s, "owner", "developer")
+	previous := mustCreateApp(t, s, "demo", owner.ID)
+	mustDeleteApp(t, s, previous.Slug)
+	replacement := mustCreateApp(t, s, "demo", owner.ID)
+	if replacement.ID == previous.ID {
+		t.Fatal("expected a new app identity")
+	}
+	if err := s.MarkAppAutoscaled(previous.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetAppBySlug(replacement.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastAutoscaleAt != 0 {
+		t.Fatalf("replacement app inherited a cooldown from the deleted app: %d", got.LastAutoscaleAt)
 	}
 }

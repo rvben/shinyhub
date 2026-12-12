@@ -1746,21 +1746,18 @@ func (s *Store) ListAutoscaleApps() ([]*App, error) {
 		FROM apps WHERE autoscale_enabled = 1 AND status IN ('running', 'degraded')`)
 }
 
-// SetAppLastAutoscaleAt records the epoch-seconds timestamp of the most recent
-// autoscale action for an app, persisting the controller cooldown so it survives
-// restart and failover to a standby control-plane instance. A no-op (no error)
-// for an unknown slug.
-func (s *Store) SetAppLastAutoscaleAt(slug string, epoch int64) error {
-	if _, err := s.db.Exec(`UPDATE apps SET last_autoscale_at = ? WHERE slug = ?`, epoch, slug); err != nil {
+// MarkAppAutoscaled starts the cooldown at write time on the database
+// clock. A deleted app has no cooldown to update, even if a new app has
+// already taken its slug.
+func (s *Store) MarkAppAutoscaled(appID int64) error {
+	if _, err := s.db.Exec(`UPDATE apps SET last_autoscale_at = `+s.d.nowEpoch()+` WHERE id = ?`, appID); err != nil {
 		return fmt.Errorf("set last_autoscale_at: %w", err)
 	}
 	return nil
 }
 
-// NowEpoch returns the database server's current time as Unix epoch seconds. The
-// autoscale cooldown uses it so the armed timestamp (SetAppLastAutoscaleAt) and
-// the cooldown check are both measured against a single clock - the DB - immune
-// to wall-clock skew between control-plane instances across a failover.
+// NowEpoch returns the database server's current time as Unix epoch seconds.
+// Control-plane instances use it to check cooldowns across failover.
 func (s *Store) NowEpoch() (int64, error) {
 	var e int64
 	if err := s.db.QueryRow(`SELECT ` + s.d.nowEpoch()).Scan(&e); err != nil {

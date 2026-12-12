@@ -34,6 +34,8 @@ type Signal interface {
 // replica; ScaleDown gracefully removes one, and RetireWarmReplica removes a
 // still-parked trailing slot. They return (false, nil) for benign no-op cases
 // (ceiling/floor reached, app not running, retirement decision invalidated).
+// ScaleUp can return true with an error when some parked slots recovered
+// and another failed. Count that change but stop growing the pool.
 type Scaler interface {
 	ScaleUp(slug string) (bool, error)
 	ScaleDown(slug string, grace time.Duration) (bool, error)
@@ -60,16 +62,11 @@ type Config struct {
 	RuntimeMax int
 }
 
-// CooldownStore persists the per-app autoscale cooldown so it survives process
-// restart and failover to a standby control-plane instance, and supplies the DB
-// clock the cooldown is measured against. *db.Store satisfies it. The read side
-// of the cooldown is the persisted db.App.LastAutoscaleAt the Lister returns each
-// tick; SetAppLastAutoscaleAt is the write side. NowEpoch returns the DB clock so
-// the armed timestamp and the cooldown check use one clock (immune to wall-clock
-// skew between instances), not the local clock of whichever instance is active.
+// CooldownStore uses the same database clock for both the scan and the
+// write after a successful step. A scan can span many boots and drains.
 type CooldownStore interface {
 	NowEpoch() (int64, error)
-	SetAppLastAutoscaleAt(slug string, epoch int64) error
+	MarkAppAutoscaled(appID int64) error
 }
 
 // Controller evaluates and converges replica counts. Its internal state is owned
@@ -147,7 +144,7 @@ func cooldownSeconds(d time.Duration) int64 {
 	if d <= 0 {
 		return 0
 	}
-	return int64((d + time.Second - 1) / time.Second)
+	return 1 + int64((d-1)/time.Second)
 }
 
 // reconcileApp evaluates one app and takes at most one scaling decision.
@@ -223,20 +220,9 @@ func (c *Controller) reconcileApp(a *db.App, now time.Time) {
 		return
 	}
 
-	// arm persists the cooldown. It is called the moment an action first takes
-	// effect - after the first successful scale-up step (not after the whole
-	// multi-step loop, so a crash mid-loop still leaves the cooldown set for the
-	// next owner), and right after a successful scale-down. A no-op (the primitive
-	// refused at a ceiling/floor or for a non-running app) never calls it, so a
-	// no-op cannot suppress a genuinely needed action in the next window.
-	arm := func() {
-		if err := c.cooldown.SetAppLastAutoscaleAt(a.Slug, now.Unix()); err != nil {
-			c.log.Error("autoscale: persist cooldown", "slug", a.Slug, "err", err)
-		}
-	}
 	var acted bool
 	if desired > a.Replicas {
-		acted = c.scaleUp(a.Slug, desired-a.Replicas, arm) > 0
+		acted = c.scaleUp(a, desired-a.Replicas) > 0
 	} else {
 		// Never remove capacity from a degraded pool: defer to the self-healer,
 		// which is restoring the missing slot, and let autoscale resume scaling
@@ -259,7 +245,7 @@ func (c *Controller) reconcileApp(a *db.App, now time.Time) {
 			return
 		}
 		if ok {
-			arm()
+			c.armCooldown(a)
 			c.log.Info("autoscale: scaled down", "slug", a.Slug, "from", a.Replicas, "toward", desired)
 		}
 		acted = ok
@@ -328,16 +314,25 @@ func PoolReadyForScaleDown(counts []int64, replicas int, rows []*db.Replica) boo
 	return true
 }
 
-// scaleUp jumps toward the desired count in one tick, since adding capacity
-// under load should be fast. It stops early on the first no-op (ceiling reached
-// / app no longer running) or error, and returns the number of replicas added.
-// onFirstAction fires exactly once, immediately after the first successful step,
-// so the caller can arm the cooldown before the loop finishes (a crash mid-loop
-// then still leaves the cooldown set).
-func (c *Controller) scaleUp(slug string, steps int, onFirstAction func()) int {
+// Stamp each successful step immediately. This protects a partially
+// completed scale-up on failover and gives the last boot a full cooldown.
+// A refused step leaves the previous timestamp intact.
+func (c *Controller) armCooldown(a *db.App) {
+	if err := c.cooldown.MarkAppAutoscaled(a.ID); err != nil {
+		c.log.Error("autoscale: persist cooldown", "slug", a.Slug, "err", err)
+	}
+}
+
+// scaleUp adds capacity in one scan until the target, a refusal or an error.
+func (c *Controller) scaleUp(a *db.App, steps int) int {
+	slug := a.Slug
 	added := 0
 	for i := 0; i < steps; i++ {
 		ok, err := c.scaler.ScaleUp(slug)
+		if ok {
+			c.armCooldown(a)
+			added++
+		}
 		if err != nil {
 			if errors.Is(err, proxy.ErrStartupMemory) {
 				c.log.Info("autoscale: scale up deferred", "slug", slug, "reason", "memory-pressure")
@@ -349,10 +344,6 @@ func (c *Controller) scaleUp(slug string, steps int, onFirstAction func()) int {
 		if !ok {
 			break
 		}
-		if added == 0 {
-			onFirstAction()
-		}
-		added++
 	}
 	if added > 0 {
 		c.log.Info("autoscale: scaled up", "slug", slug, "added", added)

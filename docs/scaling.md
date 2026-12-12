@@ -415,8 +415,11 @@ curl -X PATCH https://shinyhub.example.com/api/apps/<slug> \
 Autoscale adjusts an app's replica count automatically from session saturation:
 it scales toward a **target** average number of active sessions per replica (a
 fraction of the per-replica cap) and biases up when the pool sheds 503s.
-Scale-up jumps the full delta in one step; scale-down removes one replica at a
-time with a drain grace.
+In one scan, the controller can add several replicas or drain and remove one.
+Each successful change starts the app's cooldown (`runtime.autoscale.cooldown`,
+three minutes by default). A later scan can act again once the cooldown from
+the last successful step expires. The database records the time so a restart
+or failover preserves the remaining wait.
 
 Autoscale is **opt-in at two levels**, and both must be true for it to run:
 
