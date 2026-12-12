@@ -18,13 +18,14 @@ func TestAppLogFanoutSharesPollingAndIsolatesSlowSubscribers(t *testing.T) {
 	)
 	readObserved := make(chan struct{}, 4)
 	read := func(offset int64) ([]byte, int64, int64, error) {
+		// Hold the source lock before waking the writer so the initial poll sees an empty log.
+		sourceMu.Lock()
+		defer sourceMu.Unlock()
 		reads.Add(1)
 		select {
 		case readObserved <- struct{}{}:
 		default:
 		}
-		sourceMu.Lock()
-		defer sourceMu.Unlock()
 		end := int64(len(source))
 		if offset >= end {
 			return nil, offset, offset, nil
