@@ -120,8 +120,35 @@ func newScaleTestServer(t *testing.T, slug string, replicas int, cfg *config.Con
 	return srv, app
 }
 
+// Keep manual resize and lifecycle fixtures opted out. Tests exercising
+// autoscale operations need a real policy so they reach their intended guard.
+func newAutoscalePool(t *testing.T, slug string, replicas int, cfg *config.Config) (*Server, *db.App) {
+	t.Helper()
+	s, app := newScaleTestServer(t, slug, replicas, cfg)
+	return s, enablePoolAutoscale(t, s, app.ID)
+}
+
+func enablePoolAutoscale(t *testing.T, s *Server, appID int64) *db.App {
+	t.Helper()
+	if err := s.store.SetAppAutoscale(db.SetAppAutoscaleParams{
+		AppID: appID, Enabled: true, MinReplicas: 1, MaxReplicas: 32, Target: 0.8,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return autoscaleSnapshot(t, s, appID)
+}
+
+func autoscaleSnapshot(t *testing.T, s *Server, appID int64) *db.App {
+	t.Helper()
+	app, err := s.store.GetAppByID(appID)
+	if err != nil || !app.AutoscaleEnabled {
+		t.Fatalf("expected enabled autoscale app %d: %v", appID, err)
+	}
+	return app
+}
+
 func TestScaleUp_DefersWhileAnElasticWorkerIsStarting(t *testing.T) {
-	srv, _ := newScaleTestServer(t, "demo", 2, &config.Config{})
+	srv, app := newAutoscalePool(t, "demo", 2, &config.Config{})
 	srv.proxy.SetPoolSize("demo", 2)
 	srv.proxy.SetPoolMode("elastic", config.IsolationPerSession, 0, 4)
 	srv.proxy.SetMemoryGuard(512, func() (int, bool) { return 700, true })
@@ -136,7 +163,7 @@ func TestScaleUp_DefersWhileAnElasticWorkerIsStarting(t *testing.T) {
 	srv.deployReplica = func(deploy.Params, int) (*deploy.Result, error) {
 		return nil, errors.New("unexpected launch while memory is reserved")
 	}
-	if scaled, err := srv.ScaleUp("demo"); scaled || !errors.Is(err, proxy.ErrStartupMemory) {
+	if scaled, err := srv.ScaleUp(app); scaled || !errors.Is(err, proxy.ErrStartupMemory) {
 		t.Fatalf("ScaleUp = (%v, %v), want a capacity deferral", scaled, err)
 	}
 	if slots := len(srv.proxy.ReplicaSessionCounts("demo")); slots != 2 {
@@ -150,7 +177,7 @@ func TestScaleUp_DefersWhileAnElasticWorkerIsStarting(t *testing.T) {
 func TestScaleUp_BootsTrailingIndexAndGrowsPool(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 
 	var bootedIndex = -1
 	srv.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
@@ -166,7 +193,7 @@ func TestScaleUp_BootsTrailingIndexAndGrowsPool(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
-	scaled, err := srv.ScaleUp("demo")
+	scaled, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
@@ -211,7 +238,7 @@ func TestScaleUp_BootsTrailingIndexAndGrowsPool(t *testing.T) {
 func TestScaleUp_RollsBackStartedReplicaOnPersistFailure(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, _ := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 	srv.proxy.SetPoolSize("demo", 2)
 
 	var startedPID int
@@ -235,7 +262,7 @@ func TestScaleUp_RollsBackStartedReplicaOnPersistFailure(t *testing.T) {
 		}, nil
 	}
 
-	scaled, err := srv.ScaleUp("demo")
+	scaled, err := srv.ScaleUp(app)
 	if err == nil {
 		t.Fatal("ScaleUp returned nil error despite the persistence failing")
 	}
@@ -265,7 +292,7 @@ func TestScaleUp_TierPlaced_KeepsPlacementInSync(t *testing.T) {
 		{Name: "local", Runtime: "native"},
 		{Name: "burst", Runtime: "native"},
 	}
-	srv, app := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 	if err := srv.store.SetAppPlacement(app.ID, `{"burst":2}`, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +316,7 @@ func TestScaleUp_TierPlaced_KeepsPlacementInSync(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
-	scaled, err := srv.ScaleUp("demo")
+	scaled, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
@@ -324,7 +351,7 @@ func TestScaleDown_TierPlaced_KeepsPlacementInSync(t *testing.T) {
 		{Name: "local", Runtime: "native"},
 		{Name: "burst", Runtime: "native"},
 	}
-	srv, app := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 	if err := srv.store.SetAppPlacement(app.ID, `{"burst":2}`, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +374,7 @@ func TestScaleDown_TierPlaced_KeepsPlacementInSync(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
-	scaled, err := srv.ScaleDown("demo", 500*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 500*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ScaleDown: %v", err)
 	}
@@ -371,7 +398,7 @@ func TestScaleDown_TierPlaced_KeepsPlacementInSync(t *testing.T) {
 func TestScaleUp_RefusesAboveMaxReplicas(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 2
-	srv, _ := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 
 	called := false
 	srv.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
@@ -379,7 +406,7 @@ func TestScaleUp_RefusesAboveMaxReplicas(t *testing.T) {
 		return &deploy.Result{Index: index}, nil
 	}
 
-	scaled, err := srv.ScaleUp("demo")
+	scaled, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
@@ -404,7 +431,7 @@ func TestScaleUp_RefusesAboveMaxReplicas(t *testing.T) {
 func TestScaleUp_RefusesAboveAutoscaleMax(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "demo", 3, cfg)
+	srv, app := newAutoscalePool(t, "demo", 3, cfg)
 	if err := srv.store.SetAppAutoscale(db.SetAppAutoscaleParams{
 		AppID: app.ID, Enabled: true, MinReplicas: 1, MaxReplicas: 3, Target: 0.8,
 	}); err != nil {
@@ -417,7 +444,7 @@ func TestScaleUp_RefusesAboveAutoscaleMax(t *testing.T) {
 		return &deploy.Result{Index: index}, nil
 	}
 
-	scaled, err := srv.ScaleUp("demo")
+	scaled, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
@@ -441,14 +468,14 @@ func TestScaleUp_RefusesAboveAutoscaleMax(t *testing.T) {
 func TestScaleDown_RefusesBelowAutoscaleMin(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 	if err := srv.store.SetAppAutoscale(db.SetAppAutoscaleParams{
 		AppID: app.ID, Enabled: true, MinReplicas: 2, MaxReplicas: 8, Target: 0.8,
 	}); err != nil {
 		t.Fatalf("SetAppAutoscale: %v", err)
 	}
 
-	scaled, err := srv.ScaleDown("demo", 100*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ScaleDown: %v", err)
 	}
@@ -468,7 +495,7 @@ func TestScaleDown_RefusesBelowAutoscaleMin(t *testing.T) {
 func TestScaleDown_DrainsAndRemovesHighestReplica(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 
 	// Start a real process at the victim index (1) so StopReplica has something
 	// to terminate, and size the proxy pool to match.
@@ -484,7 +511,7 @@ func TestScaleDown_DrainsAndRemovesHighestReplica(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
-	scaled, err := srv.ScaleDown("demo", 500*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 500*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ScaleDown: %v", err)
 	}
@@ -523,7 +550,7 @@ func TestScaleDown_DrainsAndRemovesHighestReplica(t *testing.T) {
 func TestScaleDown_StopFailureKeepsStateIntact(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 
 	// Register a runtime that fails to stop, and start the victim (index 1) on
 	// its tier so Manager.StopReplica dispatches to it and returns a real error.
@@ -544,7 +571,7 @@ func TestScaleDown_StopFailureKeepsStateIntact(t *testing.T) {
 		t.Fatalf("register victim backend: %v", err)
 	}
 
-	scaled, err := srv.ScaleDown("demo", 100*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err == nil {
 		t.Fatal("ScaleDown returned nil error despite the stop failing")
 	}
@@ -590,7 +617,7 @@ func TestScaleDown_StopFailureKeepsStateIntact(t *testing.T) {
 func TestScaleDown_ForceStopsAfterGraceWithActiveSessions(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, _ := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 
 	// A backend that blocks until released, holding one active connection open
 	// on the victim slot so the drain can never reach zero on its own.
@@ -633,7 +660,7 @@ func TestScaleDown_ForceStopsAfterGraceWithActiveSessions(t *testing.T) {
 
 	grace := 150 * time.Millisecond
 	start := time.Now()
-	scaled, err := srv.ScaleDown("demo", grace)
+	scaled, err := srv.ScaleDown(app, grace)
 	elapsed := time.Since(start)
 	if err != nil {
 		releaseOnce()
@@ -666,12 +693,12 @@ func TestScaleDown_ForceStopsAfterGraceWithActiveSessions(t *testing.T) {
 func TestScaleDown_SkipsNonRunningApp(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, _ := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 	if err := srv.store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: "demo", Status: "stopped"}); err != nil {
 		t.Fatal(err)
 	}
 
-	scaled, err := srv.ScaleDown("demo", 100*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ScaleDown: %v", err)
 	}
@@ -692,9 +719,9 @@ func TestScaleDown_SkipsNonRunningApp(t *testing.T) {
 func TestScaleDown_RefusesBelowOne(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, _ := newScaleTestServer(t, "demo", 1, cfg)
+	srv, app := newAutoscalePool(t, "demo", 1, cfg)
 
-	scaled, err := srv.ScaleDown("demo", 100*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ScaleDown: %v", err)
 	}
@@ -708,18 +735,18 @@ func TestScaleDown_RefusesBelowOne(t *testing.T) {
 }
 
 // TestScaleDown_RefusesBelowMinWarmReplicas proves ScaleDown treats
-// min_warm_replicas as an additional lower bound, independent of autoscale.
+// min_warm_replicas as an additional lower bound above the autoscale floor.
 // An app at exactly its min_warm_replicas floor must never be shrunk further.
 func TestScaleDown_RefusesBelowMinWarmReplicas(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
 	// Two replicas, min_warm_replicas=2 => floor is 2; ScaleDown must refuse.
-	srv, app := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 	if err := srv.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
 		t.Fatalf("UpdateAppMinWarmReplicas: %v", err)
 	}
 
-	scaled, err := srv.ScaleDown("demo", 100*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ScaleDown: %v", err)
 	}
@@ -739,7 +766,7 @@ func TestScaleDown_AllowedAboveMinWarmFloor(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
 	// Three replicas, min_warm_replicas=2 => first ScaleDown => 2; second refused.
-	srv, app := newScaleTestServer(t, "demo", 3, cfg)
+	srv, app := newAutoscalePool(t, "demo", 3, cfg)
 	if err := srv.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
 		t.Fatalf("UpdateAppMinWarmReplicas: %v", err)
 	}
@@ -753,7 +780,7 @@ func TestScaleDown_AllowedAboveMinWarmFloor(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo", 3)
 
-	scaled, err := srv.ScaleDown("demo", 200*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 200*time.Millisecond)
 	if err != nil {
 		t.Fatalf("first ScaleDown: %v", err)
 	}
@@ -766,7 +793,7 @@ func TestScaleDown_AllowedAboveMinWarmFloor(t *testing.T) {
 	}
 
 	// Second ScaleDown: app is now at floor 2; must be refused.
-	scaled, err = srv.ScaleDown("demo", 100*time.Millisecond)
+	scaled, err = srv.ScaleDown(app, 100*time.Millisecond)
 	if err != nil {
 		t.Fatalf("second ScaleDown: %v", err)
 	}
@@ -785,7 +812,7 @@ func TestScaleDown_AllowedAboveMinWarmFloor(t *testing.T) {
 func TestScaleDown_MinWarmBeatsAutoscaleMin(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 	if err := srv.store.SetAppAutoscale(db.SetAppAutoscaleParams{
 		AppID: app.ID, Enabled: true, MinReplicas: 1, MaxReplicas: 8, Target: 0.8,
 	}); err != nil {
@@ -797,7 +824,7 @@ func TestScaleDown_MinWarmBeatsAutoscaleMin(t *testing.T) {
 
 	// With autoscale_min=1, the old code would allow removal (floor was 1).
 	// With min_warm=2 the effective floor is 2; must be refused.
-	scaled, err := srv.ScaleDown("demo", 100*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ScaleDown: %v", err)
 	}
@@ -819,10 +846,11 @@ func TestScaleUp_DefragmentsWarmPoolBeforeAdding(t *testing.T) {
 	cfg.Runtime.MaxReplicas = 8
 	// App: 3 configured replicas; index 0 running, indices 1+2 warm (stopped/warm).
 	srv, app, rt := newWarmExpandServer(t, "demo", 3, []int{1, 2}, nil)
+	app = enablePoolAutoscale(t, srv, app.ID)
 	srv.proxy.SetPoolSize("demo", 3)
 
 	// ScaleUp must boot the warm victims (indices 1 and 2) and NOT add index 3.
-	scaled, err := srv.ScaleUp("demo")
+	scaled, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}
@@ -859,7 +887,7 @@ func TestScaleUp_DefragmentsWarmPoolBeforeAdding(t *testing.T) {
 func TestScaleUp_NoWarmRowsAddsNewIndex(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, _ := newScaleTestServer(t, "demo", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo", 2, cfg)
 
 	var bootedIndex = -1
 	srv.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
@@ -875,7 +903,7 @@ func TestScaleUp_NoWarmRowsAddsNewIndex(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
-	scaled, err := srv.ScaleUp("demo")
+	scaled, err := srv.ScaleUp(app)
 	if err != nil {
 		t.Fatalf("ScaleUp: %v", err)
 	}

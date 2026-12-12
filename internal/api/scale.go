@@ -21,51 +21,51 @@ import (
 // config does not specify one. Mirrors the config default.
 const defaultMaxReplicas = 32
 
-// ScaleUp boots one additional replica at the next trailing index, growing the
-// pool by one without cycling the existing replicas. It returns (true, nil)
-// when a replica was added and (false, nil) for the benign no-op cases the
-// autoscale controller treats as "already at the ceiling": the app is not
-// running, or it is already at the runtime max-replicas limit. Errors are
-// reserved for genuine failures (missing deployment, boot failure, persistence
-// error). The whole operation is serialized against deploy/restart/rollback/
-// redeploy through the per-slug deploy lock.
-func (s *Server) ScaleUp(slug string) (bool, error) {
-	release := s.acquireDeployLock(slug)
-	defer release()
-	// A manual settings request may have committed a target before its queued
-	// reconciliation takes this lock. Do not scale from that intermediate size.
+// autoscaleAppLocked returns the live app while the caller holds its deploy
+// lock. A settings change, deletion or replacement can win the lock after
+// the controller lists the app, including between steps of one scale-up.
+// A nil app means the decision no longer applies.
+func (s *Server) autoscaleAppLocked(observed *db.App, operation string) (*db.App, error) {
+	slug := observed.Slug
 	if s.isRedeployInFlight(slug) {
-		return false, nil
+		return nil, nil
 	}
-
 	app, err := s.store.GetAppBySlug(slug)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		return false, fmt.Errorf("scale up %s: get app: %w", slug, err)
+		return nil, fmt.Errorf("%s %s: get app: %w", operation, slug, err)
 	}
-	if err := s.guardActivationLifecycle(app.ID, "scale up "+slug); err != nil {
+	if app.ID != observed.ID || !app.AutoscaleEnabled {
+		return nil, nil
+	}
+	if err := s.guardActivationLifecycle(app.ID, operation+" "+slug); err != nil {
+		return nil, err
+	}
+	return app, nil
+}
+
+// ScaleUp restores parked capacity or boots one additional trailing replica.
+// A partially restored pool can report both a change and a boot error.
+func (s *Server) ScaleUp(observed *db.App) (bool, error) {
+	release := s.acquireDeployLock(observed.Slug)
+	defer release()
+	app, err := s.autoscaleAppLocked(observed, "scale up")
+	if err != nil || app == nil {
 		return false, err
 	}
-	if err := s.guardCompatibilityQuarantine(app.ID, "scale up "+slug); err != nil {
+	if err := s.guardCompatibilityQuarantine(app.ID, "scale up "+app.Slug); err != nil {
 		return false, err
 	}
-	// Only grow a pool the operator still wants running; a concurrent stop or
-	// delete that won the lock first must not be resurrected by a queued scale.
 	if app.Status != "running" && app.Status != "degraded" {
 		return false, nil
 	}
-	max := s.cfg.Runtime.MaxReplicas
-	if max <= 0 {
-		max = defaultMaxReplicas
+	ceiling := s.cfg.Runtime.MaxReplicas
+	if ceiling <= 0 {
+		ceiling = defaultMaxReplicas
 	}
-	if app.Replicas >= max {
-		return false, nil
-	}
-	// Re-enforce the app's own autoscale ceiling under the lock. The controller
-	// clamps to this when it decides, but its decision is taken against an
-	// unlocked snapshot; re-reading the live row here closes the race where a
-	// concurrent config change lowered the cap after the decision was made, so a
-	// queued grow can never push an autoscaled pool past its configured maximum.
-	if app.AutoscaleEnabled && app.Replicas >= app.AutoscaleMaxReplicas {
+	if app.Replicas >= min(ceiling, app.AutoscaleMaxReplicas) {
 		return false, nil
 	}
 	return s.scaleUpLocked(app, true)
@@ -294,52 +294,27 @@ func (s *Server) bootReplicaWithStartupMemory(p deploy.Params, index int) (*depl
 // (true, nil) when a replica was removed. Serialized via the per-slug deploy
 // lock. When grace elapses with sessions still active the replica is stopped
 // anyway: the operation is deadline-bounded so the controller never stalls.
-func (s *Server) ScaleDown(slug string, grace time.Duration) (bool, error) {
-	return s.scaleDown(slug, grace, 0)
+func (s *Server) ScaleDown(observed *db.App, grace time.Duration) (bool, error) {
+	return s.scaleDown(observed, grace, false)
 }
 
-// RetireWarmReplica is the autoscaler's parked-capacity path. A concurrent
-// expansion or resize invalidates the decision instead of removing live capacity.
-func (s *Server) RetireWarmReplica(slug string, expectedReplicas int) (bool, error) {
-	if expectedReplicas < 1 {
-		return false, nil
-	}
-	return s.scaleDown(slug, 0, expectedReplicas)
+// RetireWarmReplica removes only a trailing slot that is still parked.
+func (s *Server) RetireWarmReplica(observed *db.App) (bool, error) {
+	return s.scaleDown(observed, 0, true)
 }
 
-func (s *Server) scaleDown(slug string, grace time.Duration, expectedWarm int) (bool, error) {
+func (s *Server) scaleDown(observed *db.App, grace time.Duration, warmOnly bool) (bool, error) {
+	slug := observed.Slug
 	release := s.acquireDeployLock(slug)
 	defer release()
-	if s.isRedeployInFlight(slug) {
-		return false, nil
-	}
-
-	app, err := s.store.GetAppBySlug(slug)
-	if err != nil {
-		return false, fmt.Errorf("scale down %s: get app: %w", slug, err)
-	}
-	if err := s.guardActivationLifecycle(app.ID, "scale down "+slug); err != nil {
+	app, err := s.autoscaleAppLocked(observed, "scale down")
+	if err != nil || app == nil {
 		return false, err
 	}
-	// Honour a concurrent stop/delete that won the lock first: a torn-down app
-	// must not have its DB rows mutated or a phantom proxy pool fabricated by
-	// the SetPoolSize shrink below.
 	if app.Status != "running" && app.Status != "degraded" {
 		return false, nil
 	}
-	// Unified floor: max(autoscale min when enabled, min_warm_replicas, 1).
-	// Re-enforced under the lock (same reason ScaleUp re-checks the ceiling):
-	// the controller clamps against an unlocked snapshot; re-reading the live row
-	// closes the race where a concurrent config change raised the floor after the
-	// decision was made, so a queued shrink can never take the pool below any of
-	// the three lower bounds.
-	floor := 1
-	if app.AutoscaleEnabled && app.AutoscaleMinReplicas > floor {
-		floor = app.AutoscaleMinReplicas
-	}
-	if app.MinWarmReplicas > floor {
-		floor = app.MinWarmReplicas
-	}
+	floor := max(1, app.AutoscaleMinReplicas, app.MinWarmReplicas)
 	if app.Replicas <= floor {
 		return false, nil
 	}
@@ -350,8 +325,8 @@ func (s *Server) scaleDown(slug string, grace time.Duration, expectedWarm int) (
 	if !s.replicaRowsMatchTarget(app, rows) {
 		return false, nil
 	}
-	if expectedWarm > 0 {
-		if !app.AutoscaleEnabled || app.Replicas != expectedWarm {
+	if warmOnly {
+		if app.Replicas != observed.Replicas {
 			return false, nil
 		}
 		parkedVictim := false

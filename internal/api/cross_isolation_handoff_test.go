@@ -276,7 +276,7 @@ func TestDeploy_CrossIsolationAdmissionPreservesAuthority(t *testing.T) {
 func TestGenerationDrainExcludesTopologyMutation(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.Mode = "native"
-	srv, app := newScaleTestServer(t, "generation-drain-fence", 1, cfg)
+	srv, app := newAutoscalePool(t, "generation-drain-fence", 1, cfg)
 	old, err := srv.store.GetServingDeployment(app.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestGenerationDrainExcludesTopologyMutation(t *testing.T) {
 	if !srv.proxy.HasDrainingGeneration(app.Slug) {
 		t.Fatal("old generation not retained")
 	}
-	if changed, err := srv.ScaleUp(app.Slug); changed || !errors.Is(err, errGenerationDraining) {
+	if changed, err := srv.ScaleUp(app); changed || !errors.Is(err, errGenerationDraining) {
 		t.Fatalf("scale during drain: %v %v", changed, err)
 	}
 	if changed, err := srv.WarmExpand(app.Slug); changed || !errors.Is(err, errGenerationDraining) {

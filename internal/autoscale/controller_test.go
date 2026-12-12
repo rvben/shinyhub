@@ -51,21 +51,22 @@ type fakeScaler struct {
 func newFakeScaler() *fakeScaler {
 	return &fakeScaler{ups: map[string]int{}, downs: map[string]int{}}
 }
-func (f *fakeScaler) ScaleUp(slug string) (bool, error) {
+func (f *fakeScaler) ScaleUp(a *db.App) (bool, error) {
+	slug := a.Slug
 	f.ups[slug]++
 	if f.onUp != nil {
 		f.onUp(f.ups[slug])
 	}
 	return !f.upNoOp, nil
 }
-func (f *fakeScaler) ScaleDown(slug string, _ time.Duration) (bool, error) {
-	f.downs[slug]++
+func (f *fakeScaler) ScaleDown(a *db.App, _ time.Duration) (bool, error) {
+	f.downs[a.Slug]++
 	return !f.downNoOp, nil
 }
 
-func (f *fakeScaler) RetireWarmReplica(slug string, _ int) (bool, error) {
+func (f *fakeScaler) RetireWarmReplica(a *db.App) (bool, error) {
 	f.retirements++
-	return f.ScaleDown(slug, 0)
+	return f.ScaleDown(a, 0)
 }
 
 // fakeCooldownStore is an in-memory CooldownStore. When seeded over the lister's

@@ -30,18 +30,16 @@ type Signal interface {
 	RejectsByReason(slug string, d time.Duration) map[proxy.RejectReason]uint64
 }
 
-// Scaler drives the incremental scale primitives. ScaleUp grows the pool by one
-// replica; ScaleDown gracefully removes one, and RetireWarmReplica removes a
-// still-parked trailing slot. They return (false, nil) for benign no-op cases
-// (ceiling/floor reached, app not running, retirement decision invalidated).
-// ScaleUp can return true with an error when some parked slots recovered
-// and another failed. Count that change but stop growing the pool.
+// Scaler rechecks the observed app's identity and opt-in under the deploy
+// lock before each step. A refused step returns false with no error.
 type Scaler interface {
-	ScaleUp(slug string) (bool, error)
-	ScaleDown(slug string, grace time.Duration) (bool, error)
-	// RetireWarmReplica rechecks the expected count and parked victim under the
-	// scale lock; it must not remove a replica that has since been expanded.
-	RetireWarmReplica(slug string, expectedReplicas int) (bool, error)
+	// ScaleUp can return true with an error when some parked slots recovered
+	// and another failed. Count that change but stop growing the pool.
+	ScaleUp(observed *db.App) (bool, error)
+	ScaleDown(observed *db.App, grace time.Duration) (bool, error)
+	// RetireWarmReplica also rechecks the count and parked state of the
+	// trailing slot so it cannot remove an expanded worker.
+	RetireWarmReplica(observed *db.App) (bool, error)
 }
 
 // Config holds the controller's resolved runtime settings.
@@ -236,9 +234,9 @@ func (c *Controller) reconcileApp(a *db.App, now time.Time) {
 		var ok bool
 		var err error
 		if poolDegraded {
-			ok, err = c.scaler.RetireWarmReplica(a.Slug, a.Replicas)
+			ok, err = c.scaler.RetireWarmReplica(a)
 		} else {
-			ok, err = c.scaler.ScaleDown(a.Slug, c.cfg.DrainGrace)
+			ok, err = c.scaler.ScaleDown(a, c.cfg.DrainGrace)
 		}
 		if err != nil {
 			c.log.Error("autoscale: scale down", "slug", a.Slug, "err", err)
@@ -328,7 +326,7 @@ func (c *Controller) scaleUp(a *db.App, steps int) int {
 	slug := a.Slug
 	added := 0
 	for i := 0; i < steps; i++ {
-		ok, err := c.scaler.ScaleUp(slug)
+		ok, err := c.scaler.ScaleUp(a)
 		if ok {
 			c.armCooldown(a)
 			added++

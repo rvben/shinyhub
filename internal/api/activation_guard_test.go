@@ -12,17 +12,17 @@ import (
 func TestRepairingScheduleActivationExcludesScaleAndWarmMutations(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.Mode = "native"
-	srv, app := newScaleTestServer(t, "activation-lifecycle-fence", 2, cfg)
+	srv, app := newAutoscalePool(t, "activation-lifecycle-fence", 2, cfg)
 	a := seedClaimedActivation(t, srv.store, app)
 	now := time.Now().UTC()
 	if err := srv.store.DeferScheduleActivation(a.ID, "repairing", "surge retained", now, now); err != nil {
 		t.Fatal(err)
 	}
 
-	if changed, err := srv.ScaleDown(app.Slug, time.Millisecond); changed || !errors.Is(err, errScheduleActivationInFlight) {
+	if changed, err := srv.ScaleDown(app, time.Millisecond); changed || !errors.Is(err, errScheduleActivationInFlight) {
 		t.Fatalf("ScaleDown during repair = %v, %v; want false activation-in-flight", changed, err)
 	}
-	if changed, err := srv.ScaleUp(app.Slug); changed || !errors.Is(err, errScheduleActivationInFlight) {
+	if changed, err := srv.ScaleUp(app); changed || !errors.Is(err, errScheduleActivationInFlight) {
 		t.Fatalf("ScaleUp during repair = %v, %v; want false activation-in-flight", changed, err)
 	}
 	if changed, err := srv.WarmShrink(app.Slug, 1, time.Millisecond); changed || !errors.Is(err, errScheduleActivationInFlight) {
@@ -47,7 +47,7 @@ func TestRepairingScheduleActivationExcludesScaleAndWarmMutations(t *testing.T) 
 func TestCompatibilityQuarantineExcludesEveryAuxiliaryConsumerBoot(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.Mode = "native"
-	srv, app := newScaleTestServer(t, "compatibility-quarantine", 2, cfg)
+	srv, app := newAutoscalePool(t, "compatibility-quarantine", 2, cfg)
 	pending, err := srv.store.BeginDeployment(app.ID, "candidate", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestCompatibilityQuarantineExcludesEveryAuxiliaryConsumerBoot(t *testing.T)
 		t.Fatal(err)
 	}
 
-	if changed, err := srv.ScaleUp(app.Slug); changed || !errors.Is(err, errCompatibilityQuarantined) {
+	if changed, err := srv.ScaleUp(app); changed || !errors.Is(err, errCompatibilityQuarantined) {
 		t.Fatalf("ScaleUp during quarantine = %v, %v", changed, err)
 	}
 	if changed, err := srv.WarmExpand(app.Slug); changed || !errors.Is(err, errCompatibilityQuarantined) {

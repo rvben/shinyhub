@@ -13,7 +13,7 @@ import (
 	"github.com/rvben/shinyhub/internal/process"
 )
 
-func enableWarmRetirement(t *testing.T, s *Server, appID int64) {
+func enableWarmRetirement(t *testing.T, s *Server, appID int64) *db.App {
 	t.Helper()
 	if err := s.store.SetAppAutoscale(db.SetAppAutoscaleParams{AppID: appID, Enabled: true, MinReplicas: 1, MaxReplicas: 4, Target: 0.6}); err != nil {
 		t.Fatal(err)
@@ -24,13 +24,14 @@ func enableWarmRetirement(t *testing.T, s *Server, appID int64) {
 	if err := s.proxy.RegisterReplica("demo", 0, "http://127.0.0.1:9000", nil, 0); err != nil {
 		t.Fatal(err)
 	}
+	return autoscaleSnapshot(t, s, appID)
 }
 
 func TestRetireWarmReplica_RechecksChangedState(t *testing.T) {
 	for _, change := range []string{"expanded", "resized", "warm floor raised", "autoscale floor raised", "autoscale disabled", "survivor missing", "fleet survivor missing", "stopped"} {
 		t.Run(change, func(t *testing.T) {
 			s, app, _ := newWarmExpandServer(t, "demo", 2, []int{1}, nil)
-			enableWarmRetirement(t, s, app.ID)
+			app = enableWarmRetirement(t, s, app.ID)
 			switch change {
 			case "expanded":
 				if changed, err := s.WarmExpand("demo"); err != nil || !changed {
@@ -71,7 +72,7 @@ func TestRetireWarmReplica_RechecksChangedState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if changed, err := s.RetireWarmReplica("demo", 2); err != nil || changed {
+			if changed, err := s.RetireWarmReplica(app); err != nil || changed {
 				t.Fatalf("retire stale decision = %v, %v; want false, nil", changed, err)
 			}
 			after, err := s.store.GetAppBySlug("demo")
@@ -107,7 +108,7 @@ func TestRetireWarmReplica_ReapsSuspendedProcessAndPlacement(t *testing.T) {
 	cfg.Runtime.Tiers = []config.TierConfig{{Name: "local", Runtime: "native"}, {Name: "burst", Runtime: "native"}}
 	s, app := newScaleTestServer(t, "demo", 2, cfg)
 	s.proxy.SetPoolSize("demo", 2)
-	enableWarmRetirement(t, s, app.ID)
+	app = enableWarmRetirement(t, s, app.ID)
 	if err := s.store.SetAppPlacement(app.ID, `{"burst":2}`, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestRetireWarmReplica_ReapsSuspendedProcessAndPlacement(t *testing.T) {
 	if err != nil || rows[1].Status != "suspended" {
 		t.Fatalf("not suspended: rows=%+v err=%v", rows, err)
 	}
-	if changed, err := s.RetireWarmReplica("demo", 2); err != nil || !changed {
+	if changed, err := s.RetireWarmReplica(app); err != nil || !changed {
 		t.Fatalf("retire = %v, %v", changed, err)
 	}
 	if err := syscall.Kill(info.PID, 0); err == nil {
@@ -164,12 +165,12 @@ func TestRetireWarmReplica_ReapsSuspendedProcessAndPlacement(t *testing.T) {
 
 func TestRetireWarmReplica_StopFailurePreservesWarmIntent(t *testing.T) {
 	s, app, _ := newWarmExpandServer(t, "demo", 2, []int{1}, nil)
-	enableWarmRetirement(t, s, app.ID)
+	app = enableWarmRetirement(t, s, app.ID)
 	s.manager.RegisterRuntime("default", &stopFailRuntime{})
 	if _, err := s.manager.Start(process.StartParams{Slug: "demo", Index: 1, Tier: "default", Dir: t.TempDir(), Command: []string{"sleep", "30"}, Port: 19492}); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := s.RetireWarmReplica("demo", 2); err == nil || changed {
+	if changed, err := s.RetireWarmReplica(app); err == nil || changed {
 		t.Fatalf("failed stop = %v, %v", changed, err)
 	}
 	rows, err := s.store.ListReplicas(app.ID)
@@ -194,9 +195,9 @@ type expandBeforeRetirementScaler struct {
 	result chan error
 }
 
-func (s *expandBeforeRetirementScaler) RetireWarmReplica(slug string, expected int) (bool, error) {
+func (s *expandBeforeRetirementScaler) RetireWarmReplica(observed *db.App) (bool, error) {
 	s.before()
-	changed, err := s.Server.RetireWarmReplica(slug, expected)
+	changed, err := s.Server.RetireWarmReplica(observed)
 	s.cancel()
 	if changed && err == nil {
 		err = fmt.Errorf("retired a replica that expanded after the decision")
@@ -222,7 +223,7 @@ func (l *singlePassAutoscaleLister) ListAutoscaleApps() ([]*db.App, error) {
 
 func TestWarmRetirement_ConcurrentExpandInvalidatesControllerDecision(t *testing.T) {
 	s, app, _ := newWarmExpandServer(t, "demo", 2, []int{1}, nil)
-	enableWarmRetirement(t, s, app.ID)
+	app = enableWarmRetirement(t, s, app.ID)
 	ctx, cancel := context.WithCancel(context.Background())
 	scaler := &expandBeforeRetirementScaler{Server: s, cancel: cancel, result: make(chan error, 1)}
 	scaler.before = func() {
@@ -258,7 +259,7 @@ func TestWarmRetirement_ConcurrentExpandInvalidatesControllerDecision(t *testing
 
 func TestRetireWarmReplica_RechecksUnderScaleLock(t *testing.T) {
 	s, app, _ := newWarmExpandServer(t, "demo", 2, []int{1}, nil)
-	enableWarmRetirement(t, s, app.ID)
+	app = enableWarmRetirement(t, s, app.ID)
 	release := s.acquireDeployLock("demo")
 	locked := true
 	defer func() {
@@ -270,7 +271,7 @@ func TestRetireWarmReplica_RechecksUnderScaleLock(t *testing.T) {
 	started := make(chan struct{})
 	go func() {
 		close(started)
-		changed, err := s.RetireWarmReplica("demo", 2)
+		changed, err := s.RetireWarmReplica(app)
 		if changed && err == nil {
 			err = fmt.Errorf("removed a replica expanded while waiting for the lock")
 		}

@@ -260,13 +260,13 @@ func TestResizeQueuedAfterStopDoesNotBoot(t *testing.T) {
 }
 
 func TestAutoscaleDefersUnconvergedManualResize(t *testing.T) {
-	s, app := newScaleTestServer(t, "queued-resize", 3, &config.Config{})
+	s, app := newAutoscalePool(t, "queued-resize", 3, &config.Config{})
 	assertDeferred := func() {
 		t.Helper()
-		if changed, err := s.ScaleUp(app.Slug); err != nil || changed {
+		if changed, err := s.ScaleUp(app); err != nil || changed {
 			t.Fatalf("autoscale grew an unconverged pool: changed=%v err=%v", changed, err)
 		}
-		if changed, err := s.ScaleDown(app.Slug, 0); err != nil || changed {
+		if changed, err := s.ScaleDown(app, 0); err != nil || changed {
 			t.Fatalf("autoscale shrank an unconverged pool: changed=%v err=%v", changed, err)
 		}
 		stored, _ := s.store.GetAppBySlug(app.Slug)

@@ -90,7 +90,8 @@ func TestPatchPlacementMovesOnlyAffectedSlotAndRetriesFailedMove(t *testing.T) {
 	}
 	check0()
 	check2()
-	if changed, err := s.ScaleUp(app.Slug); err != nil || changed {
+	app = enablePoolAutoscale(t, s, app.ID)
+	if changed, err := s.ScaleUp(app); err != nil || changed {
 		t.Fatalf("autoscale interfered with failed placement: %v %v", changed, err)
 	}
 	failing.fail = false

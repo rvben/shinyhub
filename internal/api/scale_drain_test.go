@@ -13,14 +13,14 @@ import (
 	"github.com/rvben/shinyhub/internal/process"
 )
 
-// newClusteredScaleTestServer creates a server identical to newScaleTestServer
+// newClusteredScaleTestServer creates a server identical to newAutoscalePool
 // but with SetCluster wired (instanceID = "this-instance") so all clustered
 // scale-down paths are exercised.
 func newClusteredScaleTestServer(t *testing.T, slug string, replicas int) (*Server, *db.App) {
 	t.Helper()
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, slug, replicas, cfg)
+	srv, app := newAutoscalePool(t, slug, replicas, cfg)
 	srv.SetCluster("this-instance")
 	return srv, app
 }
@@ -66,7 +66,7 @@ func (r *drainingCheckRuntime) Wait(ctx context.Context, _ process.RunHandle) er
 func TestClusteredScaleDown_WritesDesiredStateDraining(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "desired-drain", 2, cfg)
+	srv, app := newAutoscalePool(t, "desired-drain", 2, cfg)
 	srv.SetCluster("this-instance")
 
 	var desiredStateAtStop string
@@ -92,7 +92,7 @@ func TestClusteredScaleDown_WritesDesiredStateDraining(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("desired-drain", 2)
 
-	scaled, err := srv.ScaleDown("desired-drain", 200*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 200*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ScaleDown: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestClusteredScaleDown_WaitsOnFleetCount(t *testing.T) {
 		close(cleared)
 	}()
 
-	scaled, err := srv.ScaleDown("drain-fleet", 500*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 500*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ScaleDown: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestClusteredScaleDown_ProceedsAfterGraceEvenWithFleetSessions(t *testing.T
 
 	grace := 150 * time.Millisecond
 	start := time.Now()
-	scaled, err := srv.ScaleDown("drain-grace", grace)
+	scaled, err := srv.ScaleDown(app, grace)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -214,7 +214,7 @@ func TestClusteredScaleDown_ProceedsAfterGraceEvenWithFleetSessions(t *testing.T
 func TestClusteredScaleDown_StopFailureRevertsDesiredState(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "demo-rollback", 2, cfg)
+	srv, app := newAutoscalePool(t, "demo-rollback", 2, cfg)
 	srv.SetCluster("this-instance")
 
 	// Register a runtime that refuses to stop.
@@ -227,7 +227,7 @@ func TestClusteredScaleDown_StopFailureRevertsDesiredState(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("demo-rollback", 2)
 
-	scaled, err := srv.ScaleDown("demo-rollback", 100*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err == nil {
 		t.Fatal("ScaleDown returned nil error despite the stop failing")
 	}
@@ -259,7 +259,7 @@ func TestClusteredScaleDown_StopFailureRevertsDesiredState(t *testing.T) {
 // TestSingleNodeScaleDown_PersistsDrainIntent verifies that a single node
 // exposes draining state while keeping its established session usable.
 func TestSingleNodeScaleDown_PersistsDrainIntent(t *testing.T) {
-	srv, app := newScaleTestServer(t, "solo", 2, &config.Config{})
+	srv, app := newAutoscalePool(t, "solo", 2, &config.Config{})
 	info, err := srv.manager.Start(process.StartParams{Slug: "solo", Index: 1, Dir: t.TempDir(), Command: []string{"sleep", "30"}, Port: 20500})
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestSingleNodeScaleDown_PersistsDrainIntent(t *testing.T) {
 		err     error
 	}
 	done := make(chan outcome, 1)
-	go func() { changed, err := srv.ScaleDown("solo", time.Second); done <- outcome{changed, err} }()
+	go func() { changed, err := srv.ScaleDown(app, time.Second); done <- outcome{changed, err} }()
 	waitResize(t, func() bool {
 		rows, err := srv.store.ListReplicas(app.ID)
 		if err != nil {
@@ -317,7 +317,7 @@ func TestSingleNodeScaleDown_PersistsDrainIntent(t *testing.T) {
 func TestSingleNodeScaleDown_FleetWaitIsNil(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "fleet-nil", 2, cfg)
+	srv, app := newAutoscalePool(t, "fleet-nil", 2, cfg)
 	// Not clustered: do NOT call srv.SetCluster.
 
 	// clusteredFleetWait must return nil for a non-clustered server.
@@ -332,7 +332,7 @@ func TestSingleNodeScaleDown_FleetWaitIsNil(t *testing.T) {
 func TestClusteredScaleDown_FleetWaitIsNonNil(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "fleet-nonnnil", 2, cfg)
+	srv, app := newAutoscalePool(t, "fleet-nonnnil", 2, cfg)
 	srv.SetCluster("inst-x")
 
 	fn := srv.clusteredFleetWait(app.ID, 1)
@@ -374,7 +374,7 @@ func TestClusteredScaleDown_Race(t *testing.T) {
 		})
 	}()
 
-	scaled, err := srv.ScaleDown("race-drain", 300*time.Millisecond)
+	scaled, err := srv.ScaleDown(app, 300*time.Millisecond)
 	wg.Wait()
 
 	if err != nil {
@@ -432,7 +432,7 @@ func TestClusteredScaleDown_DoesNotStopWhileFleetNonZero(t *testing.T) {
 
 	grace := 500 * time.Millisecond
 	start := time.Now()
-	scaled, err := srv.ScaleDown("no-early-stop", grace)
+	scaled, err := srv.ScaleDown(app, grace)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -464,7 +464,7 @@ func TestClusteredScaleDown_DoesNotStopWhileFleetNonZero(t *testing.T) {
 func TestClusteredScaleDown_RevertRobustWhenNoFleetSessions(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
-	srv, app := newScaleTestServer(t, "revert-robust", 2, cfg)
+	srv, app := newAutoscalePool(t, "revert-robust", 2, cfg)
 	srv.SetCluster("this")
 
 	srv.manager.RegisterRuntime("failstop2", &stopFailRuntime{})
@@ -476,7 +476,7 @@ func TestClusteredScaleDown_RevertRobustWhenNoFleetSessions(t *testing.T) {
 	}
 	srv.proxy.SetPoolSize("revert-robust", 2)
 
-	_, err := srv.ScaleDown("revert-robust", 100*time.Millisecond)
+	_, err := srv.ScaleDown(app, 100*time.Millisecond)
 	if err == nil {
 		t.Fatal("ScaleDown must return an error when stop fails")
 	}
