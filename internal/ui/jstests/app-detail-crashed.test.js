@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import axe from 'axe-core';
+import { createRouter } from '../static/router.js';
 import { settingsRouteParams } from '../static/views/app-detail-nav.js';
 import {
   awaitingFirstDeploy,
@@ -190,6 +191,140 @@ for (const stage of ['response', 'body']) {
     } finally { h.restore(); }
   });
 }
+
+for (const outcome of [401, 404, 'body', 'revoked', 'offline']) {
+  test(`tab refresh after signing back into the same app ignores a previous ${outcome}`, async () => {
+    const { slug } = CRASHED_APP;
+    const h = await mountDetail({
+      app: { ...CRASHED_APP }, section: 'general',
+      canManage: app => app.can_manage,
+    });
+    try {
+      h.ctx.state.user.role = 'developer';
+      const original = h.ctx.api;
+      let release, reject;
+      const pending = new Promise((resolve, fail) => { release = resolve; reject = fail; });
+      let started = false;
+      h.ctx.api = async path => {
+        if (path !== `/api/apps/${slug}`) return original(path);
+        if (outcome === 'body') {
+          return { ok: true, status: 200, json: () => { started = true; return pending; } };
+        }
+        started = true;
+        return pending;
+      };
+      h.doc.dispatchEvent(new h.window.CustomEvent('shinyhub:mutated'));
+      const old = h.mounted.update(settingsRouteParams({ slug, section: 'access' }));
+      await flush();
+      assert.equal(started, true, 'the previous response or body must already be in flight');
+
+      h.mounted.unmount();
+      h.ctx.state.sessionIdentity = 'new session';
+      h.ctx.api = original;
+      const targets = [];
+      h.ctx.metrics.setTargets = slugs => targets.push(slugs);
+      const current = await h.route(settingsRouteParams({ slug, section: 'general' }));
+      const previous = envelopeFor({ ...CRASHED_APP, name: 'Previous name' });
+      if (outcome === 'body') release(previous);
+      else if (outcome === 'offline') reject(new Error('offline'));
+      else if (outcome === 'revoked') release({ ok: true, status: 200, json: async () => ({ ...previous, can_manage: false }) });
+      else release({ ok: false, status: outcome });
+      await old;
+
+      assert.equal(h.calls.includes('unauthorized'), false);
+      assert.deepEqual(h.navigations, []);
+      assert.equal(h.doc.getElementById('app-detail-heading').textContent, CRASHED_APP.name);
+      assert.equal(h.detailApps.at(-1).name, CRASHED_APP.name);
+      assert.equal(h.populates.access, 0, 'old navigation opened the access editor');
+      assert.equal(h.doc.getElementById('detail-configuration-panel').hidden, false);
+      assert.deepEqual(targets, [[slug]], 'only the new mount may set polling targets');
+      current.unmount();
+    } finally { h.restore(); }
+  });
+}
+
+test('a mount superseded during tab rendering still cancels the Usage request', async () => {
+  const h = await mountDetail({ app: { ...CRASHED_APP, deploy_count: 1 }, section: 'general' });
+  try {
+    h.mounted.unmount();
+    const router = createRouter();
+    router.register('/apps/:slug/:tab', h.route);
+    h.window.history.replaceState({}, '', '/apps/crash-app/usage');
+    const original = h.ctx.api;
+    let signal;
+    h.ctx.api = async (path, options) => {
+      if (path.startsWith('/api/apps/crash-app/usage?')) {
+        signal = options.signal;
+        queueMicrotask(() => router.reset());
+      }
+      return original(path, options);
+    };
+    await router.start();
+    assert.ok(signal, 'Usage started its request');
+    assert.equal(signal.aborted, true, 'the router must receive the rendered tab cleanup');
+  } finally { h.restore(); }
+});
+
+for (const outcome of ['revoked', 'failed', 'revoked before truncated tab response']) {
+  test(`a tab refresh respects the newest successful permissions (Overview ${outcome})`, async () => {
+    const { slug } = CRASHED_APP;
+    const h = await mountDetail({ app: { ...CRASHED_APP }, canManage: app => app.can_manage });
+    try {
+      h.ctx.state.user.role = 'developer';
+      const original = h.ctx.api;
+      let finish, reject;
+      const pending = new Promise((resolve, fail) => { finish = resolve; reject = fail; });
+      const failed = outcome === 'failed';
+      let requests = 0;
+      h.ctx.api = async path => {
+        if (path !== `/api/apps/${slug}`) return original(path);
+        if (++requests === 1) return { ok: true, status: 200, json: () => pending };
+        if (failed) return { ok: false, status: 500 };
+        return { ok: true, status: 200, json: () => ({ ...envelopeFor(CRASHED_APP), can_manage: false }) };
+      };
+      h.doc.dispatchEvent(new h.window.CustomEvent('shinyhub:mutated'));
+      const access = h.mounted.update(settingsRouteParams({ slug, section: 'access' }));
+      await flush();
+      h.doc.getElementById('overview-refresh').click();
+      await flush();
+      assert.equal(requests, 2);
+      assert.equal(h.detailApps.at(-1).can_manage, failed, 'only a successful refresh revokes access');
+      if (outcome === 'revoked before truncated tab response') reject(new SyntaxError('truncated JSON'));
+      else finish({ ...envelopeFor(CRASHED_APP), can_manage: !failed });
+      await access;
+      assert.equal(h.detailApps.at(-1).can_manage, false, 'use the latest successful response');
+      assert.equal(h.populates.access, 0);
+      assert.deepEqual(h.navigations, [{ path: '/apps/crash-app', replace: true }]);
+    } finally { h.restore(); }
+  });
+}
+
+test('a failed tab refresh leaves an outstanding Overview permission check active', async () => {
+  const { slug } = CRASHED_APP;
+  const h = await mountDetail({ app: { ...CRASHED_APP }, canManage: app => app.can_manage });
+  try {
+    h.ctx.state.user.role = 'developer';
+    const original = h.ctx.api;
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    let requests = 0;
+    h.ctx.api = async path => {
+      if (path !== `/api/apps/${slug}`) return original(path);
+      if (++requests === 1) return { ok: true, status: 200, json: () => pending };
+      return { ok: false, status: 500 };
+    };
+    h.doc.dispatchEvent(new h.window.CustomEvent('shinyhub:mutated'));
+    h.doc.getElementById('overview-refresh').click();
+    await flush();
+    await h.mounted.update(settingsRouteParams({ slug, section: 'access' }));
+    assert.equal(requests, 2);
+    finish({ ...envelopeFor(CRASHED_APP), can_manage: false });
+    await flush();
+    assert.equal(h.detailApps.at(-1).can_manage, false);
+    assert.equal(h.doc.getElementById('detail-access-panel').hidden, true);
+    assert.deepEqual(h.navigations, [{ path: '/apps/crash-app', replace: true }]);
+  } finally { h.restore(); }
+});
 
 test('settings updates recheck management permission after adopting a required fresh envelope', async () => {
   let current = envelopeFor(CRASHED_APP);

@@ -244,6 +244,26 @@ test('a failing update is reported and the next navigation remounts a clean view
   assert.equal(rec.unmounts, 1, 'the stale view must be unmounted so its cleanup runs');
 });
 
+test('a stale update error cannot force the replacement login to remount its next tab', async () => {
+  withDom('/apps/demo');
+  const rec = newRecord();
+  const errors = [];
+  let reject;
+  rec.view = { ...fakeDetailView(rec), update: () => new Promise((_, fail) => { reject = fail; }) };
+  const router = detailRouter(rec, { onError: err => errors.push(err) });
+  await router.start();
+  const pending = router.navigate('/apps/demo/logs');
+  router.reset();
+  rec.view = null;
+  await router.start();
+  reject(new SyntaxError('truncated JSON'));
+  await pending;
+  assert.deepEqual(errors, []);
+  await router.navigate('/apps/demo/access');
+  assert.equal(rec.mounts, 2, 'the new view lost its app key');
+  assert.deepEqual(rec.updates, [{ slug: 'demo', tab: 'access' }]);
+});
+
 test('an update superseded by a later navigation does not clobber the newer view', async () => {
   withDom('/apps/demo');
   const rec = newRecord();

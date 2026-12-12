@@ -9,15 +9,16 @@
 //   router.register('/audit-log', mountAuditLog);
 //   router.start();
 //
-// A mount function receives (params, search) and returns an optional view
-// object { unmount, title }. The router calls unmount() on leave and sets
-// document.title to `title` on enter.
+// A mount function receives (params, search, isCurrent) and returns an optional
+// view object { unmount, title }. The router calls unmount() on leave and sets
+// document.title to `title` on enter. Async views can check isCurrent() before
+// touching shared UI. A later navigation or session reset invalidates it.
 //
 // register() takes per-route options:
 //   key(params)    identifies the mounted view. Navigating between two routes
 //                    that produce the same key is a change WITHIN one view (the
 //                    app-detail tab routes: same app, different tab), so the
-//                    router hands it to the view's update(params, search)
+//                    router hands it to the view's update(params, search, isCurrent)
 //                    instead of unmounting and mounting again. A view that
 //                    declares no update() is remounted as usual.
 //   params(params) normalizes the matched params before they reach mount() or
@@ -100,26 +101,32 @@ export function createRouter(opts = {}) {
     document.title = prefix + ((current && current.title) ? current.title + ' · ' + brandTitle : brandTitle);
   }
 
+  function beginNavigation() {
+    const gen = ++generation;
+    return () => gen === generation;
+  }
+
   // The navigation resolves to the view that is already mounted, and that view
   // knows how to change in place. Nothing is torn down: no unmount, no second
   // mount, no frame in which the view is hidden while the new region loads, and
   // no focus grab. A tab switch must leave the visitor's focus and scroll
   // exactly where they were.
   async function update(hit, path, search) {
-    const gen = ++generation;
+    const isCurrent = beginNavigation();
     try {
-      await current.update(paramsFor(hit.route, hit.params), search);
+      await current.update(paramsFor(hit.route, hit.params), search, isCurrent);
     } catch (err) {
+      if (!isCurrent()) return;
       // onError blanks every page section, so a view that failed to update can
       // no longer be assumed to be on screen. Drop its key (but keep the view,
       // so its unmount still runs) and the next navigation rebuilds it through
       // the full mount path.
       currentKey = null;
       viewHealthy = false;
-      if (gen === generation) onError(err, path);
+      onError(err, path);
       return;
     }
-    if (gen !== generation) return;
+    if (!isCurrent()) return;
     viewHealthy = true;
     onMounted();
     applyTitle();
@@ -138,7 +145,7 @@ export function createRouter(opts = {}) {
     ) {
       return update(hit, path, search);
     }
-    const gen = ++generation;
+    const isCurrent = beginNavigation();
     if (current && typeof current.unmount === 'function') {
       try { current.unmount(); } catch (e) { console.error('unmount', e); }
     }
@@ -154,15 +161,15 @@ export function createRouter(opts = {}) {
     }
     let view;
     try {
-      view = await hit.route.mountFn(paramsFor(hit.route, hit.params), search);
+      view = await hit.route.mountFn(paramsFor(hit.route, hit.params), search, isCurrent);
     } catch (err) {
       // A later navigation may have superseded this one; only surface the error
       // if we are still the current mount, so a stale failure can't clobber a
       // healthy view.
-      if (gen === generation) onError(err, path);
+      if (isCurrent()) onError(err, path);
       return;
     }
-    if (gen !== generation) {
+    if (!isCurrent()) {
       // A later navigation has superseded us. Discard this result.
       if (view && typeof view.unmount === 'function') {
         try { view.unmount(); } catch (e) { console.error('unmount', e); }

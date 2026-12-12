@@ -6953,9 +6953,9 @@ document.addEventListener('DOMContentLoaded', () => {
   // genuinely arriving from another page. Each pattern names the tab it selects
   // once, for the mount and the update alike.
   const appDetailKey = (p) => 'app-detail:' + p.slug;
-  const appDetailRoute = (p) => {
+  const appDetailRoute = (params, search, isCurrent) => {
     hideAllPageViews();
-    return appDetailMount(p);
+    return appDetailMount(params, search, isCurrent);
   };
   router.register('/apps/:slug', appDetailRoute, {
     key: appDetailKey,

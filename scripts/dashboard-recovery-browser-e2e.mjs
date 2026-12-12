@@ -308,6 +308,92 @@ try {
     console.log('passed: detail controls and current 401 for ' + path);
   }
 
+  // Sleep invalidates the detail cache. A tab change then needs a fresh
+  // app response before it can render. Return to Overview before the first
+  // response finishes, with and without a sign-in between the clicks.
+  for (const [status, signIn] of [[401, true], [404, true], [200, true], [200, false]]) {
+    user = admin;
+    const tab = await browser.newPage({ reducedMotion: 'reduce' });
+    const errors = [];
+    tab.on('pageerror', error => errors.push(error.message));
+    const page = '/apps/reports';
+    const heading = tab.locator('#app-detail-heading');
+    const usage = tab.locator('[data-app-section="usage"]');
+    const overview = tab.locator('[data-app-section="overview"]');
+    await tab.route(origin + resource, route => route.fulfill({ json: { app, can_manage: true } }), { times: 1 });
+    await tab.route(origin + resource + '/sleep', route => route.fulfill({ json: { ...app, status: 'hibernated' } }));
+    await tab.goto(origin + page);
+    const sleep = async () => {
+      await tab.locator('#app-detail-kebab').click();
+      await tab.locator('#app-detail-sleep').click();
+      await tab.locator('#app-detail-status').filter({ hasText: 'Sleeping' }).waitFor({ state: 'attached' });
+    };
+    await sleep();
+    const [held, delayed] = await holdRequest(tab, resource, () => usage.click());
+    assert.equal(held.method(), 'GET');
+    assert.equal(tab.url(), origin + page + '/usage');
+    if (status === 200) {
+      const headers = tab.waitForResponse(response => response.request() === held);
+      delayed.write('{"app":');
+      await headers;
+    }
+    const current = { ...app, name: 'Current reports' };
+    await tab.route(origin + resource, route => route.fulfill({ json: { app: current, can_manage: true } }));
+    if (signIn) await signInAgain(tab, admin, tab.locator('#detail-usage-panel'));
+    await overview.click();
+    const panel = tab.locator('#detail-overview-panel');
+    await panel.waitFor();
+    await heading.filter({ hasText: current.name }).waitFor();
+    if (status === 200) delayed.end(JSON.stringify(app) + ',"can_manage":false}');
+    else delayed.writeHead(status).end('{}');
+    const delivered = await held.response();
+    assert.equal(delivered.status(), status);
+    await delivered.finished();
+    await checkRenewal(tab, panel, 'detail tab ' + status);
+    assert.equal(tab.url(), origin + page);
+    assert.equal(await heading.textContent(), current.name);
+    assert.equal(await usage.isVisible(), true);
+    // The same status from the current navigation must still take effect.
+    if (status !== 200) {
+      await sleep();
+      await tab.route(origin + resource, route => route.fulfill({ status, json: {} }), { times: 1 });
+      await usage.click();
+      if (status === 401) {
+        await tab.waitForFunction(() => document.body.dataset.auth === 'out');
+        assert.match(await tab.locator('#login-error').innerText(), /session ended/i);
+      } else {
+        await tab.locator('#apps-view').waitFor();
+        assert.equal(tab.url(), origin + '/apps');
+      }
+    }
+    assert.deepEqual(errors, []);
+    await tab.close();
+    console.log(`passed: stale detail tab ${status} ignored after ${signIn ? 'sign-in' : 'navigation'}`);
+  }
+
+  // Navigate back while the app is still opening, then open a different
+  // app. Finishing the first mount must not hide the second one.
+  {
+    user = admin;
+    const tab = await browser.newPage({ reducedMotion: 'reduce' });
+    const other = { ...app, id: 8, slug: 'summary', name: 'Summary' };
+    await tab.route(origin + '/api/apps', route => route.fulfill({ json: { items: [app, other] } }));
+    await tab.route(origin + '/api/apps/summary', route => route.fulfill({ json: { app: other, can_manage: true } }));
+    await tab.goto(origin + '/apps');
+    const open = slug => tab.locator(`#app-grid .app-card[data-slug="${slug}"] .app-card-title`).click();
+    const [held, delayed] = await holdRequest(tab, resource, () => open(app.slug));
+    await tab.goBack();
+    await open(other.slug);
+    const heading = tab.locator('#app-detail-heading').filter({ hasText: other.name });
+    await heading.waitFor();
+    delayed.end(JSON.stringify({ app, can_manage: true }));
+    await (await held.response()).finished();
+    await checkRenewal(tab, heading, 'initial app detail');
+    assert.equal(tab.url(), origin + '/apps/summary');
+    await tab.close();
+    console.log('passed: leaving a pending app keeps the next app visible');
+  }
+
   // A local sign-in reuses the document. Hold a real dashboard request
   // through expiry, then finish it after the replacement view has mounted.
   for (const { path, read, next, action } of [

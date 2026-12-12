@@ -113,6 +113,7 @@ export function mountAppDetail(ctx) {
   const ENVELOPE_MAX_AGE_MS = 10000;
   const freshness = createFreshness({ maxAgeMs: ENVELOPE_MAX_AGE_MS });
   let revalidation = 0;
+  let appliedRevalidation = 0;
   let overviewRefreshAt = 0;
   let overviewCheckedAt = 0;
   let overviewEnvelopeError = false;
@@ -142,7 +143,7 @@ export function mountAppDetail(ctx) {
   // Show the selected panel, hide the rest, and render the active tab. The
   // panel that is about to fill is the only region allowed to be empty while
   // its data loads; the app header and contextual navigation stay put.
-  async function renderTab(tab, params) {
+  function renderTab(tab, params) {
     const { app, body, replicasStatus } = showing;
     activeTab = tab;
     view.dataset.appPage = tab;
@@ -208,7 +209,7 @@ export function mountAppDetail(ctx) {
   // nothing outside the panel is rebuilt, so the header, the metric tiles, the
   // scroll position and the visitor's focus all survive untouched. This exists
   // because remounting the view made a tab switch read as a page reload.
-  async function update(params) {
+  async function update(params, _search, isCurrent = () => true) {
     if (!showing || showing.slug !== params.slug) {
       // The router only routes an update here when the key (the slug) matches,
       // so this is unreachable; fail loudly rather than render another app's
@@ -220,12 +221,14 @@ export function mountAppDetail(ctx) {
     });
     if (redirect) { ctx.navigate(redirect.path, { replace: redirect.replace }); return; }
 
-    if (freshness.isStale()) await refetch(params.slug);
-    // A refetch that found the app gone has already navigated away.
-    if (!showing || showing.slug !== params.slug) return;
+    // Both another tab and a fresh sign-in can leave the same slug on screen.
+    const session = ctx.state.sessionIdentity;
+    const current = () => isCurrent() && session === ctx.state.sessionIdentity && showing?.slug === params.slug;
+    if (freshness.isStale()) await refetch(params.slug, current);
+    if (!current()) return;
     activeTab = tab;
     if (!enforceCurrentAccess()) return;
-    await renderTab(tab, params);
+    renderTab(tab, params);
     ctx.updateActiveNav(location.pathname);
     ctx.metrics.setTargets([showing.app.slug]);
     revalidate(params.slug);
@@ -236,7 +239,11 @@ export function mountAppDetail(ctx) {
   // from before it. A failure leaves the cache in place and still stale: showing
   // the last known-good data beats blanking the page over one lost request, and
   // the next switch tries again.
-  async function refetch(slug) {
+  async function refetch(slug, current) {
+    // A later Overview refresh takes precedence only if it delivered an
+    // envelope. Keep an earlier refresh eligible until this read succeeds.
+    const backgroundAtStart = revalidation;
+    const canApply = () => current() && appliedRevalidation <= backgroundAtStart;
     const stamp = freshness.begin();
     let resp;
     try {
@@ -244,6 +251,7 @@ export function mountAppDetail(ctx) {
     } catch {
       return;
     }
+    if (!canApply()) return;
     if (resp.status === 404) {
       showing = null;
       freshness.forget();
@@ -252,10 +260,16 @@ export function mountAppDetail(ctx) {
     }
     if (resp.status === 401) { ctx.onUnauthorized(); return; }
     if (!resp.ok) return;
-    const body = await resp.json();
-    if (!showing || showing.slug !== slug) return;
+    let body;
+    try {
+      body = await resp.json();
+    } catch (error) {
+      if (canApply()) throw error;
+      return;
+    }
+    if (!canApply()) return;
     const { app, replicasStatus } = normalizeAppEnvelope(body);
-    revalidation++; // any background revalidation in flight is now the older answer
+    if (revalidation === backgroundAtStart) revalidation++;
     showing = {
       slug, app, body, replicasStatus,
       canManage: ctx.canManageApp(ctx.state.user, app),
@@ -290,6 +304,7 @@ export function mountAppDetail(ctx) {
         // A newer revalidation, or a move to another app, has superseded us.
         if (token !== revalidation || !showing || showing.slug !== slug) return;
         const unchanged = JSON.stringify(body) === JSON.stringify(showing.body);
+        appliedRevalidation = token;
         freshness.adopt(stamp);
         overviewCheckedAt = Date.now();
         overviewEnvelopeError = false;
@@ -380,8 +395,9 @@ export function mountAppDetail(ctx) {
   };
 
   // A fresh arrival on this page: fetch the app, build the whole view, reveal it.
-  async function mount(params) {
+  async function mount(params, _search, isCurrent = () => true) {
     const sessionIdentity = ctx.state.sessionIdentity;
+    const current = () => isCurrent() && sessionIdentity === ctx.state.sessionIdentity;
     const { slug } = params;
     const stamp = freshness.begin();
 
@@ -391,7 +407,7 @@ export function mountAppDetail(ctx) {
     // who pasted/bookmarked the explicit overview URL.
 
     const resp = await ctx.api(`/api/apps/${slug}`);
-    if (sessionIdentity !== ctx.state.sessionIdentity) return {};
+    if (!current()) return {};
     if (resp.status === 404) { ctx.navigate('/apps', { replace: true }); return {}; }
     if (resp.status === 401) { ctx.onUnauthorized(); return {}; }
     // A non-OK response throws rather than returning an empty mount, so the
@@ -403,7 +419,7 @@ export function mountAppDetail(ctx) {
     // release_number/released_at/released_version) onto app and returns
     // replicas_status. See views/app-detail-envelope.js.
     const body = await resp.json();
-    if (sessionIdentity !== ctx.state.sessionIdentity) return {};
+    if (!current()) return {};
     const { app, replicasStatus } = normalizeAppEnvelope(body);
 
     const canManage = ctx.canManageApp(ctx.state.user, app);
@@ -441,8 +457,7 @@ export function mountAppDetail(ctx) {
     overviewRefreshStatus.textContent = '';
     seedStats(app);
 
-    await renderTab(tab, params);
-    if (sessionIdentity !== ctx.state.sessionIdentity) return {};
+    renderTab(tab, params);
 
     view.hidden = false;
     ctx.updateActiveNav(location.pathname);
