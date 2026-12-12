@@ -1923,6 +1923,10 @@ func (w *Watcher) reconcileReplicas(apps []*db.App, repMap map[int64][]*db.Repli
 				continue
 			}
 			switch r.Status {
+			case db.ReplicaStatusRunning:
+				if r.DesiredState == "draining" {
+					w.retryWorkerDrain(app, r)
+				}
 			case "stopped":
 				// Producer quarantine stops consumers while preserving running intent.
 				// An operator-stopped app is outside this pass, and warm parked slots
@@ -1943,6 +1947,90 @@ func (w *Watcher) reconcileReplicas(apps []*db.App, repMap map[int64][]*db.Repli
 			}
 		}
 	}
+}
+
+// An owner unreachable during startup can return before its heartbeat
+// expires. Retry adoption or its publication under the restart lease.
+func (w *Watcher) retryWorkerDrain(app *db.App, slot *db.Replica) {
+	store, sok := w.store.(*db.Store)
+	mgr, mok := w.mgr.(*process.Manager)
+	prx, pok := w.prx.(*proxy.Proxy)
+	if !sok || !mok || !pok {
+		return
+	}
+	release, ok := w.tryAppLease(app.Slug)
+	if !ok {
+		return
+	}
+	defer release()
+	fresh, err := store.GetAppByID(app.ID)
+	if err != nil || fresh.Slug != app.Slug || !isUpStatus(fresh.Status) || w.activationOwnsRuntime(fresh, "drain recovery") {
+		return
+	}
+	rows, err := store.ListReplicas(app.ID)
+	if err != nil {
+		return
+	}
+	for _, r := range rows {
+		if r.Index != slot.Index || r.WorkerID != slot.WorkerID || r.Tier != slot.Tier ||
+			r.DeploymentID == nil || !interruptedPoolDrain(store, fresh, r) || !w.servingFixedReplica(fresh, *r.DeploymentID) {
+			continue
+		}
+		rt := mgr.RuntimeForTier(r.Tier)
+		if live, ok := mgr.GetReplica(fresh.Slug, r.Index); ok {
+			retryDrainPublication(store, mgr, prx, fresh, r, live)
+			return
+		}
+		if lister, ok := rt.(ContainerLister); ok && r.Provider == "docker" {
+			containers, err := lister.ListByLabel(`{"label":["` + process.LabelSlug + `"]}`)
+			if err == nil {
+				recoverDockerDrain(store, mgr, prx, fresh, r, lister, containers, "")
+			}
+			return
+		}
+		owner, ok := rt.(workerInventory)
+		if !ok || r.WorkerID == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), w.pendingStopRetryBudget())
+		defer cancel()
+		if _, _, err := recoverWorkerDrain(ctx, store, mgr, prx, owner, fresh, r, ""); err != nil {
+			slog.Debug("watcher: drain inventory unavailable", "slug", fresh.Slug, "idx", r.Index, "err", err)
+		}
+		return
+	}
+}
+
+// A pool sync can drop the adopted route or restore its old token while
+// publication is pending. Never overwrite another deployment or a new target.
+func retryDrainPublication(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, app *db.App, r *db.Replica, live *process.ProcessInfo) {
+	if live.Status != process.StatusRunning || live.WorkerID != r.WorkerID ||
+		live.DeploymentID != *r.DeploymentID || live.EndpointURL == "" || live.AppID != app.ID {
+		return
+	}
+	target := prx.ReplicaTargetURL(app.Slug, r.Index)
+	if target != "" && prx.ReplicaDeploymentID(app.Slug, r.Index) != live.DeploymentID {
+		return
+	}
+	if target != live.EndpointURL {
+		if target != "" && target != r.EndpointURL {
+			return
+		}
+		if _, ok := mgr.RuntimeForTier(r.Tier).(workerInventory); !ok {
+			return
+		}
+		base := mgr.TransportForWorker(r.Tier, r.WorkerID)
+		tr := recoveredRouteTransport(prx, store, r, base, live.EndpointURL)
+		if err := prx.RegisterReplica(app.Slug, r.Index, live.EndpointURL, tr, live.DeploymentID, app.ID); err != nil {
+			slog.Warn("watcher: restore recovered route", "slug", app.Slug, "idx", r.Index, "err", err)
+			return
+		}
+	}
+	if err := store.RecoverReplicaDrain(r, app.Replicas, false, live.EndpointURL); err != nil {
+		slog.Warn("watcher: publish recovered replica", "slug", app.Slug, "idx", r.Index, "err", err)
+		return
+	}
+	prx.UndrainReplica(app.Slug, r.Index)
 }
 
 func (w *Watcher) prepareColdIsolation(app *db.App) (string, error) {

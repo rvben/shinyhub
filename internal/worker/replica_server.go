@@ -360,6 +360,10 @@ func (s *replicaServer) handleWait(w http.ResponseWriter, r *http.Request) {
 
 	if !strings.Contains(r.Header.Get("Accept"), waitStreamContentType) {
 		if err := s.runtime.Wait(r.Context(), rec.handle); err != nil {
+			var exitErr *process.ProcessExitError
+			if errors.As(err, &exitErr) {
+				s.forgetReplica(rec)
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -385,6 +389,7 @@ func (s *replicaServer) handleWait(w http.ResponseWriter, r *http.Request) {
 		frame := api.Frame{Kind: api.FrameError, Error: err.Error(), ExitProven: &proven}
 		var exitErr *process.ProcessExitError
 		if errors.As(err, &exitErr) {
+			s.forgetReplica(rec)
 			proven = true
 			code := exitErr.Code
 			frame.Code = &code
@@ -513,7 +518,7 @@ func (s *replicaServer) RebuildFromContainers() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range containers {
-		if c.Labels[process.LabelLaunchID] != "" {
+		if containerExited(c.State) || c.Labels[process.LabelLaunchID] != "" {
 			continue
 		}
 		if _, isReplica := c.Labels["shinyhub.replica_index"]; !isReplica {

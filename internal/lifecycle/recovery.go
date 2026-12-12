@@ -292,10 +292,9 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 		return cs
 	}
 
-	// Query each remote tier's agent inventory at most once, shared across every
-	// app that places replicas on that tier. unreachable holds the workers whose
-	// inventory could not be fetched (a partial outage); a replica owned by one of
-	// them has an unknown state and must not be reconciled as dead.
+	// Share a tier inventory across apps. An interrupted drain checks
+	// the owner directly before releasing a slot. A partial outage
+	// leaves the affected workers indeterminate.
 	type tierInventory struct {
 		items       []process.InventoryItem
 		unreachable map[string]bool // workers whose inventory failed (partial outage)
@@ -565,7 +564,37 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 					continue
 				}
 			}
+			restoreDrain := servingErr == nil && derefInt64(r.DeploymentID) == serving.ID &&
+				interruptedPoolDrain(store, app, r)
+			publishDrain := func(endpoint string) {
+				if err := store.RecoverReplicaDrain(r, app.Replicas, false, endpoint); err != nil {
+					indeterminate = true
+					slog.Warn("recovery: reconcile interrupted drain", "slug", app.Slug, "idx", r.Index, "err", err)
+				}
+			}
+			adopted := func() {
+				anyAlive = true
+				if endpoint := prx.ReplicaTargetURL(app.Slug, r.Index); restoreDrain && endpoint != "" {
+					publishDrain(endpoint)
+				}
+			}
 			if inv, ok := rt.(process.ReplicaInventory); ok {
+				if owner, scoped := inv.(workerInventory); restoreDrain && scoped && r.WorkerID != "" {
+					ctx, cancel := context.WithTimeout(context.Background(), inventoryRecoveryTimeout)
+					alive, stopped, err := recoverWorkerDrain(ctx, store, mgr, prx, owner, app, r, logRunID)
+					cancel()
+					switch {
+					case alive:
+						anyAlive = true
+					case stopped:
+						healable = true
+					case err != nil && workerDeclaredGone(store, r.WorkerID) && markReplicaLostPreservingIdentity(store, app, r):
+						healable = true
+					default:
+						indeterminate = true
+					}
+					continue
+				}
 				ti := getInventory(r.Tier, inv)
 				if ti.allDown || ti.unreachable[r.WorkerID] {
 					// The worker owning this replica could not be queried (its
@@ -590,37 +619,44 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 					}
 					continue
 				}
-				if adopted, uncertain := recoverRemoteReplica(store, mgr, prx, app, r, ti.items, logRunID); adopted {
+				var alive, uncertain bool
+				if restoreDrain {
+					var endpoint string
+					alive, uncertain, endpoint = adoptRemoteReplica(store, mgr, prx, app, r, ti.items, logRunID)
+					if endpoint != "" {
+						publishDrain(endpoint)
+					}
+				} else {
+					alive, uncertain = recoverRemoteReplica(store, mgr, prx, app, r, ti.items, logRunID)
+				}
+				if alive {
 					anyAlive = true
 					continue
 				} else if uncertain {
 					indeterminate = true
 					continue
 				}
-				// The replica was not adopted from a reachable inventory: the
-				// owning worker was queried (it is neither allDown nor in the
-				// partial-outage unreachable set) and reported no live container
-				// for this slot. If that worker has since been declared
-				// down/revoked, or its row was reaped, the WorkerDownMonitor will
-				// never (re-)lose this slot because ListWorkersStale skips
-				// already-down rows, so enter it into the lost-replica healing
-				// path here and let the watcher re-place it onto a healthy
-				// sibling. A still-up owner whose container merely vanished is left
-				// untouched for the watcher's own reconciliation rather than forced
-				// lost on this one-shot scan.
+				// A tier scan can omit a worker already declared down.
+				// The monitor only sees future transitions to down.
 				if workerDeclaredGone(store, r.WorkerID) && markReplicaLostPreservingIdentity(store, app, r) {
 					healable = true
 				}
 				continue
 			}
 			if lister, ok := rt.(ContainerLister); ok {
-				if recoverContainerReplica(store, mgr, prx, app, r, lister, listContainers(lister), logRunID) {
-					anyAlive = true
+				containers := listContainers(lister)
+				if restoreDrain && r.Provider == "docker" {
+					alive, stopped := recoverDockerDrain(store, mgr, prx, app, r, lister, containers, logRunID)
+					anyAlive = anyAlive || alive
+					healable = healable || stopped
+					indeterminate = indeterminate || (!alive && !stopped)
+				} else if recoverContainerReplica(store, mgr, prx, app, r, lister, containers, logRunID) {
+					adopted()
 				}
 				continue
 			}
 			if replicaAlive, replicaIndeterminate := recoverNativeReplica(store, mgr, prx, app, r, bundleDir, logRunID, queue); replicaAlive {
-				anyAlive = true
+				adopted()
 			} else if replicaIndeterminate {
 				indeterminate = true
 			}
@@ -1315,6 +1351,10 @@ func recoverNativeReplica(store *db.Store, mgr *process.Manager, prx *proxy.Prox
 		markReplicaCrashed(store, app, r.Index, "process did not recover ready", logRunID)
 		return false, false
 	}
+	targetURL := r.EndpointURL
+	if targetURL == "" {
+		targetURL = fmt.Sprintf("http://127.0.0.1:%d", *r.Port)
+	}
 	mgr.Adopt(app.Slug, process.ProcessInfo{
 		Slug:         app.Slug,
 		AppID:        app.ID,
@@ -1324,16 +1364,12 @@ func recoverNativeReplica(store *db.Store, mgr *process.Manager, prx *proxy.Prox
 		Status:       process.StatusRunning,
 		Tier:         r.Tier,
 		Provider:     r.Provider,
-		EndpointURL:  r.EndpointURL,
+		EndpointURL:  targetURL,
 		WorkerID:     r.WorkerID,
 		AppVersion:   r.AppVersion,
 		DeploymentID: derefInt64(r.DeploymentID),
 		LogRunID:     logRunID,
 	}, process.RunHandle{PID: *r.PID})
-	targetURL := r.EndpointURL
-	if targetURL == "" {
-		targetURL = fmt.Sprintf("http://127.0.0.1:%d", *r.Port)
-	}
 	if err := prx.RegisterReplica(app.Slug, r.Index, targetURL, recoveredRouteTransport(prx, store, r, nil, targetURL), derefInt64(r.DeploymentID), app.ID); err != nil {
 		slog.Error("process recovery: register proxy", "slug", app.Slug, "idx", r.Index, "err", err)
 		return false, false
@@ -2089,12 +2125,66 @@ func ConfirmResizeStop(store *db.Store, mgr *process.Manager, app *db.App, r *db
 	return nil
 }
 
+// A completed roll can leave its activation ID on a regular pool member.
+// While the roll still owns the slot, its coordinator decides when to drain.
+func interruptedPoolDrain(store *db.Store, app *db.App, r *db.Replica) bool {
+	if r.Index >= app.Replicas || r.Status != db.ReplicaStatusRunning || r.DesiredState != "draining" {
+		return false
+	}
+	if r.ActivationID == nil {
+		return true
+	}
+	a, err := store.GetScheduleActivation(*r.ActivationID)
+	return err == nil && !isNonterminalActivationStatus(a.Status)
+}
+
+// A live container without complete labels cannot prove a slot vacant.
+// One-shot jobs share the app slug but never own a replica index.
+func mayOwnSlot(labels map[string]string, slug string, index int) bool {
+	if labels[process.LabelKind] == process.KindScheduleRun {
+		return false
+	}
+	name, slot := labels[process.LabelSlug], labels[process.LabelReplicaIndex]
+	return name == "" || (name == slug && (slot == "" || slot == strconv.Itoa(index)))
+}
+
+func recoverDockerDrain(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, app *db.App,
+	r *db.Replica, lister ContainerLister, containers []process.ContainerInfo, logRunID string,
+) (alive, stopped bool) {
+	alive = recoverContainerReplica(store, mgr, prx, app, r, lister, containers, logRunID)
+	if !alive && !dockerConfirmsExit(containers, app.Slug, r) {
+		return false, false
+	}
+	if err := store.RecoverReplicaDrain(r, app.Replicas, !alive, prx.ReplicaTargetURL(app.Slug, r.Index)); err != nil {
+		slog.Warn("recovery: reconcile docker drain", "slug", app.Slug, "idx", r.Index, "err", err)
+		return alive, false
+	}
+	return alive, !alive
+}
+
+func dockerConfirmsExit(containers []process.ContainerInfo, slug string, r *db.Replica) bool {
+	if containers == nil || r.WorkerID == "" {
+		return false
+	}
+	for _, c := range containers {
+		if c.State == "exited" || c.State == "dead" {
+			continue
+		}
+		if c.ID == r.WorkerID || mayOwnSlot(c.Labels, slug, r.Index) {
+			return false
+		}
+	}
+	return true
+}
+
+type workerInventory interface {
+	InventoryForWorker(context.Context, string) ([]process.InventoryItem, error)
+}
+
 // A worker tier can report a successful inventory while the owner is down.
 // Managed services without per-worker inventories enumerate the whole tier.
 func recordedInventory(ctx context.Context, inv process.ReplicaInventory, workerID string) ([]process.InventoryItem, error) {
-	if scoped, ok := inv.(interface {
-		InventoryForWorker(context.Context, string) ([]process.InventoryItem, error)
-	}); ok {
+	if scoped, ok := inv.(workerInventory); ok {
 		return scoped.InventoryForWorker(ctx, workerID)
 	}
 	return inv.Inventory(ctx)
@@ -2102,6 +2192,11 @@ func recordedInventory(ctx context.Context, inv process.ReplicaInventory, worker
 
 func stopRecordedReplica(store *db.Store, mgr *process.Manager, app *db.App, r *db.Replica) bool {
 	if _, ok := mgr.GetReplica(app.Slug, r.Index); !ok {
+		// A confirmed stop clears the identity. There is no owner to
+		// query when the watcher boots the replacement.
+		if r.Status == "stopped" && r.WorkerID == "" && r.EndpointURL == "" && r.PID == nil && r.Port == nil {
+			return true
+		}
 		rt := mgr.RuntimeForTier(r.Tier)
 		handle := process.RunHandle{}
 		found := false

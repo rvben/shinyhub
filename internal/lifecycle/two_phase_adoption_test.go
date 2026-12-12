@@ -142,8 +142,8 @@ func TestRecoverRemoteReplica_FargateFullAdoptWhenURLPresent(t *testing.T) {
 }
 
 func TestRecoverRemoteReplica_RemoteDockerEmptyURLReturnsFalse(t *testing.T) {
-	// A remote_docker replica with empty URL is a genuine error (worker did not
-	// report a URL for a RUNNING container). Must NOT be partially adopted.
+	// A paused or restarting Docker container retains ownership without
+	// a serving URL. Partial adoption belongs to ECS only.
 	store := openMemStore(t)
 	mgr := process.NewManager(".", stubRuntime{})
 	prx := proxy.New()
@@ -164,7 +164,10 @@ func TestRecoverRemoteReplica_RemoteDockerEmptyURLReturnsFalse(t *testing.T) {
 		WorkerID: "worker-node-1",
 	}}
 
-	adopted, _ := recoverRemoteReplica(store, mgr, prx, app, r, items, "")
+	adopted, uncertain := recoverRemoteReplica(store, mgr, prx, app, r, items, "")
+	if !uncertain {
+		t.Error("an unroutable container still owns its slot")
+	}
 	if adopted {
 		t.Fatal("recoverRemoteReplica returned true for remote_docker with empty URL; regression - must return false")
 	}

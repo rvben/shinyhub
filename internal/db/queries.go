@@ -5624,18 +5624,34 @@ func (s *Store) RecordFailedScaleDown(ctx context.Context, slot *Replica, desire
 // BeginReplicaDrain publishes intent to every router before the worker stops.
 // A stale snapshot must not drain a replacement or reverse a newer pool size.
 func (s *Store) BeginReplicaDrain(slot *Replica, target int) error {
-	res, err := s.db.Exec(`UPDATE replicas SET desired_state = 'draining' WHERE `+scaleSlot+`
-		AND activation_id IS NOT DISTINCT FROM ? AND status = ? AND desired_state = ?
-		AND EXISTS (SELECT 1 FROM apps WHERE id = replicas.app_id AND replicas = ?)`,
-		slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID,
+	return s.changeReplicaDrain(slot, target, "desired_state = 'draining'")
+}
+
+// RecoverReplicaDrain restores an interrupted drain inside the saved pool.
+// Only a confirmed exit releases the runtime identity for replacement.
+func (s *Store) RecoverReplicaDrain(slot *Replica, target int, stopped bool, endpoint string) error {
+	if slot.Index >= target || slot.Status != ReplicaStatusRunning || slot.DesiredState != "draining" {
+		return errors.New("not an interrupted in-pool drain")
+	}
+	if stopped {
+		return s.changeReplicaDrain(slot, target, "desired_state = 'running', status = 'stopped', pid = NULL, port = NULL, endpoint_url = '', worker_id = '', updated_at = "+s.d.nowEpoch())
+	}
+	return s.changeReplicaDrain(slot, target, "desired_state = 'running', endpoint_url = ?", endpoint)
+}
+
+func (s *Store) changeReplicaDrain(slot *Replica, target int, set string, args ...any) error {
+	args = append(args, slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID,
 		slot.ActivationID, slot.Status, slot.DesiredState, target)
+	res, err := s.db.Exec(`UPDATE replicas SET `+set+` WHERE `+scaleSlot+`
+		AND activation_id IS NOT DISTINCT FROM ? AND status = ? AND desired_state = ?
+		AND EXISTS (SELECT 1 FROM apps WHERE id = replicas.app_id AND replicas = ?)`, args...)
 	if err != nil {
-		return fmt.Errorf("mark replica draining: %w", err)
+		return fmt.Errorf("update replica drain: %w", err)
 	}
 	if n, err := res.RowsAffected(); err != nil {
 		return fmt.Errorf("check replica drain: %w", err)
 	} else if n != 1 {
-		return errors.New("replica or target changed before drain")
+		return errors.New("replica or target changed during drain")
 	}
 	return nil
 }

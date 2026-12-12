@@ -331,7 +331,7 @@ func testInterruptedNativeShrink(t *testing.T, stage string) {
 		t.Error("out-of-pool worker still alive")
 	}
 	rows, err := store.ListReplicas(app.ID)
-	if err != nil || len(rows) != 1 || rows[0].Index != 0 {
-		t.Fatalf("recovered rows=%d err=%v", len(rows), err)
+	if err != nil || len(rows) != 1 || rows[0].Index != 0 || rows[0].DesiredState != "running" {
+		t.Fatalf("surviving worker must accept new sessions: rows=%+v err=%v", rows, err)
 	}
 }

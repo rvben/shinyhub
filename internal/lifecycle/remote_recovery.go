@@ -48,17 +48,31 @@ func matchInventoryItem(items []process.InventoryItem, slug string, index int, d
 	return item, false
 }
 
-// recoverRemoteReplica re-adopts one replica on a remote tier by matching the
+func recoverRemoteReplica(
+	store *db.Store, mgr *process.Manager, prx *proxy.Proxy,
+	app *db.App, r *db.Replica, items []process.InventoryItem, logRunID string,
+) (adopted, indeterminate bool) {
+	alive, uncertain, endpoint := adoptRemoteReplica(store, mgr, prx, app, r, items, logRunID)
+	// Worker loss evicts a route only if it still matches the stored URL.
+	if endpoint != "" && r.EndpointURL != endpoint {
+		if err := store.UpdateReplicaEndpoint(app.ID, r.Index, endpoint); err != nil {
+			slog.Error("recovery: persist remote endpoint", "slug", app.Slug, "idx", r.Index, "err", err)
+		}
+	}
+	return alive, uncertain
+}
+
+// adoptRemoteReplica re-adopts one replica on a remote tier by matching the
 // tier's agent inventory. It returns true when the replica is adopted. A
 // missing or stale container leaves the replica unadopted so the next deploy
 // re-places it. Ambiguous live matches are indeterminate, so the caller must
 // retain ownership and keep the app reconcilable. The run handle is encoded as
 // workerID + "/" + containerID to match the remote runtime's handle format, so later signal and stop calls
 // resolve the owning worker and container.
-func recoverRemoteReplica(
+func adoptRemoteReplica(
 	store *db.Store, mgr *process.Manager, prx *proxy.Proxy,
 	app *db.App, r *db.Replica, items []process.InventoryItem, logRunID string,
-) (adopted, indeterminate bool) {
+) (adopted, indeterminate bool, endpoint string) {
 	defer func() {
 		if !adopted {
 			discardRecoveredRoute(prx, app, r)
@@ -66,12 +80,12 @@ func recoverRemoteReplica(
 	}()
 	if r.DesiredState == db.ReplicaDesiredWarm {
 		// Warm-parked by the idle shrink: deliberately stopped; expansion boots it, not recovery.
-		return false, false
+		return false, false, ""
 	}
 	if r.WorkerID == "" {
 		slog.Warn("recovery: remote replica has no worker_id; skipping",
 			"slug", app.Slug, "idx", r.Index)
-		return false, false
+		return false, false, ""
 	}
 	depID := ""
 	if r.DeploymentID != nil {
@@ -80,12 +94,12 @@ func recoverRemoteReplica(
 	item, ambiguous := matchInventoryItem(items, app.Slug, r.Index, depID, r.WorkerID)
 	if ambiguous {
 		slog.Warn("recovery: ambiguous live remote replica identity; preserving ownership", "slug", app.Slug, "idx", r.Index, "worker_id", r.WorkerID)
-		return false, true
+		return false, true, ""
 	}
 
 	// item == nil: no matching task in inventory; do not adopt.
 	if item == nil {
-		return false, false
+		return false, false, ""
 	}
 
 	// Phase 1: task is running but not yet routable (no URL). Normal for ECS tasks
@@ -110,12 +124,12 @@ func recoverRemoteReplica(
 		slog.Info("recovery: partial-adopt ecs replica (no ip yet)",
 			"slug", app.Slug, "idx", r.Index, "container", item.ContainerID,
 			"launch_type", item.WorkerID, "log_run_id", logRunID)
-		return true, false // slot is claimed; caller sets anyAlive=true
+		return true, false, "" // slot is claimed; caller sets anyAlive=true
 	}
 
-	// item.URL == "" for a non-Fargate remote runtime: genuine worker error.
+	// A paused or restarting container still owns the slot.
 	if item.URL == "" {
-		return false, false
+		return false, true, ""
 	}
 
 	// Phase 2: full adoption with proxy registration (task is routable).
@@ -135,20 +149,37 @@ func recoverRemoteReplica(
 	base := mgr.TransportForWorker(r.Tier, r.WorkerID)
 	if err := prx.RegisterReplica(app.Slug, r.Index, item.URL, recoveredRouteTransport(prx, store, r, base, item.URL), derefInt64(r.DeploymentID), app.ID); err != nil {
 		slog.Error("recovery: register remote proxy", "slug", app.Slug, "idx", r.Index, "err", err)
-		return false, false
-	}
-	// Persist the URL the route was registered with so the stored endpoint_url
-	// tracks the live route. The worker-loss path (down-sweep or admin revoke)
-	// deregisters a slot only while the live route still equals the row's
-	// endpoint_url; a stale or legacy-empty value would otherwise leave a dead
-	// worker's route in place.
-	if r.EndpointURL != item.URL {
-		if err := store.UpdateReplicaEndpoint(app.ID, r.Index, item.URL); err != nil {
-			slog.Error("recovery: persist remote endpoint", "slug", app.Slug, "idx", r.Index, "err", err)
-		}
+		return false, false, ""
 	}
 	slog.Info("recovery: re-adopted remote replica", "slug", app.Slug, "idx", r.Index, "container", item.ContainerID, "log_run_id", logRunID)
-	return true, false
+	return true, false, item.URL
+}
+
+// recoverWorkerDrain asks the recorded owner directly because a tier scan
+// can succeed without it. Only a complete inventory can authorize replacement.
+func recoverWorkerDrain(ctx context.Context, store *db.Store, mgr *process.Manager, prx *proxy.Proxy,
+	owner workerInventory, app *db.App, r *db.Replica, logRunID string,
+) (alive, stopped bool, err error) {
+	items, err := owner.InventoryForWorker(ctx, r.WorkerID)
+	if err != nil {
+		return false, false, err
+	}
+	alive, uncertain, endpoint := adoptRemoteReplica(store, mgr, prx, app, r, items, logRunID)
+	if uncertain {
+		return false, false, nil
+	}
+	if !alive {
+		for _, item := range items {
+			if item.Running && mayOwnSlot(item.Labels, app.Slug, r.Index) {
+				return false, false, nil
+			}
+		}
+	}
+	if err := store.RecoverReplicaDrain(r, app.Replicas, !alive, endpoint); err != nil {
+		slog.Warn("recovery: reconcile remote drain", "slug", app.Slug, "idx", r.Index, "err", err)
+		return alive, false, nil
+	}
+	return alive, !alive, nil
 }
 
 // LoseWorkerReplicas transitions every running or crashed replica owned by

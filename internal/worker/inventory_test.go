@@ -301,3 +301,90 @@ func TestRemoteRuntime_InventoryPartialFailureReportsUnreachable(t *testing.T) {
 		t.Fatalf("item WorkerID = %q, want node-a (owning worker stamped)", items[0].WorkerID)
 	}
 }
+
+func TestRemoteRuntime_InventoryContainerStates(t *testing.T) {
+	rt := &fakeLister{}
+	for _, state := range []string{"running", "exited", "dead", "restarting", "paused"} {
+		rt.containers = append(rt.containers, process.ContainerInfo{
+			ID: state, State: state, Labels: map[string]string{process.LabelSlug: "app", process.LabelReplicaIndex: "1"},
+		})
+	}
+	srv := NewReplicaServer(ReplicaServerConfig{Runtime: rt, DataDir: t.TempDir(), NodeID: "node-a", Advertise: "worker:8443"})
+	if err := srv.RebuildFromContainers(); err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	srv.Routes(router)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+	lookup := newStubLookup(db.Worker{NodeID: "node-a", Tier: "remote", Status: "up"})
+	rr := newRemoteRuntime(lookup, "remote", &stubDialer{client: ts.Client(), base: ts.URL})
+	items, err := rr.InventoryForWorker(t.Context(), "node-a")
+	if err != nil || len(items) != len(rt.containers) {
+		t.Fatalf("items=%d err=%v", len(items), err)
+	}
+	for _, it := range items {
+		active := it.ContainerID != "exited" && it.ContainerID != "dead"
+		if it.Running != active || (it.URL != "") != (it.ContainerID == "running") {
+			t.Errorf("%s: running=%v routable=%v", it.ContainerID, it.Running, it.URL != "")
+		}
+		if _, ok := srv.lookupContainer(it.ContainerID); ok && !active {
+			t.Errorf("re-adopted %s container", it.ContainerID)
+		}
+	}
+}
+
+func TestReplicaServer_WaitReleasesOnlyConfirmedExits(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, test := range []struct {
+			name string
+			err  error
+			keep bool
+		}{
+			{"exit", &process.ProcessExitError{Code: 0}, false},
+			{"unconfirmed", errors.New("runtime unavailable"), true},
+		} {
+			t.Run(fmt.Sprintf("%s/stream=%t", test.name, stream), func(t *testing.T) {
+				rt := &slowExitRuntime{fakeRuntime: &fakeRuntime{}, waitErr: test.err}
+				srv := NewReplicaServer(ReplicaServerConfig{Runtime: rt, DataDir: t.TempDir()})
+				record := &replicaRecord{token: "tok", containerID: "c-1"}
+				srv.byContainer["c-1"] = record
+				srv.byToken["tok"] = record
+				req := httptest.NewRequest(http.MethodPost, "/v1/replicas/c-1/wait", nil)
+				if stream {
+					req.Header.Set("Accept", waitStreamContentType)
+				}
+				srv.handleWait(httptest.NewRecorder(), withURLParam(req, "container", "c-1"))
+				if (srv.byContainer["c-1"] != nil) != test.keep || (srv.byToken["tok"] != nil) != test.keep {
+					t.Error("worker tracking does not match exit proof")
+				}
+			})
+		}
+	}
+}
+
+func TestRemoteRuntime_InventoryRequiresProofOfAbsence(t *testing.T) {
+	for _, body := range []string{"[]", "null", "[] []", "[{}]", `[{"container_id":"c-1"}]`} {
+		t.Run(body, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer ts.Close()
+			lookup := newStubLookup(db.Worker{NodeID: "node-a", Tier: "remote", Status: "up"})
+			rr := newRemoteRuntime(lookup, "remote", &stubDialer{client: ts.Client(), base: ts.URL})
+			items, err := rr.InventoryForWorker(t.Context(), "node-a")
+			if (err == nil) != (body == "[]") || len(items) != 0 {
+				t.Fatalf("inventory %q: items=%v err=%v", body, items, err)
+			}
+		})
+	}
+}
+
+func TestReplicaServer_InventoryUnavailable(t *testing.T) {
+	srv := NewReplicaServer(ReplicaServerConfig{Runtime: &fakeRuntime{}, DataDir: t.TempDir()})
+	rec := httptest.NewRecorder()
+	srv.handleInventory(rec, httptest.NewRequest(http.MethodGet, "/v1/inventory", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("inventory without enumeration: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

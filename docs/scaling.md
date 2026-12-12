@@ -452,6 +452,12 @@ before that step completes, ShinyHub stops the unfinished worker and keeps
 the previous pool size. If it cannot confirm the stop, it keeps the worker
 record and retries cleanup before reusing the slot.
 
+When removing a worker, ShinyHub keeps the previous pool size until the
+smaller count is saved. If the server restarts during this step, a surviving
+worker can accept new sessions again. For a remote Docker worker, ShinyHub
+checks the owning host before starting a replacement. If the host is
+temporarily unreachable, the watcher retries the check.
+
 In the audit log, **Desired replicas** (`to`) is the goal for the scan.
 **Replicas after** (`replicas_after`) is the configured count after the
 autoscaler's last successful step. For example, a scan that starts with

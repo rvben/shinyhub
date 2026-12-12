@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/rvben/shinyhub/internal/db"
@@ -20,15 +22,19 @@ type containerLister interface {
 	ListByLabel(filter string) ([]process.ContainerInfo, error)
 }
 
+// Docker lists stopped containers too. A paused or restarting container
+// still owns its slot, even though it cannot serve traffic.
+func containerExited(state string) bool {
+	return state == "exited" || state == "dead"
+}
+
 // handleInventory returns one item per managed container on this worker. The
-// URL is the data-plane tunnel URL for the container's current token, or empty
-// when no token is registered (the control plane then treats it as not routable).
+// Only a serving container with a registered token advertises a tunnel URL.
 func (s *replicaServer) handleInventory(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	lister, ok := s.runtime.(containerLister)
 	if !ok {
-		// Runtime cannot enumerate containers; report an empty inventory.
-		_ = json.NewEncoder(w).Encode([]api.InventoryItem{})
+		http.Error(w, "runtime inventory unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	containers, err := lister.ListByLabel(`{"label":["shinyhub.managed=true"]}`)
@@ -38,17 +44,15 @@ func (s *replicaServer) handleInventory(w http.ResponseWriter, _ *http.Request) 
 	}
 	items := make([]api.InventoryItem, 0, len(containers))
 	for _, c := range containers {
-		s.mu.RLock()
-		rec, tracked := s.byContainer[c.ID]
-		s.mu.RUnlock()
+		rec, tracked := s.lookupContainer(c.ID)
 		url := ""
-		if tracked {
+		if tracked && (c.State == "running" || c.State == "") {
 			url = fmt.Sprintf("https://%s/v1/data/%s", s.advertise, rec.token)
 		}
 		items = append(items, api.InventoryItem{
 			ContainerID: c.ID,
 			Labels:      c.Labels,
-			Running:     true,
+			Running:     !containerExited(c.State),
 			URL:         url,
 		})
 	}
@@ -141,16 +145,28 @@ func (r *remoteRuntime) inventoryFromWorker(ctx context.Context, w db.Worker) ([
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("worker inventory returned %d", resp.StatusCode)
 	}
-	var wire []api.InventoryItem
-	if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
+	// A missing running flag is not an exit, and only a complete array
+	// can establish that a recorded worker no longer owns a replica.
+	var wire []struct {
+		api.InventoryItem
+		Running *bool `json:"running"`
+	}
+	decoder := json.NewDecoder(resp.Body)
+	if err := decoder.Decode(&wire); err != nil {
 		return nil, err
+	}
+	if wire == nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, errors.New("expected a single inventory array")
 	}
 	items := make([]process.InventoryItem, 0, len(wire))
 	for _, it := range wire {
+		if strings.TrimSpace(it.ContainerID) == "" || it.Running == nil {
+			return nil, errors.New("inventory missing container identity or running state")
+		}
 		items = append(items, process.InventoryItem{
 			ContainerID: it.ContainerID,
 			Labels:      it.Labels,
-			Running:     it.Running,
+			Running:     *it.Running,
 			URL:         it.URL,
 			WorkerID:    w.NodeID,
 		})

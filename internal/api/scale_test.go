@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -739,19 +740,7 @@ func TestScaleDown_PersistFailureRecoversStoppedSlot(t *testing.T) {
 			t.Logf("victim state: %s/%s", rows[1].Status, rows[1].DesiredState)
 		}
 	}
-	boot := func(_ context.Context, _, _ string, index int) (*deploy.Result, error) {
-		current, err := store.GetServingDeployment(app.ID)
-		if err != nil {
-			return nil, err
-		}
-		p := s.activationDeployParams(autoscaleSnapshot(t, s, app.ID), current)
-		p.AppID = app.ID
-		p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
-		return deploy.RunReplica(p, index)
-	}
-	watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 5}, mgr, s.proxy, store, boot)
-	watcher.SetTryAppOperation(s.TryAcquireAppOperation)
-	watcher.RunOnce()
+	runScaleRecoveryWatcher(t, s, app)
 	worker, ok := mgr.GetReplica(app.Slug, 1)
 	counts := s.proxy.ReplicaSessionCounts(app.Slug)
 	if !ok || worker.PID == victim.PID || worker.Status != process.StatusRunning || len(counts) != 2 || counts[1] < 0 {
@@ -763,6 +752,196 @@ func TestScaleDown_PersistFailureRecoversStoppedSlot(t *testing.T) {
 	}
 	if status, body := proxyGenerationBody(s, app.Slug, ""); status != http.StatusOK || body != victim.AppVersion {
 		t.Fatalf("surviving worker: %d %q, want %q", status, body, victim.AppVersion)
+	}
+}
+
+func runScaleRecoveryWatcher(t *testing.T, s *Server, app *db.App) {
+	t.Helper()
+	boot := func(_ context.Context, _, _ string, index int) (*deploy.Result, error) {
+		current, err := s.store.GetServingDeployment(app.ID)
+		if err != nil {
+			return nil, err
+		}
+		p := s.activationDeployParams(autoscaleSnapshot(t, s, app.ID), current)
+		p.AppID = app.ID
+		p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
+		return deploy.RunReplica(p, index)
+	}
+	watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 5}, s.manager, s.proxy, s.store, boot)
+	watcher.SetTryAppOperation(s.TryAcquireAppOperation)
+	watcher.RunOnce()
+}
+
+type autoscaleInventory struct {
+	*shrinkInventory
+	owner string
+}
+
+func (rt *autoscaleInventory) InventoryForWorker(_ context.Context, id string) ([]process.InventoryItem, error) {
+	if id != rt.owner {
+		return nil, process.ErrNoLiveWorker
+	}
+	if rt.survivor.WorkerID == id {
+		return []process.InventoryItem{rt.survivor}, nil
+	}
+	return []process.InventoryItem{}, nil
+}
+
+type drainTransport struct{}
+
+func (drainTransport) TransportForReplica(*db.Replica) (http.RoundTripper, error) {
+	return http.DefaultTransport, nil
+}
+
+func TestScaleDownLiveDrainRetriesRoutePublication(t *testing.T) {
+	for _, fault := range []string{"NEW.endpoint_url <> OLD.endpoint_url", "NEW.desired_state = 'running'"} {
+		t.Run(fault, func(t *testing.T) {
+			s, app := newAutoscaleScanPool(t, 1)
+			defer s.Close()
+			dep, err := s.store.GetServingDeployment(app.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const oldURL = "https://worker:8443/old"
+			const liveURL = "https://worker:8443/live"
+			if err := s.store.UpsertReplica(db.UpsertReplicaParams{
+				AppID: app.ID, Index: 0, Status: "running", DesiredState: "draining",
+				WorkerID: "owner", Tier: "default", Provider: "remote_docker", EndpointURL: oldURL, DeploymentID: &dep.ID,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			inv := &shrinkInventory{Runtime: s.manager.RuntimeForTier("default"), done: make(chan struct{}), survivor: process.InventoryItem{
+				Running: true, WorkerID: "owner", URL: liveURL, ContainerID: "live",
+				Labels: map[string]string{process.LabelSlug: app.Slug, process.LabelReplicaIndex: "0", process.LabelDeploymentID: fmt.Sprint(dep.ID)},
+			}}
+			defer close(inv.done)
+			mgr := process.NewManager(t.TempDir(), &autoscaleInventory{inv, "owner"})
+			px := proxy.New()
+			inputs, err := lifecycle.PrepareRecovery(s.store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			allow := installDBFailureTrigger(t, s.store, dbFailureTrigger{name: "deny_route", table: "replicas", event: "UPDATE", condition: fault})
+			lifecycle.RecoverProcesses(s.store, mgr, px, 32, false, "multiplex", nil, inputs)
+			allow()
+			check := func(desired, url string) {
+				t.Helper()
+				routes, err := s.store.ListRoutableReplicas()
+				if err != nil || len(routes) != 1 {
+					t.Fatalf("routes=%v err=%v", routes, err)
+				}
+				if r := routes[0].Replica; r.DesiredState != desired || r.EndpointURL != url {
+					t.Errorf("want %s at %s, got %s at %s", desired, url, r.DesiredState, r.EndpointURL)
+				}
+			}
+			check("draining", oldURL)
+			syncer := proxy.NewPoolSyncer(px, s.store, drainTransport{}, slog.Default(), false)
+			syncer.SetReplicaValidator(func(_ context.Context, rr db.RoutableReplica, _ http.RoundTripper) error {
+				if rr.Replica.EndpointURL != liveURL {
+					return errors.New("expired worker token")
+				}
+				return nil
+			})
+			syncer.RunOnce(context.Background())
+			if url := px.ReplicaTargetURL(app.Slug, 0); url != "" {
+				t.Fatalf("expected sync to drop unconfirmed route, got %q", url)
+			}
+			watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 5}, mgr, px, s.store, nil)
+			watcher.RunOnce()
+			check("running", liveURL)
+			syncer.RunOnce(context.Background())
+			if url := px.ReplicaTargetURL(app.Slug, 0); url != liveURL || px.IsDraining(app.Slug, 0) {
+				t.Fatalf("expected recovered route, got %q draining=%t", url, px.IsDraining(app.Slug, 0))
+			}
+		})
+	}
+}
+
+func TestScaleDownRemoteRecoveryAfterInterruptedRepair(t *testing.T) {
+	for _, rolled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rolled=%t", rolled), func(t *testing.T) { testInterruptedRemoteShrink(t, rolled) })
+	}
+}
+
+func testInterruptedRemoteShrink(t *testing.T, rolled bool) {
+	s, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{MaxReplicas: 8})
+	rt.serveTraffic = true
+	rt.provider = "remote_docker"
+	app := createGenerationTestApp(t, store, "remote-shrink", 2, 16)
+	t.Cleanup(func() { s.Close(); _ = mgr.Stop(app.Slug) })
+	if rec := deployBareGeneration(t, s, token, app.Slug, "print('v1')", false); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body.String())
+	}
+	app = enablePoolAutoscale(t, s, app.ID)
+	survivor, ok := mgr.GetReplica(app.Slug, 0)
+	if !ok {
+		t.Fatal("missing survivor")
+	}
+	victim, ok := mgr.GetReplica(app.Slug, 1)
+	if !ok {
+		t.Fatal("missing worker to shrink")
+	}
+	for _, w := range []*process.ProcessInfo{survivor, victim} {
+		if err := store.UpsertWorker(db.Worker{NodeID: w.WorkerID, AdvertiseAddr: "worker-" + w.WorkerID + ":8443", Tier: w.Tier, Status: "up"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rolled {
+		dep, err := store.GetServingDeployment(app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		activation := seedClaimedActivation(t, store, app)
+		if err := s.persistActivationReplica(app, dep, &deploy.Result{Index: 1, PID: victim.PID, Port: victim.Port, Provider: victim.Provider, Tier: victim.Tier, EndpointURL: victim.EndpointURL, WorkerID: victim.WorkerID}, activation); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.FinishScheduleActivation(activation.ID, "succeeded", "", time.Now(), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allowResize := installDBFailureTrigger(t, store, dbFailureTrigger{
+		name: "reject_resize", table: "apps", event: "UPDATE", condition: "NEW.replicas < OLD.replicas",
+	})
+	allowRepair := installDBFailureTrigger(t, store, dbFailureTrigger{
+		name: "reject_repair", table: "replicas", event: "UPDATE", condition: "NEW.status = 'stopped'",
+	})
+	changed, err := s.ScaleDown(app, 0)
+	s.Close()
+	allowResize()
+	allowRepair()
+	if changed || err == nil || !strings.Contains(err.Error(), "record stopped replica") {
+		t.Fatalf("expected both writes to fail, got changed=%v err=%v", changed, err)
+	}
+	if _, ok := mgr.GetReplica(app.Slug, 1); ok {
+		t.Fatal("worker never stopped")
+	}
+
+	inv := &shrinkInventory{Runtime: rt, done: make(chan struct{}), survivor: process.InventoryItem{
+		Running: true, WorkerID: survivor.WorkerID, URL: survivor.EndpointURL, ContainerID: "survivor",
+		Labels: map[string]string{process.LabelSlug: app.Slug, process.LabelReplicaIndex: "0", process.LabelDeploymentID: fmt.Sprint(survivor.DeploymentID)},
+	}}
+	defer close(inv.done)
+	recovered := process.NewManager(t.TempDir(), &autoscaleInventory{inv, victim.WorkerID})
+	px := proxy.New()
+	inputs, err := lifecycle.PrepareRecovery(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle.RecoverProcesses(store, recovered, px, 32, false, "multiplex", nil, inputs)
+	restarted := NewStandalone(s.cfg, store, recovered, px)
+	defer restarted.Close()
+	runScaleRecoveryWatcher(t, restarted, app)
+	rows, err := store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+	worker, ok := recovered.GetReplica(app.Slug, 1)
+	if !ok || worker.WorkerID == victim.WorkerID || px.ReplicaTargetURL(app.Slug, 1) == "" || rows[1].DesiredState != "running" {
+		t.Errorf("missing replacement after watcher: app=%s slot=%s/%s managed=%t counts=%v", autoscaleSnapshot(t, restarted, app.ID).Status, rows[1].Status, rows[1].DesiredState, ok, px.ReplicaSessionCounts(app.Slug))
+	}
+	runAutoscaleScan(t, restarted, nil)
+	if got := autoscaleSnapshot(t, restarted, app.ID); got.Replicas != 1 || got.LastAutoscaleAt == 0 || px.ReplicaTargetURL(app.Slug, 0) != survivor.EndpointURL {
+		t.Fatalf("next scan: replicas=%d cooldown=%d survivor=%q", got.Replicas, got.LastAutoscaleAt, px.ReplicaTargetURL(app.Slug, 0))
 	}
 }
 
