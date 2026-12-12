@@ -121,7 +121,7 @@ func eligibleForFirstRunExample(result *setupResult, cfg *config.Config) bool {
 	if result == nil || cfg == nil || !result.CreatedConfig || !result.CreatedAdmin || result.Username == "" {
 		return false
 	}
-	if _, ok := setupSQLiteFilePath(result.DatabaseDSN); !ok {
+	if path, err := db.SQLiteFilePath(result.DatabaseDSN); err != nil || path == "" {
 		return false
 	}
 	host := strings.TrimSpace(cfg.Server.Host)

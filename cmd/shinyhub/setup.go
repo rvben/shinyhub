@@ -146,7 +146,11 @@ func runSetup(cmd *cobra.Command, f *setupFlags) (setupResult, error) {
 		if err != nil {
 			return result, fmt.Errorf("prepare defaults: %w", err)
 		}
-		if os.Getenv("SHINYHUB_AUTH_SECRET") == "" && sqliteDatabaseExists(maintenanceCfg.Database.DSN) {
+		exists, err := sqliteDatabaseExists(maintenanceCfg.Database.DSN)
+		if err != nil {
+			return result, fmt.Errorf("inspect database before setup: %w", err)
+		}
+		if os.Getenv("SHINYHUB_AUTH_SECRET") == "" && exists {
 			return result, setupValidationErr(
 				"set SHINYHUB_AUTH_SECRET to the secret this database was created with, or move the database aside to start a fresh install",
 				"found an existing database at %s but no server config or SHINYHUB_AUTH_SECRET; refusing to generate a replacement secret because existing encrypted data may depend on the original one", maintenanceCfg.Database.DSN)
@@ -203,7 +207,7 @@ func runSetup(cmd *cobra.Command, f *setupFlags) (setupResult, error) {
 	if err != nil {
 		return result, fmt.Errorf("prepare database: %w", err)
 	}
-	if path, ok := setupSQLiteFilePath(cfg.Database.DSN); ok {
+	if path := store.SQLitePath(); path != "" {
 		if err := os.Chmod(path, 0o600); err != nil {
 			return result, fmt.Errorf("protect database file: %w", err)
 		}
@@ -536,9 +540,9 @@ func writeInitialConfig(path, secret string) (err error) {
 }
 
 func prepareSetupDatabaseDir(dsn string) error {
-	path, ok := setupSQLiteFilePath(dsn)
-	if !ok {
-		return nil
+	path, err := db.SQLiteFilePath(dsn)
+	if err != nil || path == "" {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return fmt.Errorf("create database directory: %w", err)
@@ -546,21 +550,19 @@ func prepareSetupDatabaseDir(dsn string) error {
 	return nil
 }
 
-func sqliteDatabaseExists(dsn string) bool {
-	path, ok := setupSQLiteFilePath(dsn)
-	if !ok {
-		return false
+func sqliteDatabaseExists(dsn string) (bool, error) {
+	path, err := db.SQLiteFilePath(dsn)
+	if err != nil || path == "" {
+		return false, err
 	}
 	info, err := os.Stat(path)
-	return err == nil && info.Size() > 0
-}
-
-func setupSQLiteFilePath(dsn string) (string, bool) {
-	if db.IsPostgresDSN(dsn) || strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "mode=memory") {
-		return "", false
+	if os.IsNotExist(err) {
+		return false, nil
 	}
-	path := strings.TrimPrefix(strings.SplitN(dsn, "?", 2)[0], "file:")
-	return path, path != ""
+	if err != nil {
+		return false, err
+	}
+	return info.Size() > 0, nil
 }
 
 func setupServerURL(cfg *config.Config) string {

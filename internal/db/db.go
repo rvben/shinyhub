@@ -127,16 +127,9 @@ type Store struct {
 	appAccessLookup  preparedStmt
 	appRoutingLookup preparedStmt
 
-	// memory marks an in-memory SQLite store. Such a store is pinned to a single
-	// connection (see isMemoryDSN), which is what lets DeserializeSQLite treat
-	// that connection's database as the whole store.
-	memory bool
-
-	// migrateLockPath is the sidecar flock file Migrate() serializes on for a
-	// file-backed SQLite database, using SQLite's resolved filename. Empty for
-	// Postgres (which uses a session advisory lock instead) and for in-memory
-	// SQLite (no other process can share the connection).
-	migrateLockPath string
+	// sqlitePath is SQLite's resolved main filename, shared by URI aliases.
+	// Empty for Postgres and in-memory SQLite.
+	sqlitePath string
 
 	// appLogFanouts collapses all live readers for a run onto one database
 	// follower. A viewer performs one direct catch-up read before subscribing;
@@ -217,14 +210,6 @@ const (
 	slowQuerySampleRate = 0.01
 )
 
-// isMemoryDSN reports whether the DSN names an in-memory database. Each
-// connection to ":memory:" is an independent database, so a pool would hand
-// out connections to different empty databases; memory DSNs must stay at a
-// single connection.
-func isMemoryDSN(dsn string) bool {
-	return strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "mode=memory")
-}
-
 // withPragmas appends the durability/concurrency pragmas modernc applies on
 // every pooled connection. Setting them via the DSN (rather than a one-shot
 // PRAGMA Exec) guarantees every connection in the pool is configured, not just
@@ -236,13 +221,13 @@ func isMemoryDSN(dsn string) bool {
 // a burst, and CheckpointWAL truncates it to zero on the maintenance interval.
 // Each connection gets a 16 MiB page cache and keeps temporary tables and
 // indices in memory. Memory databases support none of these settings.
-func withPragmas(dsn string) string {
+func withPragmas(dsn string, fileBacked bool) string {
 	pragmas := []string{
 		"_pragma=busy_timeout(5000)",
 		"_pragma=foreign_keys(1)",
 		"_pragma=synchronous(NORMAL)",
 	}
-	if !isMemoryDSN(dsn) {
+	if fileBacked {
 		pragmas = append(pragmas,
 			"_pragma=journal_mode(WAL)",
 			"_pragma=wal_autocheckpoint(1000)",
@@ -273,17 +258,13 @@ func Open(dsn string) (*Store, error) {
 }
 
 func openSQLite(dsn string) (*Store, error) {
-	memory := isMemoryDSN(dsn)
-	raw, err := sql.Open("sqlite", withPragmas(dsn))
+	path, err := SQLiteFilePath(dsn)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := sql.Open("sqlite", withPragmas(sqliteDSNWithoutFragment(dsn), path != ""))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
-	}
-	if memory {
-		raw.SetMaxOpenConns(1)
-	} else {
-		raw.SetMaxOpenConns(fileDBMaxConns)
-		raw.SetMaxIdleConns(fileDBMaxConns)
-		raw.SetConnMaxIdleTime(5 * time.Minute)
 	}
 	// Verify the pragmas took effect on a real connection. A silent failure
 	// here (e.g. WAL rejected on a read-only volume) would otherwise surface
@@ -304,13 +285,21 @@ func openSQLite(dsn string) (*Store, error) {
 		_ = raw.Close()
 		return nil, fmt.Errorf("resolve sqlite filename: %w", err)
 	}
-	var lockPath string
-	if filePath != "" {
-		lockPath = filePath + ".migrate.lock"
+	if filePath == "" {
+		// Each connection can have an independent in-memory database.
+		raw.SetMaxOpenConns(1)
+	} else {
+		raw.SetMaxOpenConns(fileDBMaxConns)
+		raw.SetMaxIdleConns(fileDBMaxConns)
+		raw.SetConnMaxIdleTime(5 * time.Minute)
 	}
 	d := sqliteDialect{}
-	return &Store{db: &boundDB{real: raw, d: d}, d: d, memory: memory, migrateLockPath: lockPath}, nil
+	return &Store{db: &boundDB{real: raw, d: d}, d: d, sqlitePath: filePath}, nil
 }
+
+// SQLitePath returns SQLite's resolved main filename, or the empty string
+// for an in-memory or Postgres store.
+func (s *Store) SQLitePath() string { return s.sqlitePath }
 
 // acquireMigrateLock blocks until it holds an exclusive flock on path
 // (creating the file if it does not exist yet) and returns a function that
@@ -448,8 +437,8 @@ func (s *Store) Migrate() error {
 		defer func() {
 			_, _ = conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", migrateAdvisoryLockKey)
 		}()
-	} else if s.migrateLockPath != "" {
-		release, lerr := acquireMigrateLock(s.migrateLockPath)
+	} else if s.IsSQLiteFile() {
+		release, lerr := acquireMigrateLock(s.sqlitePath + ".migrate.lock")
 		if lerr != nil {
 			return fmt.Errorf("migrate: acquire lock: %w", lerr)
 		}

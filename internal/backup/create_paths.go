@@ -75,8 +75,11 @@ func archiveDestination(outPath string) (string, error) {
 // Opening a missing SQLite file creates a database. Check the source before
 // opening it, and reserve recovery files even while no writer is active.
 func checkSQLitePaths(dsn, out string, dest os.FileInfo) (os.FileInfo, error) {
-	path, ok := dbFilePath(dsn)
-	if !ok {
+	path, err := db.SQLiteFilePath(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
 		return nil, fmt.Errorf("database is in-memory; nothing to back up")
 	}
 	fi, err := os.Stat(path)
@@ -123,10 +126,7 @@ func checkSQLitePaths(dsn, out string, dest os.FileInfo) (os.FileInfo, error) {
 // SQLite interprets URI options itself. Even an existing file can be
 // named by a URI that actually opens an in-memory database.
 func openedSQLitePath(store *db.Store, expected os.FileInfo) (string, error) {
-	var path string
-	if err := store.DB().QueryRow("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&path); err != nil {
-		return "", fmt.Errorf("resolve SQLite database: %w", err)
-	}
+	path := store.SQLitePath()
 	if path == "" {
 		return "", fmt.Errorf("database is in-memory; nothing to back up")
 	}

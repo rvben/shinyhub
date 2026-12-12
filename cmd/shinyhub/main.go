@@ -1207,13 +1207,9 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
-	// The database holds password and API-key hashes and the audit log; keep the
-	// file owner-only. Best-effort and only for a real on-disk file (plain-path
-	// DSN), not an in-memory or parameterised DSN.
-	if !strings.Contains(cfg.Database.DSN, ":memory:") {
-		if _, statErr := os.Stat(cfg.Database.DSN); statErr == nil {
-			_ = os.Chmod(cfg.Database.DSN, 0o600)
-		}
+	// Protect the file SQLite opened, including parameterized and URI paths.
+	if path := store.SQLitePath(); path != "" {
+		_ = os.Chmod(path, 0o600)
 	}
 	defer func() {
 		if err := store.Close(); err != nil {

@@ -57,21 +57,29 @@ func PreMigrationSnapshot(cfg *config.Config, store *db.Store, now time.Time) (S
 	case !cfg.Database.PreMigrationSnapshot:
 		res.Skipped = "disabled by database.pre_migration_snapshot"
 		return res, nil
-	case db.IsPostgresDSN(cfg.Database.DSN):
+	case store.IsPostgres():
 		// VACUUM INTO is SQLite-only. Postgres operators take a pg_dump; the
 		// caller surfaces that as a warning rather than blocking the upgrade.
 		res.Skipped = "postgres backend (use pg_dump before upgrading)"
 		return res, nil
 	}
 
-	dbPath, ok := dbFilePath(cfg.Database.DSN)
-	if !ok {
+	if !store.IsSQLiteFile() {
 		res.Skipped = "in-memory database"
 		return res, nil
 	}
-	if _, serr := os.Stat(dbPath); serr != nil {
-		res.Skipped = "new database (nothing to preserve)"
-		return res, nil
+	// Keep snapshots and retention beside the configured path, even when
+	// SQLite resolves a symlink. Verify that path still names this database.
+	dbPath, err := db.SQLiteFilePath(cfg.Database.DSN)
+	if err != nil {
+		return res, err
+	}
+	source, err := os.Stat(dbPath)
+	if err != nil {
+		return res, fmt.Errorf("inspect snapshot source: %w", err)
+	}
+	if _, err := openedSQLitePath(store, source); err != nil {
+		return res, err
 	}
 
 	from, err := store.SchemaVersion()

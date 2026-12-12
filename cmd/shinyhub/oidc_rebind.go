@@ -47,10 +47,8 @@ var oidcRebindCmd = &cobra.Command{
 		}
 		store.LogAuditEvent(db.AuditEventParams{Action: "link_oidc", ResourceType: "oidc_provider", ResourceID: "1", Detail: db.AuditDetail(map[string]any{"method": "offline_empty_rebind", "issuer": o.IssuerURL, "client_id": o.ClientID})})
 		database := "configured PostgreSQL database"
-		if !store.IsPostgres() {
-			if err := store.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&database); err != nil {
-				return err
-			}
+		if store.IsSQLiteFile() {
+			database = store.SQLitePath()
 		}
 		return cli.RenderAction(cmd, "rebound", map[string]any{"issuer": o.IssuerURL, "client_id": o.ClientID, "database": database}, "Unused OIDC binding updated to the configured issuer and client ID")
 	},
@@ -65,32 +63,27 @@ func oidcRecoveryDSN(dsn string) (string, error) {
 	if db.IsPostgresDSN(dsn) {
 		return dsn, nil
 	}
-	if strings.Contains(dsn, ":memory:") {
+	path, err := db.SQLiteFilePath(dsn)
+	if err != nil {
+		return "", err
+	}
+	if path == "" {
 		return "", fmt.Errorf("OIDC recovery requires an existing durable database")
 	}
-	var u *url.URL
-	var err error
 	if strings.HasPrefix(dsn, "file:") {
-		u, err = url.Parse(dsn)
-	} else {
-		path, query, _ := strings.Cut(dsn, "?")
-		absolute, err := filepath.Abs(path)
-		if err != nil {
-			return "", err
-		}
-		u = &url.URL{Scheme: "file", Path: filepath.ToSlash(absolute), RawQuery: query}
+		dsn, _, _ = strings.Cut(dsn, "#")
 	}
+	_, query, _ := strings.Cut(dsn, "?")
+	q, err := url.ParseQuery(query)
 	if err != nil {
 		return "", err
-	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return "", err
-	}
-	if q.Get("mode") == "memory" {
-		return "", fmt.Errorf("OIDC recovery requires an existing durable database")
 	}
 	q.Set("mode", "rw")
-	u.RawQuery = q.Encode()
-	return u.String(), nil
+	escaped := (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
+	// Give absolute paths an empty authority so a leading double slash
+	// cannot turn the first directory into a host.
+	if strings.HasPrefix(escaped, "/") {
+		escaped = "//" + escaped
+	}
+	return "file:" + escaped + "?" + q.Encode(), nil
 }

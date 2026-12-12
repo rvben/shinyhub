@@ -441,17 +441,42 @@ func TestRunSetupNonInteractiveRequiresCredentials(t *testing.T) {
 
 func TestRunSetupRefusesToReplaceUnknownSecret(t *testing.T) {
 	dir := t.TempDir()
-	databasePath := filepath.Join(dir, "shinyhub.db")
-	setupTestEnv(t, databasePath)
-	if err := os.WriteFile(databasePath, []byte("existing state"), 0o600); err != nil {
+	path := filepath.Join(dir, "shinyhub + state.db")
+	if err := os.WriteFile(path, []byte("existing state"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	for _, dsn := range []string{path, "file:" + strings.ReplaceAll(path, " ", "%20") + "#ignored"} {
+		t.Run(filepath.Base(dsn), func(t *testing.T) {
+			setupTestEnv(t, dsn)
+			setSetupTTY(t, false)
+			cmd, _ := setupTestCommand("")
+			configPath := filepath.Join(t.TempDir(), "missing.yaml")
+			_, err := runSetup(cmd, &setupFlags{configPath: configPath})
+			if err == nil || !strings.Contains(err.Error(), "refusing to generate a replacement secret") {
+				t.Errorf("expected existing-data safety error, got %v", err)
+			}
+			if _, err := os.Stat(configPath); !os.IsNotExist(err) {
+				t.Fatalf("setup wrote a replacement config: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunSetupStopsWhenDatabaseCannotBeInspected(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "loop.db")
+	if err := os.Symlink(path, path); err != nil {
+		t.Fatal(err)
+	}
+	setupTestEnv(t, path)
 	setSetupTTY(t, false)
 	cmd, _ := setupTestCommand("")
-
-	_, err := runSetup(cmd, &setupFlags{configPath: filepath.Join(dir, "missing.yaml")})
-	if err == nil || !strings.Contains(err.Error(), "refusing to generate a replacement secret") {
-		t.Fatalf("expected existing-data safety error, got %v", err)
+	configPath := filepath.Join(dir, "missing.yaml")
+	if _, err := runSetup(cmd, &setupFlags{configPath: configPath}); err == nil {
+		t.Fatal("expected an inspection error")
+	}
+	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
+		t.Fatalf("setup wrote a replacement config: %v", err)
 	}
 }
 
@@ -721,5 +746,27 @@ func TestBootstrapAdminIsANoOpWithoutTheUsername(t *testing.T) {
 	}
 	if _, err := store.GetUserByUsername("admin"); !errors.Is(err, db.ErrNotFound) {
 		t.Errorf("an account appeared without a username being asked for (err = %v)", err)
+	}
+}
+
+func TestRunSetupSQLiteURI(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state + data", "shinyhub.db")
+	dsn := "file:" + strings.ReplaceAll(path, " ", "%20") + "?cache=shared#ignored"
+	setupTestEnv(t, dsn)
+	t.Setenv("SHINYHUB_ADMIN_USER", "owner")
+	t.Setenv("SHINYHUB_ADMIN_PASSWORD", "correct-horse-password")
+	setSetupTTY(t, false)
+	cmd, _ := setupTestCommand("")
+	result, err := runSetup(cmd, &setupFlags{configPath: filepath.Join(dir, "shinyhub.yaml")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.CreatedAdmin {
+		t.Fatal("setup failed to initialize or detect the database")
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("database must be owner-only at the decoded path: info=%v err=%v", info, err)
 	}
 }

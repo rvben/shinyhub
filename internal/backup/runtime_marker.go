@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rvben/shinyhub/internal/config"
+	"github.com/rvben/shinyhub/internal/db"
 )
 
 // runtimeMarkerSuffix names the liveness marker relative to the database file.
@@ -37,8 +38,8 @@ type RuntimeMarker struct {
 // keeps the pid-file and listener signals, and pg_restore fails loudly on an
 // in-use database rather than corrupting it silently.
 func RuntimeMarkerPath(cfg *config.Config) (string, bool) {
-	p, ok := dbFilePath(cfg.Database.DSN)
-	if !ok {
+	p, err := db.SQLiteFilePath(cfg.Database.DSN)
+	if err != nil || p == "" {
 		return "", false
 	}
 	return p + runtimeMarkerSuffix, true

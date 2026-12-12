@@ -20,8 +20,7 @@ type WALCheckpoint struct {
 // the only backend with a write-ahead log and planner statistics that this
 // process has to maintain itself.
 func (s *Store) IsSQLiteFile() bool {
-	_, isSQLite := s.d.(sqliteDialect)
-	return isSQLite && !s.memory
+	return s.sqlitePath != ""
 }
 
 // CheckpointWAL copies the write-ahead log into the database file and

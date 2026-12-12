@@ -272,9 +272,12 @@ func TestPreMigrationSnapshot_PrunesOldSnapshotsBeyondRetention(t *testing.T) {
 }
 
 func TestPreMigrationSnapshot_UsesSQLiteURIPath(t *testing.T) {
-	for _, kind := range []string{"filename", "escaped URI", "literal percent URI", "mixed escapes URI", "localhost URI", "fragment URI"} {
+	for _, kind := range []string{"filename", "escaped URI", "literal percent URI", "mixed escapes URI", "localhost URI", "fragment URI", "memory in filename"} {
 		t.Run(kind, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "state + 100%.sqlite")
+			if kind == "memory in filename" {
+				dbPath += ".mode=memory.sqlite"
+			}
 			dbtest.WriteSQLiteFile(t, dbPath)
 			dsn := dbPath
 			switch kind {
@@ -376,5 +379,20 @@ func assertNoSnapshots(t *testing.T, dbPath string) {
 	}
 	if len(matches) != 0 {
 		t.Errorf("expected no snapshot files, found %v", matches)
+	}
+}
+
+func TestPreMigrationSnapshotRejectsChangedSource(t *testing.T) {
+	cfg, store, _ := snapCfg(t)
+	makePending(t, store)
+	cfg.Database.DSN = filepath.Join(t.TempDir(), "other.sqlite")
+	for _, exists := range []bool{false, true} {
+		if exists {
+			dbtest.WriteSQLiteFile(t, cfg.Database.DSN)
+		}
+		if result, err := backup.PreMigrationSnapshot(cfg, store, snapAt); err == nil {
+			t.Fatalf("mismatched source (exists=%t) must stop migration, got %+v", exists, result)
+		}
+		assertNoSnapshots(t, cfg.Database.DSN)
 	}
 }

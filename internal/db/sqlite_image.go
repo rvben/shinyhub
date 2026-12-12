@@ -62,7 +62,7 @@ func (s *Store) DeserializeSQLite(ctx context.Context, image []byte) error {
 	if s.IsPostgres() {
 		return errors.New("deserialize sqlite: store is not SQLite")
 	}
-	if !s.memory {
+	if s.IsSQLiteFile() {
 		return errors.New("deserialize sqlite: only an in-memory store can be deserialized")
 	}
 	if len(image) == 0 {

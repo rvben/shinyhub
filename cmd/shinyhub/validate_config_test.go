@@ -219,7 +219,7 @@ func TestOIDCRecoveryUsesExistingDatabase(t *testing.T) {
 func TestOIDCRecoveryRelativeDatabase(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	for _, path := range []string{"recovery.sqlite", "./sub/recovery.sqlite"} {
+	for _, path := range []string{"recovery.sqlite", "./sub/recovery.sqlite", "state:memory:.sqlite"} {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -261,5 +261,30 @@ func TestOIDCRecoveryRelativeDatabase(t *testing.T) {
 			t.Fatalf("busy timeout missing: %d %v", busy, err)
 		}
 		recovered.Close()
+	}
+}
+
+func TestOIDCRecoveryKeepsLeadingSlashesInLocalPaths(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	store, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := store.SQLitePath()
+	store.Close()
+	for _, dsn := range []string{"/" + path, "file:///" + path} {
+		recovery, err := oidcRecoveryDSN(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := db.Open(recovery)
+		if err != nil {
+			t.Errorf("reopen %q: %v", dsn, err)
+			continue
+		}
+		if reopened.SQLitePath() != want {
+			t.Errorf("reopened %q, want %q", reopened.SQLitePath(), want)
+		}
+		reopened.Close()
 	}
 }

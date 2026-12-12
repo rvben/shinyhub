@@ -52,7 +52,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -97,50 +96,6 @@ const (
 	// check against.
 	activeDeploymentSchemaVersion = 74
 )
-
-// dbFilePath extracts the on-disk SQLite file path from a DSN, stripping any
-// "?param=..." pragma suffix. It returns ok=false for in-memory databases,
-// which cannot be backed up.
-func dbFilePath(dsn string) (path string, ok bool) {
-	if db.IsPostgresDSN(dsn) {
-		return "", false
-	}
-	if strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "mode=memory") {
-		return "", false
-	}
-	if i := strings.IndexByte(dsn, '?'); i >= 0 {
-		dsn = dsn[:i]
-	}
-	if strings.HasPrefix(dsn, "file:") {
-		// SQLite decodes percent escapes in file: URI paths, but ordinary
-		// filenames keep literal percent signs and plus signs.
-		dsn = strings.TrimPrefix(dsn, "file:")
-		// The localhost authority names a local absolute path, and SQLite
-		// ignores URI fragments. Neither is part of the disk filename.
-		dsn, _, _ = strings.Cut(dsn, "#")
-		if strings.HasPrefix(dsn, "//localhost/") {
-			dsn = strings.TrimPrefix(dsn, "//localhost")
-		}
-		// SQLite decodes each valid %HH escape even when another percent
-		// sign is literal. PathUnescape on the whole path rejects that mix.
-		var decoded strings.Builder
-		for i := 0; i < len(dsn); i++ {
-			if dsn[i] == '%' && i+2 < len(dsn) {
-				if escaped, err := url.PathUnescape(dsn[i : i+3]); err == nil {
-					decoded.WriteString(escaped)
-					i += 2
-					continue
-				}
-			}
-			decoded.WriteByte(dsn[i])
-		}
-		dsn = decoded.String()
-	}
-	if dsn == "" {
-		return "", false
-	}
-	return dsn, true
-}
 
 // testHookAfterSnapshot runs (in tests only) right after the DB snapshot has
 // been taken and before the filesystem walk begins, so a test can simulate a
@@ -531,9 +486,11 @@ func restore(cfg *config.Config, archivePath string, force bool) (movedAside []s
 
 	var dbPath string
 	if !postgres {
-		var ok bool
-		dbPath, ok = dbFilePath(cfg.Database.DSN)
-		if !ok {
+		dbPath, err = db.SQLiteFilePath(cfg.Database.DSN)
+		if err != nil {
+			return nil, err
+		}
+		if dbPath == "" {
 			return nil, fmt.Errorf("database %q is in-memory; cannot restore into it", cfg.Database.DSN)
 		}
 	}
