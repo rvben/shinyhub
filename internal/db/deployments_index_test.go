@@ -4,25 +4,25 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/dbtest"
 )
 
-// ListRecentDeployments runs the same shape query as ListDeployments but with
-// a LIMIT, on the hot paths (watcher, recovery, rollback default target) that
-// only ever need the newest one or two rows. Without an index whose leading
-// columns match (app_id, id DESC), SQLite must build the full per-app result
-// set into a temp B-tree to satisfy ORDER BY id DESC before the LIMIT can
-// drop the rest; idx_deployments_app_created is ordered by (created_at DESC,
-// id DESC) and does not cover a pure id-ordered scan. Guards migration 086's
-// idx_deployments_app_id_desc index.
-func TestListRecentDeploymentsQueryAvoidsTemporarySort(t *testing.T) {
-	dbtest.SkipIfPostgres(t)
-	store := mustOpenDB(t)
-	rows, err := store.DB().Query(`EXPLAIN QUERY PLAN
-		SELECT id, app_id, version, bundle_dir, status, content_digest, created_at, prepared
-		FROM deployments
-		WHERE app_id = ? AND status = 'succeeded' AND serving_activation_id IS NULL
-		ORDER BY id DESC LIMIT ?`, 1, 2)
+// Explain the statement issued by the store so the plan check follows changes
+// to the actual projection, predicates and ordering.
+func deploymentQueryPlan(t *testing.T, store *db.Store, run func() error, args ...any) string {
+	t.Helper()
+	var queries []string
+	restore := store.ObserveQueries(func(query string) { queries = append(queries, query) })
+	err := run()
+	restore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queries) != 1 {
+		t.Fatalf("expected one deployment query, got %d", len(queries))
+	}
+	rows, err := store.DB().Query("EXPLAIN QUERY PLAN "+queries[0], args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +39,42 @@ func TestListRecentDeploymentsQueryAvoidsTemporarySort(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	plan := strings.Join(details, "\n")
-	if strings.Contains(plan, "TEMP B-TREE") || !strings.Contains(plan, "idx_deployments_app_id_desc") {
-		t.Fatalf("recent-deployments query is not index-ordered:\n%s", plan)
+	return strings.Join(details, "\n")
+}
+
+func TestListRecentDeploymentsQueryAvoidsTemporarySort(t *testing.T) {
+	dbtest.SkipIfPostgres(t)
+	store := mustOpenDB(t)
+	plan := deploymentQueryPlan(t, store, func() error {
+		_, err := store.ListRecentDeployments(1, 2)
+		return err
+	}, 1, 2)
+	if strings.Contains(plan, "TEMP B-TREE") || !strings.Contains(plan, "idx_deployments_releases (app_id=?)") {
+		t.Fatalf("recent deployments need an ordered index lookup:\n%s", plan)
+	}
+}
+
+// A lookup on app_id alone still visits every deployment row for each app on
+// the page. Count releases from the index and seek only the statuses that
+// can require repair.
+func TestCatalogDeploymentIndexLookups(t *testing.T) {
+	dbtest.SkipIfPostgres(t)
+	store := mustOpenDB(t)
+	page := deploymentQueryPlan(t, store, func() error {
+		_, err := store.ListApps(10, 0)
+		return err
+	}, 10, 0)
+	if !strings.Contains(page, "USING COVERING INDEX idx_deployments_releases (app_id=?)") {
+		t.Errorf("release count needs a covering index lookup:\n%s", page)
+	}
+	if strings.Contains(page, "TEMP B-TREE") {
+		t.Errorf("catalog must not sort deployment history:\n%s", page)
+	}
+	repair := deploymentQueryPlan(t, store, func() error {
+		_, err := store.DeploymentRepairRequiredForApps([]int64{1, 2})
+		return err
+	}, 1, 2)
+	if !strings.Contains(repair, "idx_deployments_repair_candidates (app_id=?)") {
+		t.Errorf("repair check needs an indexed lookup of eligible rows:\n%s", repair)
 	}
 }

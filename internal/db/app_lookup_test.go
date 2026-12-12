@@ -108,9 +108,8 @@ func TestAppLookupPreparedStatementConcurrentAndFresh(t *testing.T) {
 	}
 }
 
-// BenchmarkGetAppBySlug measures the hot proxy lookup against an app with a
-// growing deployment history, because the lookup joins the deployment summary
-// and a per-lookup scan of that history is the regression this guards.
+// BenchmarkGetAppBySlug measures a full app lookup with an exact release
+// count. BenchmarkGetAppRoutingBySlug covers the narrower proxy lookup.
 func BenchmarkGetAppBySlug(b *testing.B) {
 	for _, deployments := range []int{0, 500, 5000} {
 		b.Run(fmt.Sprintf("deployments=%d", deployments), func(b *testing.B) {
