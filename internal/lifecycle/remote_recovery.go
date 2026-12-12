@@ -68,13 +68,6 @@ func recoverRemoteReplica(
 		// Warm-parked by the idle shrink: deliberately stopped; expansion boots it, not recovery.
 		return false, false
 	}
-	// RecoverProcesses has already rejected surges owned by terminal activations.
-	// An unfinished roll may still own a healthy replica beyond the normal pool.
-	if r.Index >= app.Replicas && r.ActivationID == nil {
-		slog.Warn("recovery: remote replica index beyond pool; skipping",
-			"slug", app.Slug, "idx", r.Index, "pool", app.Replicas)
-		return false, false
-	}
 	if r.WorkerID == "" {
 		slog.Warn("recovery: remote replica has no worker_id; skipping",
 			"slug", app.Slug, "idx", r.Index)

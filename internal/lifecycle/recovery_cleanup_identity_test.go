@@ -256,7 +256,15 @@ func TestInterruptedShrinkNeedsInventoryFromOwner(t *testing.T) {
 	}
 }
 
-func TestInterruptedShrinkStopsOnlyTrailingNativeWorker(t *testing.T) {
+func TestInterruptedShrinkRecoversNativeWorkers(t *testing.T) {
+	for _, stage := range []string{"draining", "queued", "failed"} {
+		t.Run(stage, func(t *testing.T) {
+			testInterruptedNativeShrink(t, stage)
+		})
+	}
+}
+
+func testInterruptedNativeShrink(t *testing.T, stage string) {
 	store := mustOpenStore(t)
 	app := mustCreateApp(t, store, "native-shrink")
 	dep, err := store.BeginDeployment(app.ID, "v1", t.TempDir())
@@ -269,27 +277,58 @@ func TestInterruptedShrinkStopsOnlyTrailingNativeWorker(t *testing.T) {
 	if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: app.Slug, Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
+	desired := "draining"
+	if stage != "draining" {
+		desired = "running"
+		if err := store.UpdateAppReplicas(app.ID, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
 	survivor, _ := startNativeProcess(t, dep.BundleDir)
 	victim, done := startNativeProcess(t, dep.BundleDir)
 	for i, pid := range []int{survivor, victim} {
 		port := liveListener(t)
 		if err := store.UpsertReplica(db.UpsertReplicaParams{
 			AppID: app.ID, Index: i, PID: &pid, Port: &port, DeploymentID: &dep.ID,
-			Status: "running", DesiredState: "draining", Provider: "native", WorkerID: strconv.Itoa(pid),
+			Status: "running", DesiredState: desired, Provider: "native", WorkerID: strconv.Itoa(pid),
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if stage != "draining" {
+		patch, err := store.PatchAppSettings(db.PatchAppSettingsParams{
+			Slug: app.Slug, SetReplicas: true, Replicas: 1, PreserveReplicaRows: true, ArmRedeploy: true,
+		})
+		if err != nil || patch.RedeploySeq == 0 {
+			t.Fatalf("save shrink: %+v err=%v", patch, err)
+		}
+		if stage == "failed" {
+			ctx := context.Background()
+			if ok, err := store.ClaimRedeploy(ctx, nil, app.Slug, patch.RedeploySeq); !ok || err != nil {
+				t.Fatalf("claim: %v %v", ok, err)
+			}
+			if ok, err := store.RecordRedeployOutcome(ctx, nil, app.Slug, patch.RedeploySeq, db.RedeployFailed, "drain failed"); !ok || err != nil {
+				t.Fatalf("record failure: %v %v", ok, err)
+			}
+		}
+	}
+	inputs := mustPrepareRecovery(t, store)
 	mgr := process.NewManager(t.TempDir(), process.NewNativeRuntime())
 	px := proxy.New()
-	lifecycle.RecoverProcesses(store, mgr, px, 32, false, "multiplex", nil, mustPrepareRecovery(t, store))
+	lifecycle.RecoverProcesses(store, mgr, px, 32, false, "multiplex", nil, inputs)
+	if w, ok := mgr.GetReplica(app.Slug, 0); !ok || w.PID != survivor || px.ReplicaTargetURL(app.Slug, 0) == "" {
+		t.Fatal("in-pool worker lost on restart")
+	}
+	if stage != "draining" {
+		if w, ok := mgr.GetReplica(app.Slug, 1); !ok || w.PID != victim || px.ReplicaTargetURL(app.Slug, 1) == "" {
+			t.Fatal("unmarked worker must stay available until the resize drains its sessions")
+		}
+		return
+	}
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Error("out-of-pool worker still alive")
-	}
-	if w, ok := mgr.GetReplica(app.Slug, 0); !ok || w.PID != survivor || px.ReplicaTargetURL(app.Slug, 0) == "" {
-		t.Fatal("in-pool worker lost on restart")
 	}
 	rows, err := store.ListReplicas(app.ID)
 	if err != nil || len(rows) != 1 || rows[0].Index != 0 {

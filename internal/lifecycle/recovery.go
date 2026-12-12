@@ -456,7 +456,7 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 			}
 		}
 		poolSize := app.Replicas
-		recoverableSurges := make(map[int]bool)
+		recoverableExtras := make(map[int]bool)
 		for _, r := range reps {
 			if r.Index >= app.Replicas && r.ActivationID != nil {
 				a, aerr := store.GetScheduleActivation(*r.ActivationID)
@@ -466,12 +466,20 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 					// store is readable again.
 					slog.Warn("recovery: activation state unknown; preserving surge",
 						"slug", app.Slug, "idx", r.Index, "activation_id", *r.ActivationID, "err", aerr)
-					recoverableSurges[r.Index] = true
+					recoverableExtras[r.Index] = true
 				} else if isNonterminalActivationStatus(a.Status) {
-					recoverableSurges[r.Index] = true
+					recoverableExtras[r.Index] = true
 				}
 			}
-			if r.Index >= poolSize && recoverableSurges[r.Index] {
+			// A saved shrink can precede its first drain. Other routers
+			// can still have sessions on these workers. Restore them until
+			// the queued resize or an explicit retry drains them normally.
+			if r.Index >= app.Replicas && r.ActivationID == nil && r.Status == db.ReplicaStatusRunning &&
+				r.DesiredState == "running" && servingErr == nil && derefInt64(r.DeploymentID) == serving.ID &&
+				unfinishedLiveResize(app) {
+				recoverableExtras[r.Index] = true
+			}
+			if r.Index >= poolSize && recoverableExtras[r.Index] {
 				poolSize = r.Index + 1
 			}
 		}
@@ -486,9 +494,9 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 		healable := false
 		for _, r := range reps {
 			logRunID := logRunByReplica[r.Index]
-			// Manual shrink saves the smaller count before draining. An
-			// autoscale drain inside the saved pool still needs its worker.
-			retired := r.Index >= app.Replicas && r.DesiredState == "draining" && !recoverableSurges[r.Index]
+			// A persisted drain outside the target can finish at startup.
+			// An autoscale drain inside the saved pool still needs its worker.
+			retired := r.Index >= app.Replicas && r.DesiredState == "draining" && !recoverableExtras[r.Index]
 			if retired || (r.DesiredState == db.ReplicaDesiredGrowing && r.ActivationID == nil) {
 				discardRecoveredRoute(prx, app, r)
 				if err := DiscardInterruptedResize(store, mgr, app, r); err != nil {
@@ -497,7 +505,7 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 				}
 				continue
 			}
-			if r.Index >= app.Replicas && r.ActivationID != nil && !recoverableSurges[r.Index] {
+			if r.Index >= app.Replicas && r.ActivationID != nil && !recoverableExtras[r.Index] {
 				// A terminal action never owns a serving surge after restart. Leave
 				// containers unadopted for the orphan sweep; stop recorded native
 				// processes directly, then remove the stale row.
@@ -547,6 +555,16 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 				continue
 			}
 			rt := mgr.RuntimeForTier(r.Tier)
+			// Unowned containers outside the pool belong to the orphan sweep.
+			// Warm containers still need parked-state cleanup.
+			if r.Index >= app.Replicas && !recoverableExtras[r.Index] && r.DesiredState != db.ReplicaDesiredWarm {
+				_, remote := rt.(process.ReplicaInventory)
+				_, local := rt.(ContainerLister)
+				if remote || local {
+					discardRecoveredRoute(prx, app, r)
+					continue
+				}
+			}
 			if inv, ok := rt.(process.ReplicaInventory); ok {
 				ti := getInventory(r.Tier, inv)
 				if ti.allDown || ti.unreachable[r.WorkerID] {
@@ -1520,10 +1538,6 @@ func recoverContainerReplica(store *db.Store, mgr *process.Manager, prx *proxy.P
 		}
 		return false
 	}
-	if r.Index >= app.Replicas && r.ActivationID == nil {
-		slog.Warn("recovery: replica index beyond current pool; skipping", "slug", app.Slug, "idx", r.Index, "pool", app.Replicas)
-		return false
-	}
 	var matches []process.ContainerInfo
 	wantDeployment := ""
 	if r.DeploymentID != nil {
@@ -2031,6 +2045,19 @@ func stopQuarantinedReplica(store *db.Store, mgr *process.Manager, app *db.App, 
 	return true
 }
 
+// A full replacement owns its own cleanup. Failed live updates only count
+// once the resize was claimed, since applying resource limits can fail first.
+func unfinishedLiveResize(app *db.App) bool {
+	seq, last := app.RedeploySeqLaunched, app.LastRedeploy
+	if last == nil {
+		return seq > 0 && app.RedeployFullSeq == 0
+	}
+	if app.RedeployFullSeq > last.Seq {
+		return false
+	}
+	return last.Seq < seq || (last.Seq == seq && last.Outcome == db.RedeployFailed && app.RedeployClaimSeq == seq)
+}
+
 // DiscardInterruptedResize runs at startup or under the app operation lock.
 // A completed roll can leave its activation ID on a canonical worker.
 // Callers fence live activations before retiring a draining worker.
@@ -2039,6 +2066,18 @@ func DiscardInterruptedResize(store *db.Store, mgr *process.Manager, app *db.App
 	if r.AppID != app.ID || (!growing && r.DesiredState != "draining") {
 		return errors.New("not an interrupted resize")
 	}
+	if err := ConfirmResizeStop(store, mgr, app, r); err != nil {
+		return err
+	}
+	if r.DesiredState == "draining" {
+		return store.DiscardDrain(r, app.Replicas)
+	}
+	return store.DiscardScaleUp(r)
+}
+
+// ConfirmResizeStop verifies an interrupted or unadopted worker against
+// its recorded identity. The caller holds the app lock or owns startup.
+func ConfirmResizeStop(store *db.Store, mgr *process.Manager, app *db.App, r *db.Replica) error {
 	if live, ok := mgr.GetReplica(app.Slug, r.Index); ok &&
 		(live.PID != derefInt(r.PID) || live.WorkerID != r.WorkerID || live.EndpointURL != r.EndpointURL ||
 			live.DeploymentID != derefInt64(r.DeploymentID)) {
@@ -2047,10 +2086,7 @@ func DiscardInterruptedResize(store *db.Store, mgr *process.Manager, app *db.App
 	if !r.PendingRemoval() && !stopRecordedReplica(store, mgr, app, r) {
 		return fmt.Errorf("cannot confirm stop of resize worker %d", r.Index)
 	}
-	if r.DesiredState == "draining" {
-		return store.DiscardDrain(r, app.Replicas)
-	}
-	return store.DiscardScaleUp(r)
+	return nil
 }
 
 // A worker tier can report a successful inventory while the owner is down.

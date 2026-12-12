@@ -225,6 +225,86 @@ func TestPatchReplicaShrinkRespectsExistingDrainSessions(t *testing.T) {
 	}
 }
 
+func TestScaleDownRejectsStaleDrain(t *testing.T) {
+	s, app := newScaleTestServer(t, "stale-drain", 2, &config.Config{})
+	defer s.Close()
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.proxy.SetPoolSize(app.Slug, 2)
+	// A queued manual shrink holds an old target after the user restores two slots.
+	app.Replicas = 1
+	if changed, err := s.scaleDownLocked(app, rows, 1, 0, false); changed || err == nil {
+		t.Fatalf("drained stale target: changed=%v err=%v", changed, err)
+	}
+	got, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(got) != 2 || got[1].Status != "running" || got[1].DesiredState != "running" || s.proxy.IsDraining(app.Slug, 1) {
+		t.Fatalf("stale drain touched worker: rows=%+v err=%v", got, err)
+	}
+}
+
+func TestPatchReplicaShrinkRequiresDrainIntent(t *testing.T) {
+	for _, mode := range []string{"manual", "autoscale"} {
+		t.Run(mode, func(t *testing.T) {
+			s, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{MaxReplicas: 8})
+			rt.serveTraffic = true
+			app := createGenerationTestApp(t, store, "drain-intent", 2, 16)
+			t.Cleanup(func() { s.Close(); _ = mgr.Stop(app.Slug) })
+			if rec := deployBareGeneration(t, s, token, app.Slug, "print('v1')", false); rec.Code != http.StatusOK {
+				t.Fatal(rec.Body.String())
+			}
+			if mode == "autoscale" {
+				app = enablePoolAutoscale(t, s, app.ID)
+			}
+			victim, ok := mgr.GetReplica(app.Slug, 1)
+			if !ok {
+				t.Fatal("missing second worker")
+			}
+			allow := installDBFailureTrigger(t, store, dbFailureTrigger{
+				name: "reject_drain", table: "replicas", event: "UPDATE", condition: "OLD.idx = 1 AND NEW.desired_state = 'draining'",
+			})
+			shrink := func() (bool, string) {
+				t.Helper()
+				if mode == "autoscale" {
+					changed, err := s.ScaleDown(app, 0)
+					if err != nil {
+						return changed, err.Error()
+					}
+					return changed, ""
+				}
+				patchResizeSettings(t, s, app.Slug, map[string]any{"replicas": 1})
+				waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+				saved := liveSettingsApp(t, s, app.Slug).App
+				if saved.Replicas != 1 || saved.LastRedeploy == nil {
+					t.Fatal("missing saved target or outcome")
+				}
+				if saved.LastRedeploy.Outcome == db.RedeployFailed && saved.ResizeRetrySeq != saved.LastRedeploy.Seq {
+					t.Fatal("failed resize lost its retry")
+				}
+				return saved.LastRedeploy.Outcome == db.RedeployCompleted, saved.LastError
+			}
+			changed, reason := shrink()
+			if changed || !strings.Contains(reason, "injected checkpoint failure") {
+				t.Errorf("unrecorded drain: changed=%v reason=%q", changed, reason)
+			}
+			if worker, ok := mgr.GetReplica(app.Slug, 1); !ok || worker.PID != victim.PID || s.proxy.IsDraining(app.Slug, 1) || s.proxy.ReplicaTargetURL(app.Slug, 1) != victim.EndpointURL {
+				t.Fatal("failed drain removed the serving worker or its route")
+			}
+			if mode == "autoscale" && autoscaleSnapshot(t, s, app.ID).Replicas != 2 {
+				t.Fatal("autoscale changed the target on failure")
+			}
+			allow()
+			if changed, reason = shrink(); !changed || reason != "" {
+				t.Fatalf("retry: changed=%v reason=%q", changed, reason)
+			}
+			if _, ok := mgr.GetReplica(app.Slug, 1); ok || len(s.proxy.ReplicaSessionCounts(app.Slug)) != 1 {
+				t.Fatal("retry left extra worker")
+			}
+		})
+	}
+}
+
 func failedManualShrink(t *testing.T, blockRepair bool) (*Server, *db.App, *process.ProcessInfo, func()) {
 	t.Helper()
 	s, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{MaxReplicas: 8})
@@ -479,6 +559,41 @@ func restartInterruptedShrink(t *testing.T, unreachable bool) (*Server, *db.App,
 	restarted := NewStandalone(s.cfg, s.store, mgr, px)
 	t.Cleanup(restarted.Close)
 	return restarted, app, rt
+}
+
+func TestPatchReplicaShrinkRequiresOwnerConfirmation(t *testing.T) {
+	s, app := newScaleTestServer(t, "unadopted", 2, &config.Config{Auth: config.AuthConfig{Secret: "test-secret"}})
+	defer s.Close()
+	dep, err := s.store.GetServingDeployment(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.UpsertReplica(db.UpsertReplicaParams{
+		AppID: app.ID, Index: 1, DeploymentID: &dep.ID, Status: "running", DesiredState: "running",
+		Tier: "default", Provider: "remote_docker", WorkerID: "owner",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rt := &shrinkInventory{Runtime: s.manager.RuntimeForTier("default"), err: &process.PartialInventoryError{Workers: []string{"owner"}}}
+	restarted := NewStandalone(s.cfg, s.store, process.NewManager(t.TempDir(), rt), proxy.New())
+	defer restarted.Close()
+	shrink := func() []*db.Replica {
+		t.Helper()
+		patchResizeSettings(t, restarted, app.Slug, map[string]any{"replicas": 1})
+		waitResize(t, func() bool { return !restarted.isRedeployInFlight(app.Slug) })
+		rows, err := s.store.ListReplicas(app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	if rows := shrink(); len(rows) != 2 || rows[1].WorkerID != "owner" || rows[1].DesiredState != "draining" {
+		t.Fatal("lost worker identity while the owner was unreachable")
+	}
+	rt.err = nil
+	if rows := shrink(); len(rows) != 1 || rows[0].Index != 0 {
+		t.Fatal("retry after inventory confirmed removal did not finish")
+	}
 }
 
 func TestPatchReplicaShrinkRestartBeforeRepair(t *testing.T) {

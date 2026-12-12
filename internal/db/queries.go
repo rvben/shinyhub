@@ -5621,11 +5621,26 @@ func (s *Store) RecordFailedScaleDown(ctx context.Context, slot *Replica, desire
 	return err
 }
 
-// SetReplicaDesiredState updates the desired_state column for a single replica
-// row identified by (app_id, idx). It is used by the distributed scale-down
-// path to record drain intent before the stop, so other instances' pool syncers
-// can observe the intent and stop routing new sessions to the slot. Callers
-// pass "draining" before the drain wait and "running" to revert on stop failure.
+// BeginReplicaDrain publishes intent to every router before the worker stops.
+// A stale snapshot must not drain a replacement or reverse a newer pool size.
+func (s *Store) BeginReplicaDrain(slot *Replica, target int) error {
+	res, err := s.db.Exec(`UPDATE replicas SET desired_state = 'draining' WHERE `+scaleSlot+`
+		AND activation_id IS NOT DISTINCT FROM ? AND status = ? AND desired_state = ?
+		AND EXISTS (SELECT 1 FROM apps WHERE id = replicas.app_id AND replicas = ?)`,
+		slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID,
+		slot.ActivationID, slot.Status, slot.DesiredState, target)
+	if err != nil {
+		return fmt.Errorf("mark replica draining: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("check replica drain: %w", err)
+	} else if n != 1 {
+		return errors.New("replica or target changed before drain")
+	}
+	return nil
+}
+
+// SetReplicaDesiredState updates the desired state of a single slot.
 func (s *Store) SetReplicaDesiredState(appID int64, idx int, state string) error {
 	_, err := s.db.Exec(
 		`UPDATE replicas SET desired_state = ? WHERE app_id = ? AND idx = ?`,

@@ -371,13 +371,12 @@ func (s *Server) scaleDown(observed *db.App, grace time.Duration, warmOnly bool)
 			return false, nil
 		}
 	}
-	return s.scaleDownLocked(app, rows, grace, true)
+	return s.scaleDownLocked(app, rows, app.Replicas-1, grace, true)
 }
 
 // scaleDownLocked drains only the trailing slot with the operation lock held.
-func (s *Server) scaleDownLocked(app *db.App, rows []*db.Replica, grace time.Duration, persistSize bool) (bool, error) {
+func (s *Server) scaleDownLocked(app *db.App, rows []*db.Replica, victim int, grace time.Duration, persistSize bool) (bool, error) {
 	slug := app.Slug
-	victim := app.Replicas - 1
 	var slot *db.Replica
 	for _, row := range rows {
 		if row.Index == victim {
@@ -385,15 +384,9 @@ func (s *Server) scaleDownLocked(app *db.App, rows []*db.Replica, grace time.Dur
 			break
 		}
 	}
-	if persistSize && slot == nil {
+	if slot == nil {
 		return false, fmt.Errorf("scale down %s: missing replica %d", slug, victim)
 	}
-	// Draining is transient, even if an interrupted attempt left it on disk.
-	originalDesired := "running"
-	if slot != nil && slot.DesiredState == db.ReplicaDesiredWarm {
-		originalDesired = db.ReplicaDesiredWarm
-	}
-
 	// Compute placement before stopping anything. The last populated tier
 	// owns the trailing index, and its count must shrink with the pool.
 	placementJSON := app.ReplicaPlacement
@@ -413,53 +406,13 @@ func (s *Server) scaleDownLocked(app *db.App, rows []*db.Replica, grace time.Dur
 		placementJSON = string(b)
 	}
 
-	if s.proxy != nil {
-		s.proxy.DrainReplica(slug, victim)
-	}
-	// Other instances need drain intent for routable workers. Parked slots
-	// already reject traffic and must retain warm intent across a restart.
-	parked := slot != nil && slot.DesiredState == db.ReplicaDesiredWarm && (slot.Status == "stopped" || slot.Status == "suspended")
-	if !parked {
-		if err := s.store.SetReplicaDesiredState(app.ID, victim, "draining"); err != nil {
-			// The local drain remains active if the advisory write fails.
-			slog.Warn("scale down: set desired_state draining", "slug", slug, "index", victim, "err", err)
-		}
-	}
-	if s.proxy != nil {
-		s.waitForDrain(slug, victim, grace, s.clusteredFleetWait(app.ID, victim))
-	}
-	if s.manager != nil {
-		if err := s.manager.StopReplicaConfirmed(slug, victim); err != nil {
-			switch {
-			case errors.Is(err, process.ErrReplicaNotFound):
-				// A missing entry is benign (the replica may already be gone);
-				// log and proceed so the routing table and DB still converge on
-				// the new size.
-				slog.Warn("scale down: stop replica", "slug", slug, "index", victim, "err", err)
-			default:
-				// Any other failure means the replica may still be running (e.g. a
-				// remote worker rejected the SIGTERM). Shrinking the proxy and
-				// deleting the row now would orphan a live replica while the
-				// control plane believes capacity was removed. Roll back both the
-				// local drain mark and the original desired_state. Preserve warm
-				// intent so a failed parked retirement does not invite a restart.
-				if s.proxy != nil {
-					s.proxy.UndrainReplica(slug, victim)
-				}
-				if rerr := s.store.SetReplicaDesiredState(app.ID, victim, originalDesired); rerr != nil {
-					slog.Warn("scale down: revert desired_state", "slug", slug, "index", victim, "err", rerr)
-				}
-				return false, fmt.Errorf("scale down %s: stop replica %d: %w", slug, victim, err)
-			}
-		}
+	if err := s.drainAndStopReplica(app, slot, grace); err != nil {
+		return false, fmt.Errorf("scale down %s: replica %d: %w", slug, victim, err)
 	}
 	if s.proxy != nil {
 		s.proxy.SetPoolSize(slug, victim)
 	}
 	if !persistSize {
-		if slot == nil {
-			return true, nil
-		}
 		if err := s.deleteStoppedReplica(slug, slot); err != nil {
 			return false, fmt.Errorf("scale down %s: delete replica %d: %w", slug, victim, err)
 		}
@@ -470,10 +423,58 @@ func (s *Server) scaleDownLocked(app *db.App, rows []*db.Replica, grace time.Dur
 		if s.proxy != nil {
 			s.proxy.SetPoolSize(slug, app.Replicas)
 		}
-		err = s.recordStoppedReplica(slug, slot, originalDesired, err)
+		err = s.recordStoppedReplica(slug, slot, drainRollbackState(slot), err)
 		return false, fmt.Errorf("scale down %s: %w", slug, err)
 	}
 	return true, nil
+}
+
+// Draining is transient, even if an interrupted attempt left it on disk.
+func drainRollbackState(slot *db.Replica) string {
+	if slot.DesiredState == db.ReplicaDesiredWarm {
+		return db.ReplicaDesiredWarm
+	}
+	return "running"
+}
+
+// drainAndStopReplica publishes intent before changing any routes. Parked
+// slots already reject traffic and retain warm intent across a restart.
+func (s *Server) drainAndStopReplica(app *db.App, slot *db.Replica, grace time.Duration) error {
+	slug, index := app.Slug, slot.Index
+	parked := slot.DesiredState == db.ReplicaDesiredWarm && (slot.Status == "stopped" || slot.Status == "suspended")
+	if !parked {
+		if err := s.store.BeginReplicaDrain(slot, app.Replicas); err != nil {
+			return err
+		}
+	}
+	if s.proxy != nil {
+		s.proxy.DrainReplica(slug, index)
+		s.waitForDrain(slug, index, grace, s.clusteredFleetWait(app.ID, index))
+	}
+	if s.manager == nil {
+		return nil
+	}
+	err := s.manager.StopReplicaConfirmed(slug, index)
+	if errors.Is(err, process.ErrReplicaNotFound) {
+		// An unreachable owner can prevent adoption. Keep the durable drain
+		// until the runtime confirms the worker is gone.
+		if slot.Status == db.ReplicaStatusRunning {
+			return lifecycle.ConfirmResizeStop(s.store, s.manager, app, slot)
+		}
+		return nil
+	}
+	if err != nil {
+		// A managed worker that refused to stop can still serve.
+		if s.proxy != nil {
+			s.proxy.UndrainReplica(slug, index)
+		}
+		if !parked {
+			if rollbackErr := s.store.SetReplicaDesiredState(app.ID, index, drainRollbackState(slot)); rollbackErr != nil {
+				return errors.Join(err, rollbackErr)
+			}
+		}
+	}
+	return err
 }
 
 // Manual edits have committed their target. A failed deletion must keep
@@ -672,14 +673,14 @@ func (s *Server) resizeAppLocked(slug string) (outcome, reason string, err error
 		grace = 60 * time.Second
 	}
 	for actual != target {
-		app.Replicas = actual
 		var changed bool
 		if actual < target {
+			app.Replicas = actual
 			var size int
 			size, err = s.scaleUpLocked(app, false)
 			changed = size == actual+1
 		} else {
-			changed, err = s.scaleDownLocked(app, rows, grace, false)
+			changed, err = s.scaleDownLocked(app, rows, actual-1, grace, false)
 		}
 		if err != nil {
 			return "", "", err

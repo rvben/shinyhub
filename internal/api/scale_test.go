@@ -873,9 +873,21 @@ func TestScaleDown_PersistFailurePreservesWarmPlacement(t *testing.T) {
 // this guard a stop failure would orphan a running replica while the control
 // plane believes capacity was removed.
 func TestScaleDown_StopFailureKeepsStateIntact(t *testing.T) {
+	for _, desired := range []string{"running", "draining", db.ReplicaDesiredWarm} {
+		t.Run(desired, func(t *testing.T) {
+			testScaleDownStopFailure(t, desired)
+		})
+	}
+}
+
+func testScaleDownStopFailure(t *testing.T, desired string) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
 	srv, app := newAutoscalePool(t, "demo", 2, cfg)
+
+	if err := srv.store.SetReplicaDesiredState(app.ID, 1, desired); err != nil {
+		t.Fatal(err)
+	}
 
 	// Register a runtime that fails to stop, and start the victim (index 1) on
 	// its tier so Manager.StopReplica dispatches to it and returns a real error.
@@ -923,14 +935,14 @@ func TestScaleDown_StopFailureKeepsStateIntact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var foundVictim bool
-	for _, r := range reps {
-		if r.Index == 1 {
-			foundVictim = true
-		}
+	if desired == "draining" {
+		desired = "running"
 	}
-	if !foundVictim {
-		t.Errorf("replica row index 1 deleted after a failed stop; rows=%+v", reps)
+	if len(reps) != 2 || reps[1].Index != 1 {
+		t.Fatal("lost replica 1 after a failed stop")
+	}
+	if reps[1].DesiredState != desired {
+		t.Errorf("expected replica 1 restored to %s after failed stop, got %s", desired, reps[1].DesiredState)
 	}
 }
 

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"time"
 
@@ -124,29 +123,13 @@ func (s *Server) removePlacementReplica(app *db.App, slot *db.Replica) error {
 	var endpoint string
 	if s.proxy != nil {
 		endpoint = s.proxy.ReplicaTargetURL(app.Slug, index)
-		s.proxy.DrainReplica(app.Slug, index)
-	}
-	if err := s.store.SetReplicaDesiredState(app.ID, index, "draining"); err != nil {
-		if s.proxy != nil {
-			s.proxy.UndrainReplica(app.Slug, index)
-		}
-		return err
 	}
 	grace := s.cfg.Server.DrainTimeout
 	if grace <= 0 {
 		grace = 60 * time.Second
 	}
-	if s.proxy != nil {
-		s.waitForDrain(app.Slug, index, grace, s.clusteredFleetWait(app.ID, index))
-	}
-	if s.manager != nil {
-		if err := s.manager.StopReplicaConfirmed(app.Slug, index); err != nil && !errors.Is(err, process.ErrReplicaNotFound) {
-			if s.proxy != nil {
-				s.proxy.UndrainReplica(app.Slug, index)
-			}
-			_ = s.store.SetReplicaDesiredState(app.ID, index, "running")
-			return err
-		}
+	if err := s.drainAndStopReplica(app, slot, grace); err != nil {
+		return err
 	}
 	if s.proxy != nil {
 		s.proxy.DeregisterReplicaIfTarget(app.Slug, index, endpoint)
