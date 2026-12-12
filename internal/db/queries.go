@@ -1527,24 +1527,6 @@ func inPlaceholders[T any](items []T) (string, []any) {
 	return string(ph), args
 }
 
-// GetAppsBySlugs returns the apps for the given slugs in one query (unknown
-// slugs are simply absent), so the batch metrics endpoint need not call
-// GetAppBySlug per card. It applies no visibility predicate and returns rows
-// in no defined order: a caller scoping a listing by an app allowlist wants
-// ListAppsInSlugs or ListAppsVisibleToUserInSlugs instead. It keeps a
-// per-slug placeholder rather than the single-parameter allowlist those use
-// because its slugs come from a caller-supplied ?slugs= query parameter, not
-// an allowlist that can be configured arbitrarily large.
-func (s *Store) GetAppsBySlugs(slugs []string) ([]*App, error) {
-	ph, args := inPlaceholders(slugs)
-	if ph == "" {
-		return nil, nil
-	}
-	return s.queryApps(`
-		SELECT `+appColumns+deploymentSummarySQL+`
-		FROM apps WHERE slug IN (`+ph+`)`, args...)
-}
-
 func (s *Store) GetAppByID(id int64) (*App, error) {
 	row := s.db.QueryRow(`
 		SELECT `+appColumns+deploymentSummarySQL+`

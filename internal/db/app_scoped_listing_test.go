@@ -188,9 +188,7 @@ func TestScopedListing_EmptyAllowlist_RunsNoSQL(t *testing.T) {
 // allowlist is bound as a single parameter regardless of length: an allowlist
 // far larger than SQLite's per-statement bind-variable ceiling (32766 by
 // default) must still succeed and return exactly the matching rows. A naive
-// "one ? placeholder per slug" implementation (the same shape GetAppsBySlugs
-// uses via inPlaceholders) would fail this with a SQLite bind-variable-limit
-// error; this is the mutation-check target for that wrong fix.
+// implementation with one placeholder per slug would exceed that limit.
 func TestListAppsInSlugs_LargeAllowlist_BeyondBindVariableLimit(t *testing.T) {
 	store := dbtest.New(t)
 	owner := mustCreateUser(t, store, "owner", "developer")

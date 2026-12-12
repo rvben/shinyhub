@@ -1,11 +1,7 @@
 package db
 
-// appVisibleToUserWhere is the four-path "which apps may this user see"
-// predicate: public, shared, owned, explicit member, or group grant. It is a
-// single constant because two queries now depend on it (the apps list and the
-// projects list) and a divergence between them is an access-control hole that
-// no test would notice: the projects list would simply reveal the existence and
-// display name of a project the user cannot see any app in.
+// appVisibleToUserWhere keeps app, project and metrics listings consistent
+// across public and shared access, ownership, direct grants and group grants.
 //
 // It takes THREE placeholders, all bound to the SAME user ID, in order. It
 // qualifies its columns with the apps table name so it is valid inside a

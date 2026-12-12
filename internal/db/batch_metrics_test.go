@@ -6,36 +6,6 @@ import (
 	"github.com/rvben/shinyhub/internal/db"
 )
 
-// TestGetAppsBySlugs verifies the batch app fetch returns exactly the known
-// slugs (skipping unknown ones) in one query, so the metrics endpoint need not
-// call GetAppBySlug per card.
-func TestGetAppsBySlugs(t *testing.T) {
-	s := openTestStore(t)
-	owner := mustCreateUser(t, s, "owner", "admin")
-	mustCreateApp(t, s, "alpha", owner.ID)
-	mustCreateApp(t, s, "bravo", owner.ID)
-	mustCreateApp(t, s, "charlie", owner.ID)
-
-	got, err := s.GetAppsBySlugs([]string{"alpha", "charlie", "missing"})
-	if err != nil {
-		t.Fatalf("GetAppsBySlugs: %v", err)
-	}
-	bySlug := map[string]*db.App{}
-	for _, a := range got {
-		bySlug[a.Slug] = a
-	}
-	if len(bySlug) != 2 || bySlug["alpha"] == nil || bySlug["charlie"] == nil {
-		t.Fatalf("want alpha+charlie, got %d: %v", len(got), keysOfApps(got))
-	}
-	if bySlug["missing"] != nil {
-		t.Error("unknown slug must not be returned")
-	}
-	// Empty input is a no-op, not a malformed IN () query.
-	if empty, err := s.GetAppsBySlugs(nil); err != nil || len(empty) != 0 {
-		t.Errorf("GetAppsBySlugs(nil) = %v, %v; want empty, nil", empty, err)
-	}
-}
-
 // TestListReplicasForApps verifies replicas for many apps come back in one
 // query, grouped by app ID.
 func TestListReplicasForApps(t *testing.T) {
@@ -104,14 +74,6 @@ func TestLatestAutoscaleEventForSlugs(t *testing.T) {
 	if got["alpha"].ID != single.ID {
 		t.Errorf("batch alpha id=%d, per-slug id=%d; must match", got["alpha"].ID, single.ID)
 	}
-}
-
-func keysOfApps(apps []*db.App) []string {
-	out := make([]string, 0, len(apps))
-	for _, a := range apps {
-		out = append(out, a.Slug)
-	}
-	return out
 }
 
 func logAutoscale(t *testing.T, s *db.Store, uid int64, slug, action, detail string) {

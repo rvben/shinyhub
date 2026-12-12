@@ -139,35 +139,35 @@ const idleStopFirstQuiet = 5 * time.Second
 
 // listVisibleApps applies the same role and scope filtering to every app catalog.
 func (s *Server) listVisibleApps(u *auth.ContextUser, limit, offset int) (apps []*db.App, total int, err error) {
-	if u.HasAppScopeRestriction() {
-		// A scoped identity (deploy token with an app allowlist, see
-		// auth.deploy_token_apps) sees only its allowlisted apps, matching the
-		// per-slug gates. The allowlist is pushed into the query as a single
-		// bound parameter (see Store.ListAppsInSlugs), so this scales with the
-		// requested page size, not with the allowlist length or the fleet
-		// size. An intentionally empty allowlist means "no apps" and the store
-		// methods return that without issuing any query.
-		if u.IsServiceAccount() || isPrivilegedAppOperator(u) {
-			apps, err = s.store.ListAppsInSlugs(u.AppScope, limit, offset)
-			if err == nil {
-				total, err = s.store.CountAppsInSlugs(u.AppScope)
-			}
-		} else {
-			apps, err = s.store.ListAppsVisibleToUserInSlugs(u.ID, u.AppScope, limit, offset)
-			if err == nil {
-				total, err = s.store.CountAppsVisibleToUserInSlugs(u.ID, u.AppScope)
-			}
+	// A service credential's scope grants access. For ordinary users the
+	// same scope only narrows the apps visible through ownership or grants.
+	scoped := u.HasAppScopeRestriction()
+	all := u.IsServiceAccount() || isPrivilegedAppOperator(u)
+	paged := limit > 0 || offset > 0
+	switch {
+	case scoped && all:
+		apps, err = s.store.ListAppsInSlugs(u.AppScope, limit, offset)
+		if err == nil && paged {
+			total, err = s.store.CountAppsInSlugs(u.AppScope)
 		}
-	} else if u.IsServiceAccount() || isPrivilegedAppOperator(u) {
+	case scoped:
+		apps, err = s.store.ListAppsVisibleToUserInSlugs(u.ID, u.AppScope, limit, offset)
+		if err == nil && paged {
+			total, err = s.store.CountAppsVisibleToUserInSlugs(u.ID, u.AppScope)
+		}
+	case all:
 		apps, err = s.store.ListApps(limit, offset)
-		if err == nil {
+		if err == nil && paged {
 			total, err = s.store.CountApps()
 		}
-	} else {
+	default:
 		apps, err = s.store.ListAppsVisibleToUser(u.ID, limit, offset)
-		if err == nil {
+		if err == nil && paged {
 			total, err = s.store.CountAppsVisibleToUser(u.ID)
 		}
+	}
+	if !paged {
+		total = len(apps)
 	}
 	return apps, total, err
 }
@@ -6599,68 +6599,28 @@ type HostCapacity struct {
 // the caller may view. Live metrics and history share it so neither endpoint
 // can drift into exposing a broader fleet than the apps list.
 func (s *Server) metricAppsForUser(u *auth.ContextUser, rawSlugs string) ([]*db.App, error) {
-	var apps []*db.App
+	// Narrow a request-local copy so the same catalog query handles both
+	// forms. An explicit list with no matches must stay restricted.
+	filter := *u
 	if raw := strings.TrimSpace(rawSlugs); raw != "" {
-		var slugs []string
-		for _, s := range strings.Split(raw, ",") {
-			if s = strings.TrimSpace(s); s != "" {
-				slugs = append(slugs, s)
+		filter.AppScopeRestricted = true
+		filter.AppScope = nil
+		var allowed map[string]bool
+		if u.HasAppScopeRestriction() {
+			allowed = make(map[string]bool, len(u.AppScope))
+			for _, slug := range u.AppScope {
+				allowed[slug] = true
 			}
 		}
-		fetched, err := s.store.GetAppsBySlugs(slugs)
-		if err != nil {
-			return nil, err
-		}
-		for _, app := range fetched {
-			// Unknown or not-viewable slugs are silently skipped. A check that
-			// could not be answered is neither, so it fails the request rather
-			// than reporting the app as absent.
-			ok, verr := s.canViewApp(u, app)
-			if verr != nil {
-				return nil, verr
-			}
-			if ok {
-				apps = append(apps, app)
-			}
-		}
-	} else {
-		// What "every app" means depends on the caller, exactly as it does for
-		// GET /api/apps: a privileged operator sees the whole server, everyone
-		// else sees what they own or have been granted. Deriving both from the
-		// same rule keeps a card and its metrics from disagreeing about which
-		// apps exist, and keeps this branch consistent with ?slugs=, where an
-		// admin naming an app it does not own has always been answered.
-		// Deliberately NOT ListAppsLean: buildAppMetricsFrom (below, shared with
-		// handleBatchMetrics) sets resp.LastDeploymentStatus from app, so this
-		// path genuinely reads a deployment-derived field. handleBatchMetricsHistory
-		// does not need it, but it shares this function precisely so the two
-		// endpoints cannot drift about which apps exist (see the doc comment
-		// above); splitting the query per caller would reintroduce that drift
-		// risk to save a per-row subquery on a request that is not the
-		// whole-fleet listing hot path this change targets.
-		var (
-			visible []*db.App
-			err     error
-		)
-		if isPrivilegedAppOperator(u) {
-			visible, err = s.store.ListApps(0, 0)
-		} else {
-			visible, err = s.store.ListAppsVisibleToUser(u.ID, 0, 0)
-		}
-		if err != nil {
-			return nil, err
-		}
-		// Neither query knows about token scope, and scope beats role and
-		// visibility both. Without this filter a token scoped to one app could
-		// read every public app's pids and resource usage by omitting ?slugs=,
-		// which naming those apps explicitly would have refused.
-		for _, app := range visible {
-			if u.AppInScope(app.Slug) {
-				apps = append(apps, app)
+		for part := range strings.SplitSeq(raw, ",") {
+			slug := strings.TrimSpace(part)
+			if slug != "" && (allowed == nil || allowed[slug]) {
+				filter.AppScope = append(filter.AppScope, slug)
 			}
 		}
 	}
-	return apps, nil
+	apps, _, err := s.listVisibleApps(&filter, 0, 0)
+	return apps, err
 }
 
 func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
