@@ -687,6 +687,10 @@ func (w *Watcher) Start(ctx context.Context) {
 	}
 }
 
+func warnApp(message, slug string, err error) {
+	slog.Warn(message, "slug", slug, "err", err)
+}
+
 // runGuarded runs fn, recovering and logging any panic so a bug in one
 // background loop iteration cannot crash the whole process and take down every
 // app's routing and self-healing. The caller's loop continues on the next tick.
@@ -1156,10 +1160,10 @@ func (w *Watcher) hibernatePool(app *db.App) bool {
 		return true
 	}
 	if err != nil && !errors.Is(err, process.ErrRuntimeNotSnapshotter) {
-		slog.Warn("watcher: suspend failed; falling back to stop", "slug", app.Slug, "err", err)
+		warnApp("watcher: suspend failed; falling back to stop", app.Slug, err)
 	}
 	if serr := w.mgr.Stop(app.Slug); serr != nil {
-		slog.Warn("watcher: stop on hibernate failed; leaving replica state as-is for a later retry", "slug", app.Slug, "err", serr)
+		warnApp("watcher: stop on hibernate failed; leaving replica state as-is for a later retry", app.Slug, serr)
 		return false
 	}
 	for i := 0; i < app.Replicas; i++ {
@@ -1405,7 +1409,7 @@ func (w *Watcher) RestoreWarm(ctx context.Context) {
 		// owns the wake (or the app is no longer hibernated) - leave it to them.
 		won, werr := w.store.BeginWake(app.Slug)
 		if werr != nil {
-			slog.Warn("warm restore: begin wake failed", "slug", app.Slug, "err", werr)
+			warnApp("warm restore: begin wake failed", app.Slug, werr)
 			release()
 			continue
 		}
@@ -1416,9 +1420,7 @@ func (w *Watcher) RestoreWarm(ctx context.Context) {
 
 		current, derr := w.store.GetServingDeployment(app.ID)
 		if derr != nil {
-			if derr != nil {
-				slog.Warn("warm restore: list deployments failed", "slug", app.Slug, "err", derr)
-			}
+			warnApp("warm restore: list deployments failed", app.Slug, derr)
 			w.abortWarmClaim(app.Slug) // never deployed; release claim, leave cold
 			release()
 			continue
@@ -1429,21 +1431,9 @@ func (w *Watcher) RestoreWarm(ctx context.Context) {
 		// detect any real request that lands on a booted replica during restore.
 		sinceMark := w.prx.LastSeen(app.Slug)
 
-		// Size the proxy pool before booting, exactly as the wake/recovery paths
-		// do: after a restart the in-memory pool is empty for a hibernated app
-		// (recovery only sizes running apps), so RegisterReplica would otherwise
-		// fail with "pool size not set".
-		w.prx.SetPoolAppID(app.Slug, app.ID)
-		w.prx.SetPoolSize(app.Slug, app.Replicas)
-		w.prx.SetPoolCap(app.Slug, deploy.ResolveMaxSessionsPerReplica(app.MaxSessionsPerReplica, w.cfg.DefaultMaxSessionsPerReplica))
-		w.prx.SetPoolIdentityHeaders(app.Slug, deploy.ResolveIdentityHeaders(app.IdentityHeaders, w.cfg.IdentityHeadersGlobal))
-		// SetPoolMode: warm restore is a multiplex-only path (elastic apps skip
-		// warm pre-boot above), but set mode unconditionally so the pool is
-		// correctly configured for any future isolation change.
-		w.prx.SetPoolMode(app.Slug,
-			config.WorkerIsolationMode(resolvedIso),
-			app.WorkerGroupedSize, app.WorkerMaxWorkers)
-		w.prx.SetPoolWarmSpares(app.Slug, app.WorkerWarmSpares)
+		// Hibernated apps have no pool after restart. Configure routing
+		// before the first worker registers.
+		w.configureProxyPool(app, resolvedIso)
 
 		releaseConsumerBoot, gateErr := w.consumerBootGate(app.ID)
 		if gateErr != nil {
@@ -1491,7 +1481,7 @@ func (w *Watcher) RestoreWarm(ctx context.Context) {
 			// Deregister+Stop teardown.
 			w.prx.Deregister(app.Slug)
 			if serr := w.mgr.Stop(app.Slug); serr != nil {
-				slog.Warn("warm restore: cleanup after partial boot failed", "slug", app.Slug, "err", serr)
+				warnApp("warm restore: cleanup after partial boot failed", app.Slug, serr)
 			}
 			releaseConsumerBoot()
 			w.abortWarmClaim(app.Slug)
@@ -1513,7 +1503,7 @@ func (w *Watcher) RestoreWarm(ctx context.Context) {
 			// Promote it to running and leave it up - the idle watchdog hibernates
 			// it normally later.
 			if _, ferr := w.store.FinishWake(app.Slug); ferr != nil {
-				slog.Warn("warm restore: finish wake failed", "slug", app.Slug, "err", ferr)
+				warnApp("warm restore: finish wake failed", app.Slug, ferr)
 			}
 			slog.Info("warm restore: app served a request during restore; left running", "slug", app.Slug)
 			releaseConsumerBoot()
@@ -1538,7 +1528,7 @@ func (w *Watcher) RestoreWarm(ctx context.Context) {
 // could not fulfil and to park a successfully re-frozen app back to hibernated.
 func (w *Watcher) abortWarmClaim(slug string) {
 	if aerr := w.store.AbortWake(slug); aerr != nil {
-		slog.Warn("warm restore: release claim failed", "slug", slug, "err", aerr)
+		warnApp("warm restore: release claim failed", slug, aerr)
 	}
 }
 
@@ -2233,10 +2223,10 @@ func (w *Watcher) handleCrashedLocked(slug string, index int) {
 		}
 		w.prx.Deregister(slug)
 		if serr := w.mgr.Stop(slug); serr != nil {
-			slog.Warn("watcher: stop crash-looping app failed", "slug", slug, "err", serr)
+			warnApp("watcher: stop crash-looping app failed", slug, serr)
 		}
 		if cerr := w.store.MarkAppCrashed(slug, reason); cerr != nil {
-			slog.Warn("watcher: mark crashed failed", "slug", slug, "err", cerr)
+			warnApp("watcher: mark crashed failed", slug, cerr)
 		}
 		w.auditAppCrashed(slug, reason)
 		slog.Warn("watcher: app crash-looped; marked crashed", "slug", slug, "index", index, "crashes", count)
@@ -2504,7 +2494,7 @@ func (w *Watcher) reconcileAppStatus(app *db.App, reps []*db.Replica) {
 		}
 		if app.Status != "running" {
 			if err := w.store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: app.Slug, Status: "running"}); err != nil {
-				slog.Warn("watcher: reconcile elastic app status failed", "slug", app.Slug, "err", err)
+				warnApp("watcher: reconcile elastic app status failed", app.Slug, err)
 			}
 		}
 		return
@@ -2541,7 +2531,7 @@ func (w *Watcher) reconcileAppStatus(app *db.App, reps []*db.Replica) {
 			reason = "all replicas crashed and the restart budget is exhausted"
 		}
 		if err := w.store.MarkAppCrashed(app.Slug, reason); err != nil {
-			slog.Warn("watcher: mark crashed failed", "slug", app.Slug, "err", err)
+			warnApp("watcher: mark crashed failed", app.Slug, err)
 		}
 		w.auditAppCrashed(app.Slug, reason)
 		return
@@ -2660,7 +2650,7 @@ func (w *Watcher) reviveIfHealable(app *db.App) {
 	}
 	repMap, err := w.store.ListReplicasForApps([]int64{app.ID})
 	if err != nil {
-		slog.Warn("watcher: list replicas for revive failed", "slug", app.Slug, "err", err)
+		warnApp("watcher: list replicas for revive failed", app.Slug, err)
 		return
 	}
 	var lostSlots []int
@@ -2705,12 +2695,12 @@ func (w *Watcher) reviveIfHealable(app *db.App) {
 	// revive then fails or loses its CAS the rows merely state that fact, and
 	// a retried normalization skips them (no longer running).
 	if err := w.normalizeStoppedSiblings(app, repMap[app.ID]); err != nil {
-		slog.Warn("watcher: revive deferred; sibling normalization failed", "slug", app.Slug, "err", err)
+		warnApp("watcher: revive deferred; sibling normalization failed", app.Slug, err)
 		return
 	}
 	revived, err := w.store.ReviveCrashedApp(app.Slug)
 	if err != nil {
-		slog.Warn("watcher: revive crashed app failed", "slug", app.Slug, "err", err)
+		warnApp("watcher: revive crashed app failed", app.Slug, err)
 		return
 	}
 	if !revived {
@@ -2933,7 +2923,7 @@ func (w *Watcher) handleIdle(slug string, runningCount int) {
 			return
 		}
 		if _, err := w.warmShrink(slug, app.MinWarmReplicas); err != nil {
-			slog.Warn("watcher: warm shrink failed", "slug", slug, "err", err)
+			warnApp("watcher: warm shrink failed", slug, err)
 		}
 		return
 	}
@@ -2961,7 +2951,7 @@ func (w *Watcher) handleIdle(slug string, runningCount int) {
 		return
 	}
 	if err := w.store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: slug, Status: "hibernated"}); err != nil {
-		slog.Warn("watcher: persist hibernated status failed", "slug", slug, "err", err)
+		warnApp("watcher: persist hibernated status failed", slug, err)
 	}
 	w.recordTransition("hibernate")
 }
@@ -2972,7 +2962,7 @@ func (w *Watcher) peersIdle(app *db.App, timeout time.Duration) bool {
 	staleWindowSec := int64(proxy.ReplicaSessionStaleCutoff.Seconds())
 	active, idleSeconds, err := w.store.AppFleetLoad(app.ID, staleWindowSec, w.cfg.InstanceID)
 	if err != nil {
-		slog.Warn("watcher: fleet load for hibernation check failed", "slug", app.Slug, "err", err)
+		warnApp("watcher: fleet load for hibernation check failed", app.Slug, err)
 		return false
 	}
 	for _, sessions := range active {
@@ -2989,7 +2979,7 @@ func (w *Watcher) hibernateClustered(app *db.App) {
 	slug := app.Slug
 	won, err := w.store.HibernateApp(slug)
 	if err != nil {
-		slog.Warn("watcher: hibernate CAS failed", "slug", slug, "err", err)
+		warnApp("watcher: hibernate CAS failed", slug, err)
 		return
 	}
 	if !won {
@@ -3089,7 +3079,7 @@ func (w *Watcher) handleWarmExpand(apps []*db.App, repMap map[int64][]*db.Replic
 				staleWindowSec := int64(proxy.ReplicaSessionStaleCutoff.Seconds())
 				fleetLastActivity, err := w.store.AppFleetLastActivity(app.ID, staleWindowSec, w.cfg.InstanceID)
 				if err != nil {
-					slog.Warn("watcher: fleet last activity check failed", "slug", app.Slug, "err", err)
+					warnApp("watcher: fleet last activity check failed", app.Slug, err)
 					continue
 				}
 				// fleetLastActivity is a Unix epoch on the DB clock; shrinkMoment is
@@ -3101,14 +3091,14 @@ func (w *Watcher) handleWarmExpand(apps []*db.App, repMap map[int64][]*db.Replic
 		if !shouldExpand {
 			if app.MinWarmReplicas > 0 && w.reconcileWarmFloor != nil {
 				if err := w.reconcileWarmFloor(app, reps, w.pendingWarmRestarts(app, reps)); err != nil {
-					slog.Warn("watcher: warm floor recovery failed", "slug", app.Slug, "err", err)
+					warnApp("watcher: warm floor recovery failed", app.Slug, err)
 				}
 			}
 			continue
 		}
 
 		if _, err := w.warmExpand(app.Slug); err != nil {
-			slog.Warn("watcher: warm expand failed", "slug", app.Slug, "err", err)
+			warnApp("watcher: warm expand failed", app.Slug, err)
 		}
 	}
 }
@@ -3142,7 +3132,7 @@ func (w *Watcher) WakeTrigger(ctx context.Context, slug string) {
 	won, err := w.store.BeginWake(slug)
 	release()
 	if err != nil {
-		slog.Warn("watcher: begin wake failed", "slug", slug, "err", err)
+		warnApp("watcher: begin wake failed", slug, err)
 		return
 	}
 	if !won {
@@ -3176,13 +3166,13 @@ func (w *Watcher) WakeTrigger(ctx context.Context, slug string) {
 		}
 		reps, err := w.store.ListReplicas(app.ID)
 		if err != nil {
-			slog.Warn("watcher: wake trigger: list replicas failed", "slug", slug, "err", err)
+			warnApp("watcher: wake trigger: list replicas failed", slug, err)
 			return
 		}
 		for _, r := range reps {
 			if r.DesiredState == db.ReplicaDesiredWarm {
 				if _, err := w.warmExpand(slug); err != nil {
-					slog.Warn("watcher: wake trigger: warm expand failed", "slug", slug, "err", err)
+					warnApp("watcher: wake trigger: warm expand failed", slug, err)
 				}
 				return
 			}
@@ -3221,7 +3211,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 		w.mu.Unlock()
 		// We are shutting down; revert so a successor wakes it.
 		if aerr := w.store.AbortWake(slug); aerr != nil {
-			slog.Warn("watcher: abort wake on shutdown failed", "slug", slug, "err", aerr)
+			warnApp("watcher: abort wake on shutdown failed", slug, aerr)
 		}
 		return nil
 	}
@@ -3282,7 +3272,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 					w.prx.Deregister(slug)
 				}
 				if aerr := w.store.AbortWake(slug); aerr != nil {
-					slog.Warn("watcher: abort wake failed", "slug", slug, "err", aerr)
+					warnApp("watcher: abort wake failed", slug, aerr)
 				}
 			}
 			// A Fatal still reverts the wake first, then keeps unwinding so the
@@ -3326,19 +3316,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 			opErr = isolationErr
 			return
 		}
-		w.prx.SetPoolAppID(slug, app.ID)
-		w.prx.SetPoolSize(slug, app.Replicas)
-		w.prx.SetPoolCap(slug, deploy.ResolveMaxSessionsPerReplica(app.MaxSessionsPerReplica, w.cfg.DefaultMaxSessionsPerReplica))
-		w.prx.SetPoolIdentityHeaders(slug, deploy.ResolveIdentityHeaders(app.IdentityHeaders, w.cfg.IdentityHeadersGlobal))
-		// Resolve once so SetPoolMode and the elastic boot-skip guard both use the
-		// same effective isolation (fleet default applies when per-app field is empty).
-		// resolvedIso was verified before configuring routing.
-		// SetPoolMode propagates the isolation strategy so the proxy routes with
-		// the correct algorithm when the first post-wake request arrives.
-		w.prx.SetPoolMode(slug,
-			config.WorkerIsolationMode(resolvedIso),
-			app.WorkerGroupedSize, app.WorkerMaxWorkers)
-		w.prx.SetPoolWarmSpares(slug, app.WorkerWarmSpares)
+		w.configureProxyPool(app, resolvedIso)
 		elasticPoolConfigured = isElasticIsolation(resolvedIso)
 
 		// Phase 1: elastic apps (grouped or per_session) are demand-driven. Skip
@@ -3359,7 +3337,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 					}
 				}
 			} else {
-				slog.Warn("watcher: list replicas for wake failed", "slug", slug, "err", lerr)
+				warnApp("watcher: list replicas for wake failed", slug, lerr)
 				if trigger == "startup" {
 					opErr = lerr
 					return
@@ -3529,7 +3507,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 						reason = "wake failed: no replica could start"
 					}
 					if err := w.store.MarkAppCrashed(slug, reason); err != nil {
-						slog.Warn("watcher: mark crashed after wake failure failed", "slug", slug, "err", err)
+						warnApp("watcher: mark crashed after wake failure failed", slug, err)
 					} else {
 						finalized = true
 					}
@@ -3549,7 +3527,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 		woke, ferr := w.store.FinishWake(slug)
 		if ferr != nil {
 			opErr = ferr
-			slog.Warn("watcher: finish wake failed", "slug", slug, "err", ferr)
+			warnApp("watcher: finish wake failed", slug, ferr)
 			return
 		}
 		finalized = true
@@ -3571,7 +3549,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 			slog.Info("watcher: wake superseded; stopping replicas it started", "slug", slug, "reason", reason)
 			w.prx.Deregister(slug)
 			if serr := w.mgr.Stop(slug); serr != nil {
-				slog.Warn("watcher: stop superseded-wake replicas failed", "slug", slug, "err", serr)
+				warnApp("watcher: stop superseded-wake replicas failed", slug, serr)
 			}
 		}
 		cur, gerr := w.store.GetAppBySlug(slug)
