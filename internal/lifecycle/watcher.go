@@ -536,6 +536,10 @@ type Watcher struct {
 	warmExpand         func(slug string) (bool, error)
 	reconcileWarmFloor func(*db.App, []*db.Replica, int) error
 
+	// Only the serial watcher tick uses these local idle cutoffs. The
+	// database stores whole seconds, which cannot order nearby requests.
+	warmSince map[int64]time.Time
+
 	// resume restores a suspended replica via deploy.ResumeReplica. nil disables
 	// the warm-wake path: every wake cold-boots (safe default for unconfigured
 	// setups). Set once at startup via SetResume before Start.
@@ -676,6 +680,8 @@ func (w *Watcher) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// A successor can park the same app while this watcher is idle.
+			w.warmSince = nil
 			w.drainWakes()
 			return
 		case <-ticker.C:
@@ -1772,6 +1778,7 @@ func (w *Watcher) traceOp(ctx context.Context, op, slug string, attrs ...attribu
 // step below drives app processes or rewrites the state that describes them.
 func (w *Watcher) runOnce() {
 	if !w.owner() {
+		w.warmSince = nil
 		return
 	}
 	// Retry any queued confirmed-stop entries first, before the manager
@@ -1831,6 +1838,16 @@ func (w *Watcher) runOnce() {
 	apps, err := w.store.ListReconcilableApps()
 	if err != nil {
 		apps = nil
+	} else if len(w.warmSince) > 0 {
+		// Forget deleted and stopped apps, but retain the cutoff when an
+		// app operation temporarily excludes a pool from reconciliation.
+		live := make(map[int64]time.Time, len(w.warmSince))
+		for _, app := range apps {
+			if since, ok := w.warmSince[app.ID]; ok {
+				live[app.ID] = since
+			}
+		}
+		w.warmSince = live
 	}
 	filtered := apps[:0]
 	for _, app := range apps {
@@ -2919,10 +2936,19 @@ func (w *Watcher) handleIdle(slug string, runningCount int) {
 		// An open WebSocket can outlive the timeout without a new request.
 		// Parking leaves the pool attached, so BeginIdleHibernate's check
 		// for open connections does not run on this path.
+		// Count requests admitted during the drain as new demand.
+		cutoff := time.Now()
 		if !w.prx.PoolIdle(slug, timeout) {
 			return
 		}
-		if _, err := w.warmShrink(slug, app.MinWarmReplicas); err != nil {
+		parked, err := w.warmShrink(slug, app.MinWarmReplicas)
+		if parked {
+			if w.warmSince == nil {
+				w.warmSince = make(map[int64]time.Time)
+			}
+			w.warmSince[app.ID] = cutoff
+		}
+		if err != nil {
 			warnApp("watcher: warm shrink failed", slug, err)
 		}
 		return
@@ -3015,20 +3041,6 @@ func (w *Watcher) pendingWarmRestarts(app *db.App, reps []*db.Replica) int {
 // handleWarmExpand restores full capacity when traffic resumes. Without
 // traffic, a parked pool only needs enough workers to meet its current floor.
 //
-// Skipped entirely when warmExpand is nil (pre-warming not configured).
-//
-// Activity predicate:
-//   - Single-node: compares the proxy's wall-clock LastSeen against the
-//     shrink moment (the newest updated_at among the app's 'warm' replica rows).
-//     Both values are on the same host clock, so the comparison is sound. After
-//     a server restart LastSeen is zero, which is before any real shrink moment,
-//     so no spurious expansion occurs until real traffic resumes.
-//   - Clustered: compares the fleet's MAX(last_activity) epoch (from
-//     AppFleetLastActivity, on the database clock) against the shrink moment's
-//     Unix epoch. Either the owner's own local LastSeen (also on the local wall
-//     clock - the owner proxies traffic too) OR the fleet predicate suffice: the
-//     OR covers both paths.
-//
 // apps and repMap are the tick's shared running+degraded snapshot fetched once
 // in runOnce; the warm-shrunk subset (apps with at least one warm-parked
 // replica) is derived from repMap. That check runs first because it needs no
@@ -3050,7 +3062,7 @@ func (w *Watcher) handleWarmExpand(apps []*db.App, repMap map[int64][]*db.Replic
 			}
 		}
 		if shrinkMoment.IsZero() {
-			// The app has no warm-parked replica, so there is nothing to expand.
+			delete(w.warmSince, app.ID)
 			continue
 		}
 		if w.servingIsolation(app) != "multiplex" {
@@ -3060,32 +3072,22 @@ func (w *Watcher) handleWarmExpand(apps []*db.App, repMap map[int64][]*db.Replic
 			continue
 		}
 
-		// Determine whether traffic has resumed since the shrink.
-		shouldExpand := false
-		if !w.cfg.Clustered {
-			// Single-node: compare proxy LastSeen (wall clock) against shrink moment.
-			// LastSeen is zero after a restart => no expansion until real traffic,
-			// which is the desired safe default.
-			lastSeen := w.prx.LastSeen(app.Slug)
-			shouldExpand = lastSeen.After(shrinkMoment)
-		} else {
-			// Clustered: use DB-clock fleet activity OR local LastSeen.
-			// The owner proxies traffic as well, so its own LastSeen counts as
-			// activity. The fleet predicate covers other instances.
-			lastSeen := w.prx.LastSeen(app.Slug)
-			if lastSeen.After(shrinkMoment) {
-				shouldExpand = true
-			} else {
-				staleWindowSec := int64(proxy.ReplicaSessionStaleCutoff.Seconds())
-				fleetLastActivity, err := w.store.AppFleetLastActivity(app.ID, staleWindowSec, w.cfg.InstanceID)
-				if err != nil {
-					warnApp("watcher: fleet last activity check failed", app.Slug, err)
-					continue
-				}
-				// fleetLastActivity is a Unix epoch on the DB clock; shrinkMoment is
-				// also derived from the DB clock (written by UpsertReplica's nowEpoch).
-				shouldExpand = fleetLastActivity > shrinkMoment.Unix()
+		// Compare local requests on their own clock. A new owner that
+		// inherited parked rows has only the persisted shrink time.
+		since, ok := w.warmSince[app.ID]
+		if !ok {
+			since = shrinkMoment
+		}
+		shouldExpand := w.prx.LastSeen(app.Slug).After(since)
+		if !shouldExpand && w.cfg.Clustered {
+			// Peer activity and the parked row share the database clock.
+			staleWindowSec := int64(proxy.ReplicaSessionStaleCutoff.Seconds())
+			fleetLastActivity, err := w.store.AppFleetLastActivity(app.ID, staleWindowSec, w.cfg.InstanceID)
+			if err != nil {
+				warnApp("watcher: fleet last activity check failed", app.Slug, err)
+				continue
 			}
+			shouldExpand = fleetLastActivity > shrinkMoment.Unix()
 		}
 
 		if !shouldExpand {

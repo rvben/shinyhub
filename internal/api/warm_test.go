@@ -99,6 +99,30 @@ func newIdlePool(t *testing.T, rt process.Runtime) (*Server, *db.App, *process.P
 	return s, app, info
 }
 
+func TestWarmShrinkReportsPartialParking(t *testing.T) {
+	s, app := newAutoscaleScanPool(t, 3)
+	t.Cleanup(s.Close)
+	for i := range app.Replicas {
+		startIdleWorker(t, s, app, i)
+	}
+	allow := installDBFailureTrigger(t, s.store, dbFailureTrigger{
+		name: "deny_second_drain", table: "replicas", event: "UPDATE",
+		condition: "NEW.idx=1 AND NEW.desired_state='draining'",
+	})
+	changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second)
+	allow()
+	if err == nil || !strings.Contains(err.Error(), "injected checkpoint failure") {
+		t.Fatalf("expected second drain to fail, got %v", err)
+	}
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 3 || rows[2].DesiredState != db.ReplicaDesiredWarm || rows[1].DesiredState != "running" {
+		t.Fatalf("expected one parked worker after partial failure, got %v, %v", rows, err)
+	}
+	if !changed {
+		t.Fatal("shrink did not report the parked worker")
+	}
+}
+
 // A peer can accept a session between the idle check and the drain.
 func TestWarmShrinkRejectedDrainKeepsServing(t *testing.T) {
 	for _, freeze := range []bool{false, true} {
@@ -1385,9 +1409,7 @@ func TestWarmIdleKeepsOpenSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn, check := resizeSession(t, s, app.Slug, 1)
-	// Parking timestamps have second precision. Allow a full idle window
-	// so the opening request unambiguously predates the parked row.
-	const timeout = time.Second
+	const timeout = 20 * time.Millisecond
 	waitResize(t, func() bool { return time.Since(s.proxy.IdleSince(app.Slug)) >= timeout })
 	w := lifecycle.NewStandalone(lifecycle.Config{HibernateTimeout: timeout}, s.manager, s.proxy, s.store, nil)
 	w.SetTryAppOperation(s.TryAcquireAppOperation)

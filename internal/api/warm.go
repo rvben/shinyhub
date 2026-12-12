@@ -24,6 +24,7 @@ func (s *Server) WarmShrink(slug string, floor int, grace time.Duration) (bool, 
 
 // WarmShrinkLocked keeps the watcher's idle decision and the drain under
 // one app operation. The caller must hold the per-slug deploy lock.
+// The result reports any parked workers, even if a later drain fails.
 func (s *Server) WarmShrinkLocked(slug string, floor int, grace time.Duration) (bool, error) {
 	app, err := s.store.GetAppBySlug(slug)
 	if err != nil {
@@ -72,7 +73,7 @@ func (s *Server) WarmShrinkLocked(slug string, floor int, grace time.Duration) (
 	for i := len(serving) - 1; i >= effectiveFloor; i-- {
 		slot := serving[i]
 		if err := s.parkReplica(app, slot, grace); err != nil {
-			return false, fmt.Errorf("warm shrink %s: replica %d: %w", slug, slot.Index, err)
+			return i < len(serving)-1, fmt.Errorf("warm shrink %s: replica %d: %w", slug, slot.Index, err)
 		}
 	}
 

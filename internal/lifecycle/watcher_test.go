@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rvben/shinyhub/internal/config"
@@ -3413,6 +3414,104 @@ func warmExpandSetup(t *testing.T, shrinkTime time.Time) (*fakeManager, *fakePro
 			return &deploy.Result{}, nil
 		})
 	return mgr, prx, st, w
+}
+
+// Start with both workers serving and let the watcher park the second.
+// Tests use a virtual clock so the whole idle window fits in one second.
+func warmParkingSetup(t *testing.T, clustered, requestDuringDrain bool) (*Watcher, *fakeProxy, *fakeStore, *int) {
+	t.Helper()
+	mgr, prx, st, w := warmExpandSetup(t, time.Now())
+	w.cfg.Clustered, w.cfg.InstanceID = clustered, "owner"
+	w.cfg.HibernateTimeout = 50 * time.Millisecond
+	w.cfg.WatchInterval = time.Second
+	slot := st.replicas[1][1]
+	slot.Status, slot.DesiredState = "running", "running"
+	mgr.entries = append(mgr.entries, &process.ProcessInfo{Slug: "warm", Index: 1, Status: process.StatusRunning})
+	expands := 0
+	w.SetWarmOps(func(string, int) (bool, error) {
+		if requestDuringDrain {
+			time.Sleep(time.Millisecond)
+			prx.seen["warm"] = time.Now()
+			time.Sleep(time.Second)
+		}
+		mgr.entries = mgr.entries[:1]
+		slot.Status, slot.DesiredState = "stopped", db.ReplicaDesiredWarm
+		slot.UpdatedAt = time.Now().Round(time.Second)
+		return true, nil
+	}, func(string) (bool, error) {
+		expands++
+		return true, nil
+	})
+	time.Sleep(100 * time.Millisecond)
+	prx.seen["warm"] = time.Now()
+	time.Sleep(100 * time.Millisecond)
+	return w, prx, st, &expands
+}
+
+func TestWarmExpandLocalRequestOrder(t *testing.T) {
+	for _, clustered := range []bool{false, true} {
+		for _, roundedUp := range []bool{false, true} {
+			t.Run(fmt.Sprintf("cluster=%t/roundedUp=%t", clustered, roundedUp), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					w, prx, st, expands := warmParkingSetup(t, clustered, false)
+					if roundedUp {
+						time.Sleep(500 * time.Millisecond)
+					}
+					w.runOnce()
+					w.runOnce()
+					if st.replicas[1][1].DesiredState != db.ReplicaDesiredWarm || *expands != 0 {
+						t.Fatalf("idle pool: expected a parked worker, got %d expansions", *expands)
+					}
+					time.Sleep(time.Millisecond)
+					prx.seen["warm"] = time.Now()
+					w.runOnce()
+					if *expands != 1 {
+						t.Fatalf("first request after parking: %d expansions, want 1", *expands)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestWarmExpandDuringDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, _, _, expands := warmParkingSetup(t, false, true)
+		w.runOnce()
+		if *expands != 1 {
+			t.Fatalf("request during drain: %d expansions, want 1", *expands)
+		}
+	})
+}
+
+func TestWarmExpandAfterOwnershipChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, prx, st, expands := warmParkingSetup(t, true, false)
+		ctx, cancel := context.WithCancel(t.Context())
+		go w.Start(ctx)
+		time.Sleep(w.cfg.WatchInterval)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if st.replicas[1][1].DesiredState != db.ReplicaDesiredWarm {
+			t.Fatal("first owner did not park a worker")
+		}
+
+		// A standby request precedes a later shrink by another owner.
+		time.Sleep(time.Millisecond)
+		prx.seen["warm"] = time.Now()
+		time.Sleep(time.Second)
+		st.replicas[1][1].UpdatedAt = time.Now().Truncate(time.Second)
+		ctx, cancel = context.WithCancel(t.Context())
+		go w.Start(ctx)
+		time.Sleep(w.cfg.WatchInterval)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if *expands != 0 {
+			t.Fatal("previous owner's cutoff triggered expansion")
+		}
+	})
 }
 
 // TestHandleWarmExpand_ActivityAfterShrinkExpands (single-node): LastSeen after
