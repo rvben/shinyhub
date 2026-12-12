@@ -20,7 +20,7 @@
 export function createGETCoalescer(fetchFn) {
   const inFlight = new Map();
 
-  return function coalescedGET(path, init = {}) {
+  function coalescedGET(path, init = {}) {
     const { signal, ...fetchInit } = init;
 
     let entry = inFlight.get(path);
@@ -42,7 +42,12 @@ export function createGETCoalescer(fetchFn) {
         (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
       );
     });
-  };
+  }
+
+  // Existing callers still own their responses. A new session must issue
+  // its own requests even when it opens the same URL before those settle.
+  coalescedGET.clear = () => inFlight.clear();
+  return coalescedGET;
 }
 
 function abortError() {

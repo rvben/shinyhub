@@ -97,3 +97,22 @@ test('a rejected underlying fetch propagates to every coalesced waiter', async (
   await assert.rejects(first, /network error/);
   await assert.rejects(second, /network error/);
 });
+
+test('a session change separates pending reads even for the same account and URL', async () => {
+  const previous = deferred(), current = deferred();
+  let calls = 0;
+  const get = createGETCoalescer(() => (++calls === 1 ? previous : current).promise);
+
+  const old = get('/api/apps');
+  get.clear();
+  const fresh = get('/api/apps');
+  assert.equal(calls, 2);
+  previous.resolve(fakeResponse(401));
+  assert.equal((await old).status, 401);
+
+  // The old request finishing must not evict the new session's pending read.
+  const sidebar = get('/api/apps');
+  assert.equal(calls, 2);
+  current.resolve(fakeResponse(200, { items: [] }));
+  for (const response of await Promise.all([fresh, sidebar])) assert.equal(response.status, 200);
+});

@@ -82,3 +82,33 @@ test('a JSON decoding failure preserves the existing list and offers a retry', a
   fixture();const {ctx,errors}=baseCtx({state:{apps:[{slug:'retained'}]},api:async()=>({ok:true,status:200,json:async()=>{throw new SyntaxError('truncated');}})});
   await mountAppsGrid(ctx);assert.match(errors.at(-1),/Refresh/);assert.equal(ctx.state.apps[0].slug,'retained');
 });
+
+for (const phase of ['fetch', 'body', 'invalid body']) {
+  test(`an old grid cannot replace or hide the new session during ${phase}`, async () => {
+    fixture();
+    const effects = [];
+    const { ctx, errors } = baseCtx({
+      state: { sessionIdentity: {} },
+      api: async () => {
+        if (phase === 'fetch') {
+          ctx.state.sessionIdentity = {};
+          return { status: 401 };
+        }
+        return { ok: true, json: async () => {
+          ctx.state.sessionIdentity = {};
+          if (phase === 'invalid body') throw new SyntaxError();
+          return [{ slug: 'old' }];
+        } };
+      },
+      onUnauthorized: () => effects.push('logout'),
+      metrics: { setTargets: targets => effects.push(targets) },
+      applyGridFilters: () => effects.push('render'),
+    });
+    const view = await mountAppsGrid(ctx);
+    // The router discards superseded mounts by unmounting their result.
+    view?.unmount();
+    assert.deepEqual(effects, []);
+    assert.deepEqual(errors, []);
+    assert.equal(document.getElementById('apps-view').hidden, false);
+  });
+}

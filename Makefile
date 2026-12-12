@@ -1050,6 +1050,7 @@ test-browser-agent-charts-e2e:
 # in both themes, desktop/compact/mobile, and expanded/collapsed/drawer states.
 test-browser-shell-e2e:
 	SHINYHUB_E2E_SHELL_ONLY=1 node scripts/dashboard-ui-browser-e2e.mjs
+	node scripts/dashboard-recovery-browser-e2e.mjs
 
 # Validate optional Prometheus alerts, including firing, recovery and idle cases.
 # A local promtool takes precedence; CI uses the pinned official image.

@@ -24,13 +24,19 @@ export async function mountAppsGrid(ctx) {
   const showError = typeof ctx.showError === 'function' ? ctx.showError : () => {};
   const loadFailed = 'Could not load apps. Check your connection and use Refresh to retry.';
 
+  // A sign-in can mount this same grid while the old mount is pending.
+  // Leave no stale view for the router to unmount over its replacement.
+  const session = ctx.state.sessionIdentity;
+  const current = () => session === ctx.state.sessionIdentity;
   let resp;
   try {
     resp = await ctx.api('/api/apps');
   } catch {
+    if (!current()) return;
     showError(loadFailed);
     return viewObject();
   }
+  if (!current()) return;
   if (resp.status === 401) { ctx.onUnauthorized(); return viewObject(); }
   if (!resp.ok) { showError(loadFailed); return viewObject(); }
   let gridBody;
@@ -38,9 +44,11 @@ export async function mountAppsGrid(ctx) {
     gridBody = await resp.json();
     if (!Array.isArray(gridBody) && !Array.isArray(gridBody?.items)) throw new Error('Invalid app list');
   } catch {
+    if (!current()) return;
     showError(loadFailed);
     return viewObject();
   }
+  if (!current()) return;
   // Standard {items,...} list envelope; tolerate a bare array for resilience.
   const apps = Array.isArray(gridBody) ? gridBody : gridBody.items;
   showError('');

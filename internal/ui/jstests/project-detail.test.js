@@ -175,3 +175,43 @@ test('global New app triggers do not pass their click event as a project slug', 
   assert.match(appSource, /emptyStateCTA\.addEventListener\('click', \(\) => openNewAppModal\(\)\)/);
   assert.match(appSource, /CustomEvent\('shinyhub:apps-reloaded'\)/);
 });
+
+test('a late project response cannot sign out or hide a replacement session', async () => {
+  fixture();
+  const effects = [];
+  const ctx = {
+    state: { sessionIdentity: {}, user: { role: 'admin' } },
+    api: async path => path === '/api/projects' ? { status: 401 } : ok([]),
+    metrics: { setTargets: targets => effects.push(targets) },
+    onUnauthorized: () => effects.push('logout'),
+    updateActiveNav() {},
+  };
+  const pending = mountProjectDetail(ctx)({ slug: 'analytics' });
+  ctx.state.sessionIdentity = {};
+  const view = await pending;
+  view?.unmount();
+  assert.deepEqual(effects, []);
+  assert.equal(document.getElementById('project-detail-view').hidden, false);
+});
+
+test('a failed project load cannot reveal the previous session header', async () => {
+  fixture();
+  const ctx = {
+    state: { sessionIdentity: {}, user: { role: 'admin' } },
+    api: async path => path === '/api/projects'
+      ? ok([{ slug: 'analytics', name: 'Reports', description: 'Account data', icon_emoji: '📊' }])
+      : ok([]),
+    metrics: { setTargets() {} }, updateActiveNav() {},
+  };
+  const mount = mountProjectDetail(ctx);
+  const old = await mount({ slug: 'analytics' });
+  assert.equal(document.getElementById('project-detail-heading').textContent, 'Reports');
+  ctx.state.sessionIdentity = {};
+  old.unmount();
+  ctx.api = async () => ({ status: 403, ok: false });
+  const next = await mount({ slug: 'analytics' });
+  for (const field of ['heading', 'breadcrumb', 'description', 'count', 'icon', 'slug']) {
+    assert.doesNotMatch(document.getElementById('project-detail-' + field).textContent, /Reports|Account data|📊|0 apps|analytics/);
+  }
+  next.unmount();
+});

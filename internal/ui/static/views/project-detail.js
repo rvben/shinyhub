@@ -70,10 +70,21 @@ export function mountProjectDetail(ctx) {
     const refresh = document.getElementById('project-detail-refresh');
     const list = createListState({content:grid,loading,error,empty,busy:view});
     const requestedSlug = String(params && params.slug || '');
+    const session = ctx.state.sessionIdentity;
     let disposed = false;
+    const active = () => !disposed && session === ctx.state.sessionIdentity;
     let currentModel = null;
     let loadVersion = 0;
 
+    // A new mount has no verified project metadata until both reads finish.
+    heading.textContent = 'Project';
+    breadcrumb.textContent = 'Project';
+    slugEl.textContent = '';
+    description.textContent = '';
+    description.hidden = true;
+    count.textContent = '';
+    icon.replaceChildren();
+    icon.hidden = true;
     view.hidden = false;
     ctx.updateActiveNav(location.pathname);
     const role = ctx.state.user && ctx.state.user.role;
@@ -86,20 +97,22 @@ export function mountProjectDetail(ctx) {
     emptyAdd.hidden = true;
 
     const openEditor = () => {
-      if (!currentModel) return;
+      if (!active() || !currentModel) return;
       ctx.openProjectEditModal({
         project: currentModel.slug,
         name: currentModel.name,
         iconEmoji: currentModel.iconEmoji,
       });
     };
-    const openCreator = () => ctx.openNewAppModal(requestedSlug);
+    const openCreator = () => { if (active()) ctx.openNewAppModal(requestedSlug); };
     edit.addEventListener('click', openEditor);
     add.addEventListener('click', openCreator);
     emptyAdd.addEventListener('click', openCreator);
 
     async function load({ announce = false } = {}) {
+      if (!active()) return;
       const version = ++loadVersion;
+      const current = () => active() && version === loadVersion;
       list.pending({retain:!!currentModel,clearError:true,message:announce ? 'Refreshing project…' : 'Loading project…'});
       loading.hidden = false;
       empty.hidden = true;
@@ -114,12 +127,12 @@ export function mountProjectDetail(ctx) {
           ctx.api('/api/apps'),
         ]);
       } catch {
-        if (!disposed && version === loadVersion) showError('Could not load this project. Check your connection and try again.');
+        if (current()) showError('Could not load this project. Check your connection and try again.');
         return;
       } finally {
-        if (!disposed && version === loadVersion) refresh.disabled = false;
+        if (current()) refresh.disabled = false;
       }
-      if (disposed || version !== loadVersion) return;
+      if (!current()) return;
       if (projectResponse.status === 401 || appsResponse.status === 401) {
         ctx.onUnauthorized();
         return;
@@ -137,10 +150,10 @@ export function mountProjectDetail(ctx) {
           appsResponse.json(),
         ]);
       } catch {
-        showError('Could not read the project response. Refresh to try again.');
+        if (current()) showError('Could not read the project response. Refresh to try again.');
         return;
       }
-      if (disposed || version !== loadVersion) return;
+      if (!current()) return;
       const project = listItems(projectBody).find((item) => item && item.slug === requestedSlug);
       const model = projectDetailModel(project, listItems(appsBody));
       list.finish();
@@ -217,13 +230,16 @@ export function mountProjectDetail(ctx) {
       title: heading.textContent || 'Project',
       unmount() {
         disposed = true;
-        view.hidden = true;
         edit.removeEventListener('click', openEditor);
         add.removeEventListener('click', openCreator);
         emptyAdd.removeEventListener('click', openCreator);
         refresh.removeEventListener('click', refreshClick);
         document.removeEventListener('shinyhub:mutated', mutation);
         document.removeEventListener('shinyhub:apps-reloaded', appsReloaded);
+        // A superseded mount owns its listeners, but the new session
+        // owns the shared view and metrics targets.
+        if (session !== ctx.state.sessionIdentity) return;
+        view.hidden = true;
         ctx.metrics.setTargets([]);
       },
     };

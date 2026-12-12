@@ -130,7 +130,9 @@ test('tabbing away dismisses a menu without pulling focus back', () => {
 test('session changes gate Administration and personal tokens independently', () => {
   const { dom, doc } = setup();
   const source = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+  let fleet;
   const ctx = { document: doc, Event: dom.window.Event, state: {}, renderIdentity() {}, syncSidebar() {},
+    renderFleetHealth(value) { fleet = value; },
     isOperatorRole: user => ['admin', 'publisher'].includes(user.role), appIsolationBanner: null,
     newAppButton: doc.getElementById('new-app'), newTokenButton: null, cliConnectPanel: null,
     tabAudit: doc.getElementById('tab-audit'), tabUsers: doc.getElementById('tab-users'), tabWorkers: doc.getElementById('tab-workers'),
@@ -145,7 +147,9 @@ test('session changes gate Administration and personal tokens independently', ()
     [{user:{role:'viewer',can_manage_self:false}}, false, false, false, false],
     [{user:{role:'viewer'}}, false, true, false, false],
   ]) {
+    fleet = 'incident';
     ctx.applySessionCapabilities(payload);
+    assert.equal(fleet, payload.user.role === 'admin' ? 'incident' : null);
     assert.equal(!doc.getElementById('administration-nav').hidden, admin);
     assert.equal(!doc.getElementById('account-tokens-link').hidden, tokens);
     assert.equal(!ctx.tabUsers.hidden, payload.user.role === 'admin');

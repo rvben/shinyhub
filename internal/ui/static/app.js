@@ -1054,6 +1054,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function showLoggedOut() {
     sessionVersion += 1;
+    bootPrefetch.discard();
+    coalescedGET.clear();
+    projectRows.clear();
+    document.getElementById('project-slugs')?.replaceChildren();
+    if (!projectEditModal.hidden) {
+      projectEditModal.hidden = true;
+      modalTrap(projectEditModal).release();
+    }
     resetDeployModal();
     state.sessionIdentity = {};
     closeNewTokenModal(true);
@@ -1064,6 +1072,9 @@ document.addEventListener('DOMContentLoaded', () => {
     closeLogs();
     metrics.setTargets([]);
     state.user = null;
+    renderFleetHealth(null);
+    appGrid.removeAttribute('aria-busy');
+    resetRefreshButton();
     router.reset();
     detailApp = null;
     appContextNavigation?.clear();
@@ -1121,6 +1132,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // control. Updating identity must never reset an operator's open work.
   function applySessionCapabilities(payload) {
     state.user = payload.user;
+    if (payload.user.role !== 'admin') renderFleetHealth(null);
     state.canCreateApps = !!payload.can_create_apps;
     state.canManageApps = !!payload.can_manage_apps;
     state.canReadAudit = !!payload.can_read_audit;
@@ -1430,39 +1442,46 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function loadFleetHealth() {
-    if (!fleetHealthEl) return;
-    // Admin-only aggregate; hide for non-admins (the API would 403 anyway).
-    if (!state.user || state.user.role !== 'admin') {
-      fleetHealthEl.hidden = true;
-      return;
-    }
+    if (!fleetHealthEl || state.user?.role !== 'admin') return;
+    const session = state.sessionIdentity;
+    const current = () => state.sessionIdentity === session && state.user?.role === 'admin';
+    const unavailable = reason => {
+      if (current()) renderFleetHealth(summariseFleetHealth({ complete: false, unavailable_components: [reason] }));
+    };
     let resp;
     try {
       resp = await api('/api/fleet/health');
     } catch {
-      renderFleetHealth(summariseFleetHealth({ complete: false, unavailable_components: ['fleet health request'] }));
+      unavailable('fleet health request');
       return;
     }
+    if (!current()) return;
     if (resp.status === 401) { await handleUnauthorized(); return; }
     if (!resp.ok) {
-      renderFleetHealth(summariseFleetHealth({ complete: false, unavailable_components: [`fleet health HTTP ${resp.status}`] }));
+      unavailable(`fleet health HTTP ${resp.status}`);
       return;
     }
     let body;
     try {
       body = await resp.json();
     } catch {
-      renderFleetHealth(summariseFleetHealth({ complete: false, unavailable_components: ['invalid fleet health response'] }));
+      unavailable('invalid fleet health response');
       return;
     }
-    renderFleetHealth(summariseFleetHealth(body));
+    if (current()) renderFleetHealth(summariseFleetHealth(body));
   }
 
   function renderFleetHealth(s) {
     if (!fleetHealthEl) return;
     // App readiness is reported by the list's status counts. This aggregate
     // banner is reserved for incidents, not a blanket claim that every app is ready.
-    if (s.statusLabel === 'healthy') { fleetHealthEl.hidden = true; return; }
+    if (!s || s.statusLabel === 'healthy') {
+      fleetHealthEl.hidden = true;
+      fleetHealthEl.textContent = '';
+      fleetHealthEl.removeAttribute('title');
+      fleetHealthEl.setAttribute('aria-label', 'Fleet health');
+      return;
+    }
     fleetHealthEl.textContent = '';
     fleetHealthEl.className = `fleet-health fleet-health-${s.statusClass}`;
 
@@ -1538,8 +1557,9 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       response = await api('/api/apps');
     } catch {
+      if (version !== sessionVersion) return;
       clearGridLoading();
-      if (version === sessionVersion) setError(appError, 'Could not refresh apps. Check your connection and use Refresh to retry.');
+      setError(appError, 'Could not refresh apps. Check your connection and use Refresh to retry.');
       return;
     }
     if (version !== sessionVersion) return;
@@ -1562,6 +1582,7 @@ document.addEventListener('DOMContentLoaded', () => {
         gridBody = await response.json();
         if (!Array.isArray(gridBody) && !Array.isArray(gridBody?.items)) throw new Error('Invalid app list');
       } catch {
+        if (version !== sessionVersion) return;
         clearGridLoading();
         setError(appError, 'Could not read the app list. Use Refresh to retry.');
         return;
@@ -1602,6 +1623,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // and a typed project slug still works without it, so a projects fetch that
   // fails must not block creating or editing an app.
   async function populateProjectDatalist() {
+    const session = state.sessionIdentity;
     const list = document.getElementById('project-slugs');
     let projects = [];
     try {
@@ -1612,6 +1634,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch {
       return;
     }
+    if (session !== state.sessionIdentity) return;
     projectRows.clear();
     for (const p of projects) {
       if (p && p.slug) projectRows.set(p.slug, p);
@@ -1637,7 +1660,11 @@ document.addEventListener('DOMContentLoaded', () => {
     modal.removeAttribute('aria-busy');
     // A row may be missing if the modal is opened before the first projects
     // fetch, or if the project was created on another tab. Refetch once.
-    if (!projectRows.has(group.project)) await populateProjectDatalist();
+    if (!projectRows.has(group.project)) {
+      const session = state.sessionIdentity;
+      await populateProjectDatalist();
+      if (session !== state.sessionIdentity) return;
+    }
     const row = projectRows.get(group.project);
     modal.dataset.slug = group.project;
     document.getElementById('project-edit-slug').textContent = group.project;
@@ -1659,6 +1686,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function saveProjectEdit() {
+    const session = state.sessionIdentity;
     const modal = document.getElementById('project-edit-modal');
     if (projectEditSave.disabled) return;
     const slug = modal.dataset.slug;
@@ -1680,39 +1708,30 @@ document.addEventListener('DOMContentLoaded', () => {
         body: JSON.stringify(body),
       });
     } catch {
-      setError(document.getElementById('project-edit-error'), 'Could not reach the server. Check your connection and try again.');
-      projectEditSave.disabled = false;
-      projectEditSave.textContent = 'Save';
-      projectEditCancel.disabled = false;
-      modal.removeAttribute('aria-busy');
+      if (session === state.sessionIdentity) {
+        setError(document.getElementById('project-edit-error'), 'Could not reach the server. Check your connection and try again.');
+      }
       return;
+    } finally {
+      if (session === state.sessionIdentity) {
+        projectEditSave.disabled = false;
+        projectEditSave.textContent = 'Save';
+        projectEditCancel.disabled = false;
+        modal.removeAttribute('aria-busy');
+      }
     }
-    if (resp.status === 401) {
-      projectEditSave.disabled = false;
-      projectEditSave.textContent = 'Save';
-      projectEditCancel.disabled = false;
-      modal.removeAttribute('aria-busy');
-      await handleUnauthorized();
-      return;
-    }
+    if (session !== state.sessionIdentity) return;
+    if (resp.status === 401) { await handleUnauthorized(); return; }
     if (!resp.ok) {
       setError(document.getElementById('project-edit-error'), 'Could not save the project. Check the name and icon and try again.');
-      projectEditSave.disabled = false;
-      projectEditSave.textContent = 'Save';
-      projectEditCancel.disabled = false;
-      modal.removeAttribute('aria-busy');
       return;
     }
-    projectEditSave.disabled = false;
-    projectEditSave.textContent = 'Save';
-    projectEditCancel.disabled = false;
-    modal.removeAttribute('aria-busy');
     modal.hidden = true;
     modalTrap(modal).release();
     // Refetch rather than patching state in place: the grid, the sidebar and
     // the datalist all carry a copy of the display metadata.
     await loadApps();
-    populateProjectDatalist();
+    if (session === state.sessionIdentity) populateProjectDatalist();
   }
 
   // syncSidebar renders the management quick-switch list from the FULL app
@@ -6285,14 +6304,19 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  function resetRefreshButton() {
+    refreshButton.disabled = false;
+    refreshButton.textContent = 'Refresh';
+  }
+
   refreshButton.addEventListener('click', async () => {
+    const version = sessionVersion;
     refreshButton.disabled = true;
     refreshButton.textContent = 'Refreshing…';
     try {
       await loadApps();
     } finally {
-      refreshButton.disabled = false;
-      refreshButton.textContent = 'Refresh';
+      if (version === sessionVersion) resetRefreshButton();
     }
   });
 
