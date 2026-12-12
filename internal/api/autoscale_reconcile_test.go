@@ -307,6 +307,9 @@ func assertAutoscaleReplicaCounts(t *testing.T, event db.AuditEvent, before, des
 
 func TestAutoscaleAuditAfterOneDrain(t *testing.T) {
 	s, app := newAutoscaleScanPool(t, 5)
+	t.Cleanup(s.Close)
+	victim := app.Replicas - 1
+	startIdleWorker(t, s, app, victim)
 	if err := s.store.SetAppAutoscale(db.SetAppAutoscaleParams{
 		AppID: app.ID, Enabled: true, MinReplicas: 1, MaxReplicas: 8, Target: 0.8,
 	}); err != nil {
@@ -315,6 +318,9 @@ func TestAutoscaleAuditAfterOneDrain(t *testing.T) {
 	runAutoscaleScan(t, s, nil)
 	if got := autoscaleSnapshot(t, s, app.ID); got.Replicas != 4 {
 		t.Fatalf("replicas after one drain = %d, want 4", got.Replicas)
+	}
+	if _, ok := s.manager.GetReplica(app.Slug, victim); ok {
+		t.Fatal("drained worker is still registered")
 	}
 	event, found, err := s.store.LatestAutoscaleEvent(app.Slug)
 	if err != nil || !found || event.Action != autoscale.ActionScaleDown {

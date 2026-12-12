@@ -244,8 +244,7 @@ func TestScheduledRollCPUBlockDefersWithoutLosingWorkersAndRetries(t *testing.T)
 	t.Cleanup(func() { _ = srv.manager.StopAll() })
 	srv.SetHostCapacity(1, "config", 65536, "config")
 	srv.deployReplica = successfulActivationTestDeployer(t, srv, app, 21700)
-	// A stop/retry lifecycle requires a worker owned by this manager, not the
-	// generic scale fixture's PID 1000, which may belong to a CI host process.
+	// The stop and retry must exercise a worker owned by this manager.
 	current, err := srv.store.GetServingDeployment(app.ID)
 	if err != nil {
 		t.Fatal(err)

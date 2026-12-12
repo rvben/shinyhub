@@ -166,7 +166,7 @@ func TestPatchReplicaGrowthAndCapPreserveLiveSession(t *testing.T) {
 		t.Fatal("cap-only edit restarted the pool")
 	}
 	rows, err := s.store.ListReplicas(app.ID)
-	if err != nil || len(rows) != 3 || rows[0].PID == nil || *rows[0].PID != 1000 {
+	if err != nil || len(rows) != 3 || rows[0].PID == nil || *rows[0].PID != scaleFixturePIDBase {
 		t.Fatalf("existing replica row replaced: %v %v", rows, err)
 	}
 }

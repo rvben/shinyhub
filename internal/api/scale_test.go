@@ -62,7 +62,12 @@ func (r *stopFailRuntime) HostPreparesDeps() bool    { return false }
 func (r *stopFailRuntime) AppBindHost() string       { return "127.0.0.1" }
 func (r *stopFailRuntime) HostProvidesAppData() bool { return false }
 
-// newScaleTestServer seeds an in-memory store with one admin user, a running
+// A synthetic native row can reach process recovery when the manager has
+// no worker. Keep these IDs outside the host PID range so an unrelated
+// process cannot make a fixture appear to have a live owner.
+const scaleFixturePIDBase = 99_999_999
+
+// newScaleTestServer seeds a test store with one admin user, a running
 // app at the given replica count, a promoted deployment, and one running
 // replica row per index. It returns the server and the app. The server is
 // wired with a real native process manager and proxy so scale operations
@@ -96,7 +101,7 @@ func newScaleTestServer(t *testing.T, slug string, replicas int, cfg *config.Con
 	}
 	depID := dep.ID
 	for i := 0; i < replicas; i++ {
-		pid, port := 1000+i, 9000+i
+		pid, port := scaleFixturePIDBase+i, 9000+i
 		if err := store.UpsertReplica(db.UpsertReplicaParams{
 			AppID:        app.ID,
 			Index:        i,
