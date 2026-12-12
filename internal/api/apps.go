@@ -245,6 +245,7 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, "failed to load producer compatibility state", err)
 		return
 	}
+	isolation := s.displayWorkerModes(apps)
 	disp := s.loadProjectDisplay()
 	for _, a := range apps {
 		producer := producerByApp[a.ID]
@@ -255,7 +256,7 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		a.CompatibilityQuarantined = repairByApp[a.ID] || a.ProducerRepairRequired || len(producer.RunningProducers) > 0
 		repair := repairByApp[a.ID]
 		a.DeploymentRepairRequired = &repair
-		s.decorateApp(a)
+		s.decorateAppWithIsolation(a, isolation[a.ID])
 		if u.IsServiceAccount() {
 			a.CanManage = canManageApp(u, a)
 		} else if isPrivilegedAppOperator(u) {
@@ -640,7 +641,8 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	resourceRevision := appResourceRevision(app)
 	// Same derived fields the list payload carries, so the detail header agrees
 	// with the card.
-	s.decorateApp(app)
+	servingMode, _ := s.servingIsolation(app)
+	s.decorateAppWithIsolation(app, servingMode)
 	app.ProjectName, app.ProjectIconEmoji = s.loadProjectDisplay().decorate(app.ProjectSlug)
 
 	replicas, err := s.store.ListReplicas(app.ID)
@@ -805,7 +807,7 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 		"replicas_status":                     replicas,
 		"effective_max_sessions_per_replica":  effectiveCap,
 		"effective_autoscale_target":          effectiveTarget,
-		"effective_autoscale_max_replicas":    s.effectiveAutoscaleMaxReplicas(app),
+		"effective_autoscale_max_replicas":    s.effectiveAutoscaleMaxReplicas(app, servingMode),
 		"effective_hibernate_timeout_minutes": app.EffectiveHibernateTimeoutMinutes,
 		"redeploy_in_flight":                  s.isRedeployInFlight(slug),
 		"can_manage":                          canManage,
@@ -6100,16 +6102,15 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	resp := s.buildAppMetrics(slug, app)
+	resp := s.buildAppMetrics(app)
 	if app.AutoscaleEnabled && resp.WorkerIsolation == "" {
 		resp.AutoscaleActiveSessions = s.autoscaleActiveSessions(slug, app.ID)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) effectiveAutoscaleMaxReplicas(app *db.App) int {
-	mode, err := s.servingIsolation(app)
-	if err != nil || mode != "multiplex" {
+func (s *Server) effectiveAutoscaleMaxReplicas(app *db.App, servingMode string) int {
+	if servingMode != "multiplex" {
 		return 0
 	}
 	maximum := app.AutoscaleMaxReplicas
@@ -6158,42 +6159,78 @@ func (s *Server) autoscaleActiveSessions(slug string, appID int64) *int64 {
 	return sumAutoscaleSessionCounts(s.proxy.ReplicaSessionCounts(slug))
 }
 
-// buildAppMetrics computes the live metrics envelope for one app: per-replica
-// status/CPU/RAM/sessions sampled from the manager, the top-level rollup, the DB
-// lost-status overlay, and the autoscale status. Shared by the single-app
-// (GET /api/apps/{slug}/metrics) and batch (GET /api/apps/metrics) handlers so
-// both report identical shapes.
-// buildAppMetrics assembles one app's live metrics, fetching its DB replicas
-// and latest autoscale event itself. Used by the single-app metrics endpoint;
-// the batch endpoint prefetches those in bulk and calls buildAppMetricsFrom.
-func (s *Server) buildAppMetrics(slug string, app *db.App) metricsResponse {
+// Capture each live pool once so the slot measurements and rendered rows
+// refer to the same snapshot. Multiplex apps need no generation lookup.
+type elasticMetrics struct {
+	pool  proxy.ElasticPoolSnapshot
+	slots map[int]db.DeploymentReplicaMetrics
+}
+
+func (s *Server) elasticMetricsForApps(apps []*db.App) map[int64]*elasticMetrics {
+	if s.proxy == nil {
+		return nil
+	}
+	var ids []int64
+	pools := make(map[int64]*elasticMetrics)
+	for _, app := range apps {
+		if snap, ok := s.proxy.ElasticWorkersSnapshot(app.Slug); ok {
+			pools[app.ID] = &elasticMetrics{pool: snap}
+			ids = append(ids, app.ID)
+		}
+	}
+	slots, err := s.store.DeploymentReplicaMetricsForApps(ids)
+	if err != nil {
+		// Peak RSS and generation are optional. The proxy still knows the
+		// active slots and session counts when the ledger is unavailable.
+		slog.Warn("elastic worker metrics query", "err", err)
+		return pools
+	}
+	for id, pool := range pools {
+		pool.slots = slots[id]
+	}
+	return pools
+}
+
+type appMetricsInputs struct {
+	replicas       []*db.Replica
+	servingMode    string
+	elastic        *elasticMetrics
+	autoscaleEvent db.AuditEvent
+	autoscaleFound bool
+}
+
+func (s *Server) buildAppMetrics(app *db.App) metricsResponse {
 	dbReplicas, _ := s.store.ListReplicas(app.ID)
-	ev, found, err := s.store.LatestAutoscaleEvent(slug)
+	ev, found, err := s.store.LatestAutoscaleEvent(app.Slug)
 	if err != nil {
 		slog.Warn("autoscale status metrics query", "err", err)
 	}
-	return s.buildAppMetricsFrom(slug, app, dbReplicas, ev, found)
+	mode, _ := s.servingIsolation(app)
+	pools := s.elasticMetricsForApps([]*db.App{app})
+	return s.buildAppMetricsFrom(app, appMetricsInputs{
+		replicas: dbReplicas, servingMode: mode, elastic: pools[app.ID],
+		autoscaleEvent: ev, autoscaleFound: found,
+	})
 }
 
-// buildAppMetricsFrom builds an app's live metrics from prefetched DB replicas
-// and autoscale event, plus in-memory proxy/manager/sampler state. Splitting
-// the DB reads out lets handleBatchMetrics fetch them for all cards in a few
-// queries instead of three per card.
-func (s *Server) buildAppMetricsFrom(slug string, app *db.App, dbReplicas []*db.Replica, autoscaleEvent db.AuditEvent, autoscaleFound bool) metricsResponse {
+// buildAppMetricsFrom merges prefetched database and pool observations with
+// live process measurements for both the detail view and dashboard cards.
+func (s *Server) buildAppMetricsFrom(app *db.App, in appMetricsInputs) metricsResponse {
+	slug, dbReplicas := app.Slug, in.replicas
 	// Work on a copy: batch metrics receives the same app pointers other handler
 	// code may still use, and observational decoration must stay request-local.
 	observedApp := *app
-	s.decorateApp(&observedApp)
+	s.decorateAppWithIsolation(&observedApp, in.servingMode)
 	resp := metricsResponse{
 		GeneratedAt:                   time.Now().UTC(),
 		Status:                        app.Status,
 		DesiredStatus:                 app.Status,
-		Deploying:                     s.appDeploying(app),
+		Deploying:                     observedApp.Deploying,
 		LastDeploymentStatus:          app.LastDeploymentStatus,
 		ReplicasDesired:               app.Replicas,
 		SessionsCeiling:               observedApp.SessionsCeiling,
 		Replicas:                      []replicaMetrics{},
-		EffectiveAutoscaleMaxReplicas: s.effectiveAutoscaleMaxReplicas(app),
+		EffectiveAutoscaleMaxReplicas: s.effectiveAutoscaleMaxReplicas(app, in.servingMode),
 	}
 	if observedApp.EffectiveWorkerIsolation != "multiplex" {
 		resp.WorkerIsolation = observedApp.EffectiveWorkerIsolation
@@ -6317,45 +6354,38 @@ func (s *Server) buildAppMetricsFrom(slug string, app *db.App, dbReplicas []*db.
 	// leftovers for terminated slots are dropped (elastic slot IDs are never
 	// reused, so they would otherwise accumulate forever under worker churn).
 	// sessions_cap becomes the per-worker cap: ceiling = max_workers x cap.
-	elastic := false
-	if s.proxy != nil {
-		if snap, ok := s.proxy.ElasticWorkersSnapshot(slug); ok {
-			elastic = true
-			resp.EffectiveAutoscaleMaxReplicas = 0
-			resp.SessionsCap = snap.SessionsPerWorker
-			resp.WorkerIsolation = snap.Mode
-			resp.MaxWorkers = snap.MaxWorkers
-			managerRow := make(map[int]replicaMetrics, len(resp.Replicas))
-			for _, rm := range resp.Replicas {
-				managerRow[rm.Index] = rm
-			}
-			generationRows, _ := s.store.ListDeploymentReplicas(app.ID)
-			generationByIndex := make(map[int]*db.DeploymentReplica, len(generationRows))
-			for _, row := range generationRows {
-				generationByIndex[row.Index] = row
-			}
-			rows := make([]replicaMetrics, 0, len(snap.Workers))
-			for _, w := range snap.Workers {
-				rm, tracked := managerRow[w.SlotID]
-				if !tracked {
-					rm = replicaMetrics{Index: w.SlotID, DesiredState: "running"}
-				}
-				if row := generationByIndex[w.SlotID]; row != nil {
-					rm.DataGeneration = row.DataGeneration
-					rm.StartupPeakRSSBytes = row.StartupPeakRSSBytes
-				}
-				rm.Sessions = int64(w.Sessions)
-				// The manager tracks process health; the proxy tracks routing.
-				// Transitional routing states the manager cannot see (booting
-				// before the process exists, draining) win the display;
-				// otherwise the manager's health view stands.
-				if w.Status != "running" || !tracked {
-					rm.Status = w.Status
-				}
-				rows = append(rows, rm)
-			}
-			resp.Replicas = rows // snapshot order: sorted by slot
+	elastic := in.elastic != nil
+	if elastic {
+		snap := in.elastic.pool
+		resp.EffectiveAutoscaleMaxReplicas = 0
+		resp.SessionsCap = snap.SessionsPerWorker
+		resp.WorkerIsolation = snap.Mode
+		resp.MaxWorkers = snap.MaxWorkers
+		managerRow := make(map[int]replicaMetrics, len(resp.Replicas))
+		for _, rm := range resp.Replicas {
+			managerRow[rm.Index] = rm
 		}
+		rows := make([]replicaMetrics, 0, len(snap.Workers))
+		for _, w := range snap.Workers {
+			rm, tracked := managerRow[w.SlotID]
+			if !tracked {
+				rm = replicaMetrics{Index: w.SlotID, DesiredState: "running"}
+			}
+			if row, ok := in.elastic.slots[w.SlotID]; ok {
+				rm.DataGeneration = row.DataGeneration
+				rm.StartupPeakRSSBytes = row.StartupPeakRSSBytes
+			}
+			rm.Sessions = int64(w.Sessions)
+			// The manager tracks process health; the proxy tracks routing.
+			// Transitional routing states the manager cannot see (booting
+			// before the process exists, draining) win the display;
+			// otherwise the manager's health view stands.
+			if w.Status != "running" || !tracked {
+				rm.Status = w.Status
+			}
+			rows = append(rows, rm)
+		}
+		resp.Replicas = rows // snapshot order: sorted by slot
 	}
 
 	// Overlay DB lost-status onto the live, manager-sourced replica list. "lost"
@@ -6443,7 +6473,7 @@ func (s *Server) buildAppMetricsFrom(slug string, app *db.App, dbReplicas []*db.
 	resp.DesiredStatus = observedApp.DesiredStatus
 	resp.ReplicasRunning = observedApp.ReplicasRunning
 
-	metricsAS := buildAutoscaleStatus(autoscaleEvent, autoscaleFound, s.cfg.Runtime.Autoscale.Cooldown)
+	metricsAS := buildAutoscaleStatus(in.autoscaleEvent, in.autoscaleFound, s.cfg.Runtime.Autoscale.Cooldown)
 	resp.AutoscaleStatus = &metricsAS
 
 	return resp
@@ -6536,8 +6566,7 @@ func (s *Server) handleBatchMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Batch the two per-card DB reads (replicas, latest autoscale event) so the
-	// whole poll costs a few queries instead of three per card.
+	// Prefetch each data set once for the visible cards.
 	appIDs := make([]int64, 0, len(apps))
 	slugs := make([]string, 0, len(apps))
 	for _, app := range apps {
@@ -6555,10 +6584,16 @@ func (s *Server) handleBatchMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	isolation := s.displayWorkerModes(apps)
+	pools := s.elasticMetricsForApps(apps)
+
 	out := make(map[string]metricsResponse, len(apps))
 	for _, app := range apps {
 		ev, found := autoscaleBySlug[app.Slug]
-		resp := s.buildAppMetricsFrom(app.Slug, app, replicasByApp[app.ID], ev, found)
+		resp := s.buildAppMetricsFrom(app, appMetricsInputs{
+			replicas: replicasByApp[app.ID], servingMode: isolation[app.ID], elastic: pools[app.ID],
+			autoscaleEvent: ev, autoscaleFound: found,
+		})
 		// The detail page opts in for this live signal. Avoid a fleet DB query
 		// per card on the apps grid's ordinary batch poll.
 		if len(apps) == 1 && app.AutoscaleEnabled && resp.WorkerIsolation == "" && r.URL.Query().Get("autoscale_load") == "1" {

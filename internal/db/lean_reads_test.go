@@ -149,6 +149,10 @@ func TestServingWorkerIsolationMatchesTwoReadResolver(t *testing.T) {
 				probe.WorkerIsolation = desired
 				got, gotErr := s.ServingWorkerIsolation(&probe, def)
 				oracle, oracleErr := db.ResolveServingWorkerIsolation(s, &probe, def)
+				batch, err := s.ServingWorkerIsolationForApps([]*db.App{other, &probe}, def)
+				if err != nil || len(batch) != 2 || batch[probe.ID] != oracle {
+					t.Fatalf("%s (desired=%q default=%q): batch %v/%v, two-read resolver %q/%v", step, desired, def, batch, err, oracle, oracleErr)
+				}
 				if got != oracle || (gotErr == nil) != (oracleErr == nil) {
 					t.Fatalf("%s (desired=%q default=%q): got %q/%v, two-read resolver %q/%v",
 						step, desired, def, got, gotErr, oracle, oracleErr)
@@ -174,6 +178,14 @@ func TestServingWorkerIsolationMatchesTwoReadResolver(t *testing.T) {
 			t.Fatal(err)
 		}
 		return dep
+	}
+
+	valid, invalid := *app, *other
+	valid.WorkerIsolation = "per_session"
+	invalid.WorkerIsolation = "unknown"
+	modes, err := s.ServingWorkerIsolationForApps([]*db.App{&valid, &invalid}, "grouped")
+	if err == nil || len(modes) != 1 || modes[app.ID] != "per_session" {
+		t.Fatalf("invalid policy should preserve other apps: %v, %v", modes, err)
 	}
 
 	compare("no deployment", "grouped")

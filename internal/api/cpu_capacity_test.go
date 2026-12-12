@@ -6,7 +6,6 @@ import (
 
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
-	"github.com/rvben/shinyhub/internal/dbtest"
 	"github.com/rvben/shinyhub/internal/history"
 )
 
@@ -65,9 +64,9 @@ func TestEffectiveAutoscaleMaxReplicas(t *testing.T) {
 		{"no app maximum", 16, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Server{cfg: &config.Config{Runtime: config.RuntimeConfig{MaxReplicas: tc.runtimeMax}}, store: dbtest.New(t)}
+			s := &Server{cfg: &config.Config{Runtime: config.RuntimeConfig{MaxReplicas: tc.runtimeMax}}}
 			app := &db.App{AutoscaleMaxReplicas: tc.appMax}
-			if got := s.effectiveAutoscaleMaxReplicas(app); got != tc.want {
+			if got := s.effectiveAutoscaleMaxReplicas(app, "multiplex"); got != tc.want {
 				t.Fatalf("effective maximum = %d, want %d", got, tc.want)
 			}
 		})
@@ -79,7 +78,7 @@ func TestMetricsWorkerIsolationBeforePoolExists(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s := &Server{cfg: &config.Config{Runtime: config.RuntimeConfig{DefaultWorkerIsolation: mode}}}
 			app := &db.App{Slug: "app", Status: "stopped", WorkerMaxWorkers: 12, AutoscaleMaxReplicas: 8}
-			resp := s.buildAppMetricsFrom("app", app, nil, db.AuditEvent{}, false)
+			resp := s.buildAppMetricsFrom(app, appMetricsInputs{})
 			if resp.WorkerIsolation != mode || resp.MaxWorkers != 12 {
 				t.Fatalf("isolation/max workers = %q/%d, want %s/12", resp.WorkerIsolation, resp.MaxWorkers, mode)
 			}

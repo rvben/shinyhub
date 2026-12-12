@@ -349,15 +349,31 @@ func (s *Server) appDeploying(app *db.App) bool {
 	return app.LastDeploymentStatus == db.DeploymentPending && s.DeployInFlight(app.Slug)
 }
 
+// displayWorkerModes preserves the single-app display fallback when a
+// policy cannot be read. An unresolved mode leaves autoscale capacity
+// unavailable and lets the card display its configured isolation.
+func (s *Server) displayWorkerModes(apps []*db.App) map[int64]string {
+	modes, err := s.store.ServingWorkerIsolationForApps(apps, s.cfg.Runtime.DefaultWorkerIsolation)
+	if err != nil {
+		slog.Warn("serving worker modes unavailable", "err", err)
+	}
+	return modes
+}
+
 // decorateApp fills the transient, per-request fields on an app payload that are
 // computed rather than stored. Every handler returning an app to a client calls
 // it, so a consumer sees the same derived view whichever endpoint it read.
 func (s *Server) decorateApp(app *db.App) {
+	serving, _ := s.servingIsolation(app)
+	s.decorateAppWithIsolation(app, serving)
+}
+
+func (s *Server) decorateAppWithIsolation(app *db.App, serving string) {
 	app.Deploying = s.appDeploying(app)
-	app.EffectiveWorkerIsolation = deploy.ResolveWorkerIsolation(
-		app.WorkerIsolation, s.cfg.Runtime.DefaultWorkerIsolation)
-	if serving, err := s.servingIsolation(app); err == nil {
-		app.EffectiveWorkerIsolation = serving
+	app.EffectiveWorkerIsolation = serving
+	if serving == "" {
+		app.EffectiveWorkerIsolation = deploy.ResolveWorkerIsolation(
+			app.WorkerIsolation, s.cfg.Runtime.DefaultWorkerIsolation)
 	}
 	if app.HibernateTimeoutMinutes != nil {
 		app.EffectiveHibernateTimeoutMinutes = float64(*app.HibernateTimeoutMinutes)

@@ -126,6 +126,44 @@ func (s *Store) ListDeploymentReplicas(appID int64) ([]*DeploymentReplica, error
 	return out, rows.Err()
 }
 
+// DeploymentReplicaMetrics contains the durable measurements displayed for
+// a live elastic worker slot.
+type DeploymentReplicaMetrics struct {
+	DataGeneration      int64
+	StartupPeakRSSBytes int64
+}
+
+// DeploymentReplicaMetricsForApps indexes measurements by app and slot.
+// Deployment order matches ListDeploymentReplicas so the newest generation
+// wins when a slot is present in more than one deployment.
+func (s *Store) DeploymentReplicaMetricsForApps(ids []int64) (map[int64]map[int]DeploymentReplicaMetrics, error) {
+	ph, args := inPlaceholders(ids)
+	if ph == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT app_id, idx, data_generation, startup_peak_rss_bytes
+		FROM deployment_replicas WHERE app_id IN (`+ph+`)
+		ORDER BY app_id, deployment_id, idx`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]map[int]DeploymentReplicaMetrics, len(ids))
+	for rows.Next() {
+		var id int64
+		var slot int
+		var m DeploymentReplicaMetrics
+		if err := rows.Scan(&id, &slot, &m.DataGeneration, &m.StartupPeakRSSBytes); err != nil {
+			return nil, err
+		}
+		if out[id] == nil {
+			out[id] = make(map[int]DeploymentReplicaMetrics)
+		}
+		out[id][slot] = m
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) DeleteDeploymentReplicas(deploymentID int64) error {
 	if _, err := s.db.Exec(`DELETE FROM deployment_replicas WHERE deployment_id = ?`, deploymentID); err != nil {
 		return fmt.Errorf("delete deployment replicas: %w", err)
