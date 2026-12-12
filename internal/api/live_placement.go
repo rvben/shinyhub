@@ -88,7 +88,7 @@ func (s *Server) reconcilePlacementLocked(app *db.App, rows []*db.Replica) error
 		if tier == a.Tier {
 			continue
 		}
-		if err := s.removePlacementReplica(app, a.Index); err != nil {
+		if err := s.removePlacementReplica(app, row); err != nil {
 			return err
 		}
 		if err := s.startPlacementReplica(app, current, a.Index, size); err != nil {
@@ -97,7 +97,7 @@ func (s *Server) reconcilePlacementLocked(app *db.App, rows []*db.Replica) error
 	}
 	for i := size - 1; i >= len(assignments); i-- {
 		if existing[i] != nil {
-			if err := s.removePlacementReplica(app, i); err != nil {
+			if err := s.removePlacementReplica(app, existing[i]); err != nil {
 				return err
 			}
 		}
@@ -120,7 +120,8 @@ func (s *Server) reconcilePlacementLocked(app *db.App, rows []*db.Replica) error
 	return nil
 }
 
-func (s *Server) removePlacementReplica(app *db.App, index int) error {
+func (s *Server) removePlacementReplica(app *db.App, slot *db.Replica) error {
+	index := slot.Index
 	var endpoint string
 	if s.proxy != nil {
 		endpoint = s.proxy.ReplicaTargetURL(app.Slug, index)
@@ -151,7 +152,7 @@ func (s *Server) removePlacementReplica(app *db.App, index int) error {
 	if s.proxy != nil {
 		s.proxy.DeregisterReplicaIfTarget(app.Slug, index, endpoint)
 	}
-	return s.store.DeleteReplica(app.ID, index)
+	return s.deleteStoppedReplica(app.Slug, slot)
 }
 
 func (s *Server) startPlacementReplica(app *db.App, current *db.Deployment, index, poolSize int) error {

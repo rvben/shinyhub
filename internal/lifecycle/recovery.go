@@ -503,6 +503,14 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 				}
 				continue
 			}
+			// A confirmed manual removal outside the requested pool has no
+			// process to recover. Never report it as a new crash.
+			if r.Index >= app.Replicas && r.ActivationID == nil && r.PendingRemoval() {
+				if err := store.DeleteReplica(app.ID, r.Index); err != nil {
+					slog.Warn("recovery: delete retired replica", "slug", app.Slug, "idx", r.Index, "err", err)
+				}
+				continue
+			}
 			if r.Status == "starting" && r.ActivationID != nil {
 				// The server died after runtime start but before health completed.
 				// Never adopt an unproven endpoint into routing. Docker is left

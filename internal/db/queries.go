@@ -4945,6 +4945,13 @@ type Replica struct {
 	StartupPeakRSSBytes int64 `json:"startup_peak_rss_bytes"`
 }
 
+// PendingRemoval identifies a confirmed stop whose final deletion failed.
+// Draining alone can still describe a live worker serving existing sessions.
+func (r *Replica) PendingRemoval() bool {
+	return r.Status == "stopped" && r.DesiredState == "draining" &&
+		r.PID == nil && r.Port == nil && r.EndpointURL == "" && r.WorkerID == ""
+}
+
 // ReplicaExit describes the last unexpected execution exit recorded for a
 // reusable replica slot. ObservedAt is when ShinyHub learned of the exit; for a
 // recovered orphan this can be later than the actual exit, so the name avoids
@@ -6044,6 +6051,8 @@ type PatchAppSettingsResult struct {
 	// PoolShapeChanged reports that the write changed replicas, placement,
 	// a resource limit, or a structural worker dial.
 	PoolShapeChanged bool
+	// RetryResize requests reconciliation even if the configured size is unchanged.
+	RetryResize bool
 	// RedeploySeq is the settings-redeploy seq this write armed, 0 when it
 	// armed none. The caller must launch that redeploy once it returns.
 	RedeploySeq          int64
@@ -6266,7 +6275,8 @@ func (s *Store) patchAppSettings(p PatchAppSettingsParams) (res PatchAppSettings
 	}
 
 	replicasChanged := p.SetReplicas && p.Replicas != res.PriorReplicas
-	needsFullCycle := (p.SetPlacement && !maps.Equal(prior.PlacementMap(), App{ReplicaPlacement: p.Placement}.PlacementMap())) ||
+	placementChanged := p.SetPlacement && !maps.Equal(prior.PlacementMap(), App{ReplicaPlacement: p.Placement}.PlacementMap())
+	needsFullCycle := placementChanged ||
 		(p.SetMemoryLimitMB && !int64PtrMatches(curMem, p.MemoryLimitMB)) ||
 		(p.SetCPUQuotaPercent && !int64PtrMatches(curCPU, p.CPUQuotaPercent)) ||
 		(p.SetWorkerIsolation && p.WorkerIsolation != prior.WorkerIsolation) ||
@@ -6274,10 +6284,19 @@ func (s *Store) patchAppSettings(p PatchAppSettingsParams) (res PatchAppSettings
 		(p.SetWorkerMaxWorkers && p.WorkerMaxWorkers != prior.WorkerMaxWorkers) ||
 		(p.SetWorkerMaxSessionLifetime && p.WorkerMaxSessionLifetimeSecs != prior.WorkerMaxSessionLifetimeSecs)
 	res.PoolShapeChanged = replicasChanged || needsFullCycle
-	// Setting the replica count of a degraded app, even to its current value,
-	// asks for the missing slots to be brought back.
-	repair := (p.SetReplicas || p.SetPlacement || p.RetryResourceUpdate) && res.PriorStatus == "degraded"
 	live := res.PriorStatus == "running" || res.PriorStatus == "degraded"
+	if p.ArmRedeploy && live && (p.SetReplicas || p.SetPlacement) {
+		res.RetryResize = res.PriorStatus == "degraded"
+		// The watcher can report healthy once the requested workers are
+		// serving, even while a failed shrink still has rows to remove.
+		if !res.RetryResize && !replicasChanged && !placementChanged {
+			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM replicas WHERE app_id = ? AND idx >= ?)`,
+				appID, res.PriorReplicas).Scan(&res.RetryResize); err != nil {
+				return res, fmt.Errorf("check unfinished resize: %w", err)
+			}
+		}
+	}
+	repair := res.RetryResize || (p.RetryResourceUpdate && res.PriorStatus == "degraded")
 	if p.ArmRedeploy && live && (res.PoolShapeChanged || repair) {
 		// Both assignments read the pre-update redeploy_seq_launched, so
 		// redeploy_full_seq names the seq this statement launches.

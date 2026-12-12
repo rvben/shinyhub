@@ -1885,7 +1885,7 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if patched.RedeploySeq > 0 && !resourceChanged && !workerChanged {
-		needsResize := placementChanged || replicasChanged || ((setReplicas || setPlacement || clearPlacement) && priorStatus == "degraded")
+		needsResize := placementChanged || replicasChanged || patched.RetryResize
 		if retryResources && resourceUpdateErr == nil && deploy.ResolveWorkerIsolation(app.WorkerIsolation, s.cfg.Runtime.DefaultWorkerIsolation) == "multiplex" {
 			target, err := s.store.GetAppBySlug(slug)
 			if err != nil {

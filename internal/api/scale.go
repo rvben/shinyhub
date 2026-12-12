@@ -444,30 +444,48 @@ func (s *Server) scaleDownLocked(app *db.App, rows []*db.Replica, grace time.Dur
 		s.proxy.SetPoolSize(slug, victim)
 	}
 	if !persistSize {
-		// A manual resize has already persisted the requested size.
-		if err := s.store.DeleteReplica(app.ID, victim); err != nil {
+		if slot == nil {
+			return true, nil
+		}
+		if err := s.deleteStoppedReplica(slug, slot); err != nil {
 			return false, fmt.Errorf("scale down %s: delete replica %d: %w", slug, victim, err)
 		}
 		return true, nil
 	}
 	if err := s.store.CommitScaleDown(slot, placementJSON); err != nil {
-		// The worker is gone. Leave an empty proxy slot for its replacement
-		// and restore the original intent so the watcher can reconcile it.
+		// A failed autoscale step still needs the old capacity.
 		if s.proxy != nil {
 			s.proxy.SetPoolSize(slug, app.Replicas)
 		}
-		if repairErr := s.store.RecordFailedScaleDown(context.Background(), slot, originalDesired); repairErr != nil {
-			s.retryScaleDownRepair(slug, slot, originalDesired)
-			err = errors.Join(err, fmt.Errorf("record stopped replica: %w", repairErr))
-		}
+		err = s.recordStoppedReplica(slug, slot, originalDesired, err)
 		return false, fmt.Errorf("scale down %s: %w", slug, err)
 	}
 	return true, nil
 }
 
+// Manual edits have committed their target. A failed deletion must keep
+// the stopped slot out of service until reconciliation finishes.
+func (s *Server) deleteStoppedReplica(slug string, slot *db.Replica) error {
+	if err := s.store.DeleteReplica(slot.AppID, slot.Index); err != nil {
+		return s.recordStoppedReplica(slug, slot, "draining", err)
+	}
+	return nil
+}
+
+func (s *Server) recordStoppedReplica(slug string, slot *db.Replica, desired string, cause error) error {
+	if err := s.store.RecordFailedScaleDown(context.Background(), slot, desired); err != nil {
+		s.retryScaleDownRepair(slug, slot, desired)
+		return errors.Join(cause, fmt.Errorf("record stopped replica: %w", err))
+	}
+	return cause
+}
+
 // A database outage can outlast both the resize and the first recovery write.
 // Retry only the confirmed stop, never the scaling decision.
 func (s *Server) retryScaleDownRepair(slug string, slot *db.Replica, desired string) {
+	if desired == "draining" {
+		s.pendingManualStops.Store(slot.AppID, slot)
+	}
 	ctx := s.generationCtx
 	if ctx == nil {
 		return
@@ -486,7 +504,12 @@ func (s *Server) retryScaleDownRepair(slug string, slot *db.Replica, desired str
 			if !ok {
 				continue
 			}
-			err := s.store.RecordFailedScaleDown(ctx, slot, desired)
+			var err error
+			if desired == "draining" {
+				err = s.finishManualStop(ctx, slot.AppID)
+			} else {
+				err = s.store.RecordFailedScaleDown(ctx, slot, desired)
+			}
 			release()
 			if err == nil {
 				return
@@ -494,6 +517,19 @@ func (s *Server) retryScaleDownRepair(slug string, slot *db.Replica, desired str
 			slog.Warn("scale down: retry recording stopped replica", "app_id", slot.AppID, "index", slot.Index, "err", err)
 		}
 	})
+}
+
+// The background retry and a new resize both hold the app operation lock.
+func (s *Server) finishManualStop(ctx context.Context, appID int64) error {
+	pending, ok := s.pendingManualStops.Load(appID)
+	if !ok {
+		return nil
+	}
+	if err := s.store.RecordFailedScaleDown(ctx, pending.(*db.Replica), "draining"); err != nil {
+		return fmt.Errorf("record stopped replica: %w", err)
+	}
+	s.pendingManualStops.Delete(appID)
+	return nil
 }
 
 // cycleResize serves a replica-count-only settings redeploy under the caller's
@@ -558,11 +594,27 @@ func (s *Server) resizeAppLocked(slug string) (outcome, reason string, err error
 	if serving != "multiplex" {
 		return db.RedeployCompleted, "", nil
 	}
+	if err := s.finishManualStop(context.Background(), app.ID); err != nil {
+		return "", "", err
+	}
 	rows, err := s.store.ListReplicas(app.ID)
 	if err != nil {
 		return "", "", err
 	}
-	if len(app.PlacementMap()) > 0 || s.placementDiffers(rows) {
+	// A stopped slot awaiting deletion contributes no capacity. A tier
+	// change can also leave a hole inside the pool, which placement fills.
+	kept := rows[:0]
+	for _, row := range rows {
+		if !row.PendingRemoval() {
+			kept = append(kept, row)
+			continue
+		}
+		if err := s.store.DeleteReplica(app.ID, row.Index); err != nil {
+			return "", "", err
+		}
+	}
+	rows = kept
+	if len(app.PlacementMap()) > 0 || s.placementDiffers(rows) || replicaRowSize(rows) != len(rows) {
 		if err := s.reconcilePlacementLocked(app, rows); err != nil {
 			return "", "", err
 		}
@@ -598,6 +650,10 @@ func (s *Server) resizeAppLocked(slug string) (outcome, reason string, err error
 		} else {
 			actual--
 		}
+	}
+	// Clearing placement can finish a removal without a further drain.
+	if s.proxy != nil {
+		s.proxy.SetPoolSize(slug, target)
 	}
 	// Clear a previous resize failure only when all requested slots are healthy.
 	rows, err = s.store.ListReplicas(app.ID)

@@ -60,6 +60,54 @@ func TestPatchPlacementGrowthPreservesExistingReplica(t *testing.T) {
 	}
 }
 
+func patchPlacement(t *testing.T, s *Server, slug string, placement any) {
+	t.Helper()
+	patchResizeSettings(t, s, slug, map[string]any{"placement": placement})
+	waitResize(t, func() bool { return !s.isRedeployInFlight(slug) })
+}
+
+func TestPatchPlacementReversesFailedRemoval(t *testing.T) {
+	s, app := livePlacementServer(t)
+	target := map[string]int{"local": 1, "burst": 1}
+	patchPlacement(t, s, app.Slug, target)
+	original, ok := s.manager.GetReplica(app.Slug, 1)
+	if !ok {
+		t.Fatal("missing second worker")
+	}
+	_, check := resizeSession(t, s, app.Slug, 0)
+	removeFault := installDBFailureTrigger(t, s.store, dbFailureTrigger{
+		name: "reject_placement_removal", table: "replicas", event: "DELETE", condition: "OLD.idx = 1",
+	})
+	patchPlacement(t, s, app.Slug, map[string]int{"local": 1})
+	removeFault()
+	if _, ok := s.manager.GetReplica(app.Slug, 1); ok || liveSettingsApp(t, s, app.Slug).App.DesiredStatus != "degraded" {
+		t.Fatal("expected a failed removal after the worker stopped")
+	}
+	patchPlacement(t, s, app.Slug, target)
+	got, ok := s.manager.GetReplica(app.Slug, 1)
+	if !ok || got.PID == original.PID || got.Tier != "burst" || s.proxy.ReplicaTargetURL(app.Slug, 1) == "" {
+		t.Fatalf("missing replacement on the requested tier: %+v", got)
+	}
+	check()
+}
+
+func TestPatchPlacementClearAfterFailedRemoval(t *testing.T) {
+	s, app := livePlacementServer(t)
+	patchPlacement(t, s, app.Slug, map[string]int{"local": 2})
+	removeFault := installDBFailureTrigger(t, s.store, dbFailureTrigger{
+		name: "reject_placement_clear", table: "replicas", event: "DELETE", condition: "OLD.idx = 1",
+	})
+	patchPlacement(t, s, app.Slug, map[string]int{"local": 1})
+	removeFault()
+	if state := liveSettingsApp(t, s, app.Slug); state.App.DesiredStatus != "degraded" || state.App.Replicas != 1 {
+		t.Fatal("expected a failed removal with a one-worker target")
+	}
+	patchPlacement(t, s, app.Slug, nil)
+	if counts := s.proxy.ReplicaSessionCounts(app.Slug); len(counts) != 1 {
+		t.Fatalf("proxy kept a retired slot after clearing placement: %v", counts)
+	}
+}
+
 type placementBootRuntime struct {
 	process.Runtime
 	fail bool

@@ -227,6 +227,10 @@ type Server struct {
 	redeployMu       sync.Mutex
 	redeployInFlight map[string]int
 
+	// A manual resize stops at the first error. Retain its one unrecorded
+	// stop so a later resize can finish the write before counting workers.
+	pendingManualStops sync.Map // app ID -> *db.Replica
+
 	// Generation retirement is server-owned work. Cancellation prevents cleanup
 	// retries from outliving shutdown; durable deployment_replicas rows let the
 	// next owner resume safely.

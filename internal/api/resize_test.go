@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -17,7 +18,9 @@ import (
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
+	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
+	"github.com/rvben/shinyhub/internal/proxy"
 )
 
 func patchResizeSettings(t *testing.T, s *Server, slug string, settings map[string]any) {
@@ -191,6 +194,125 @@ func TestPatchReplicaShrinkDrainsOnlyRemovedSessions(t *testing.T) {
 	checkSurvivor()
 	if got := s.proxy.ReplicaSessionCounts(slug); len(got) != 1 || got[0] != 1 {
 		t.Fatalf("surviving session/pool lost: %v", got)
+	}
+}
+
+func failedManualShrink(t *testing.T, blockRepair bool) (*Server, *db.App, *process.ProcessInfo) {
+	t.Helper()
+	s, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{MaxReplicas: 8})
+	rt.serveTraffic = true
+	app := createGenerationTestApp(t, store, "shrink-retry", 2, 16)
+	t.Cleanup(func() { s.Close(); _ = mgr.Stop(app.Slug) })
+	if rec := deployBareGeneration(t, s, token, app.Slug, "print('v1')", false); rec.Code != http.StatusOK {
+		t.Fatalf("deploy: %d %s", rec.Code, rec.Body.String())
+	}
+	survivor, ok := mgr.GetReplica(app.Slug, 0)
+	if !ok {
+		t.Fatal("missing surviving worker")
+	}
+	removeFault := installDBFailureTrigger(t, store, dbFailureTrigger{
+		name: "reject_shrink", table: "replicas", event: "DELETE", condition: "OLD.idx = 1",
+	})
+	if blockRepair {
+		allowRepair := installDBFailureTrigger(t, store, dbFailureTrigger{
+			name: "reject_repair", table: "replicas", event: "UPDATE", condition: "OLD.idx = 1 AND NEW.pid IS NULL",
+		})
+		defer allowRepair()
+	}
+	patchResizeSettings(t, s, app.Slug, map[string]any{"replicas": 1})
+	waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+	removeFault()
+	failed, err := store.GetAppByID(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Replicas != 1 || failed.Status != "degraded" || !strings.Contains(failed.LastError, "injected checkpoint failure") {
+		t.Fatalf("expected rejected deletion with saved target: %+v", failed)
+	}
+	if _, ok := mgr.GetReplica(app.Slug, 1); ok || len(s.proxy.ReplicaSessionCounts(app.Slug)) != 1 {
+		t.Fatal("removed worker still registered")
+	}
+	if blockRepair {
+		if !strings.Contains(failed.LastError, "record stopped replica") {
+			t.Fatalf("expected rejected stop record: %s", failed.LastError)
+		}
+		return s, failed, survivor
+	}
+	rows, err := store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows after failed removal: %d, err=%v", len(rows), err)
+	}
+	if r := rows[1]; r.Status != "stopped" || r.DesiredState != "draining" || r.PID != nil || r.Port != nil || r.EndpointURL != "" || r.WorkerID != "" {
+		t.Errorf("stopped replica still advertises a runtime: %+v", r)
+	}
+	return s, failed, survivor
+}
+
+func TestPatchReplicaShrinkRetriesAfterWatcherPass(t *testing.T) {
+	s, failed, survivor := failedManualShrink(t, false)
+	watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 5}, s.manager, s.proxy, s.store, nil)
+	watcher.SetTryAppOperation(s.TryAcquireAppOperation)
+	watcher.RunOnce()
+	patchResizeSettings(t, s, failed.Slug, map[string]any{"replicas": 1})
+	waitResize(t, func() bool { return !s.isRedeployInFlight(failed.Slug) })
+	retried, err := s.store.GetAppByID(failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.store.ListReplicas(failed.ID)
+	if err != nil || len(rows) != 1 || rows[0].Index != 0 || retried.Status != "running" || retried.LastError != "" {
+		t.Fatalf("retry: rows=%d err=%v status=%s error=%q seq=%d -> %d", len(rows), err, retried.Status, retried.LastError, failed.RedeploySeqLaunched, retried.RedeploySeqLaunched)
+	}
+	wantOutcome(t, retried.LastRedeploy, failed.RedeploySeqLaunched+1, db.RedeployCompleted, "")
+	if worker, ok := s.manager.GetReplica(failed.Slug, 0); !ok || worker.PID != survivor.PID {
+		t.Fatal("resize replaced the surviving worker")
+	}
+	if status, body := proxyGenerationBody(s, failed.Slug, ""); status != http.StatusOK || body != survivor.AppVersion {
+		t.Fatalf("surviving worker: %d %q, want %q", status, body, survivor.AppVersion)
+	}
+}
+
+func TestPatchReplicaShrinkReversedAfterDeleteFailure(t *testing.T) {
+	s, app, survivor := failedManualShrink(t, false)
+	reverseFailedShrink(t, s, app, survivor)
+}
+
+func TestPatchReplicaShrinkReversedBeforeRepair(t *testing.T) {
+	s, app, survivor := failedManualShrink(t, true)
+	reverseFailedShrink(t, s, app, survivor)
+}
+
+func reverseFailedShrink(t *testing.T, s *Server, app *db.App, survivor *process.ProcessInfo) {
+	t.Helper()
+	patchResizeSettings(t, s, app.Slug, map[string]any{"replicas": 2})
+	waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+	for i := range 2 {
+		worker, ok := s.manager.GetReplica(app.Slug, i)
+		if !ok || worker.Status != process.StatusRunning || (i == 0 && worker.PID != survivor.PID) || s.proxy.ReplicaTargetURL(app.Slug, i) == "" {
+			t.Fatalf("slot %d did not recover: %+v", i, worker)
+		}
+	}
+	state := liveSettingsApp(t, s, app.Slug)
+	wantOutcome(t, state.App.LastRedeploy, app.RedeploySeqLaunched+1, db.RedeployCompleted, "")
+}
+
+func TestPatchReplicaShrinkRecoveryAfterDeleteFailure(t *testing.T) {
+	s, app, _ := failedManualShrink(t, false)
+	// No process survives the restart. Keep simulated PIDs out of native recovery.
+	if err := s.manager.Stop(app.Slug); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.UpsertReplica(db.UpsertReplicaParams{AppID: app.ID, Index: 0, Status: "crashed", DesiredState: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := lifecycle.PrepareRecovery(s.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle.RecoverProcesses(s.store, process.NewManager(t.TempDir(), process.NewNativeRuntime()), proxy.New(), 32, false, "multiplex", nil, inputs)
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 1 || rows[0].Index != 0 {
+		t.Fatalf("startup retained a retired replica: rows=%d err=%v", len(rows), err)
 	}
 }
 
