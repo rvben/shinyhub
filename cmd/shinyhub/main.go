@@ -1831,6 +1831,7 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 		},
 		srv.WarmExpand,
 	)
+	watcher.SetWarmFloorReconciler(srv.ReconcileWarmFloor)
 
 	// Wire operator-requested sleep. The teardown lives on the watcher because it
 	// is the same path idle hibernation uses; the API server is constructed

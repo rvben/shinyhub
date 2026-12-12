@@ -158,7 +158,7 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (int, error) {
 			DeploymentID:          current.ID,
 			AppVersion:            current.Version,
 		}, app)
-		restored, bootErr := s.bootWarmVictims("scale up", app, current, p, warmVictims)
+		restored, bootErr := s.bootWarmVictims("scale up", app, current, p, warmVictims, len(warmVictims))
 		if restored > 0 {
 			s.store.LogAuditEvent(db.AuditEventParams{
 				Action:       "scale_up",

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/db"
+	"github.com/rvben/shinyhub/internal/process"
 )
 
 func TestEnforceSuspendedCap_EvictsOldestOverCap(t *testing.T) {
@@ -22,26 +23,25 @@ func TestEnforceSuspendedCap_EvictsOldestOverCap(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		st.replicas[1] = append(st.replicas[1], &db.Replica{AppID: 1, Index: i, Status: db.ReplicaStatusSuspended})
 	}
-	mgr := &fakeManager{}
+	mgr := &fakeManager{entries: []*process.ProcessInfo{{Slug: "app", Index: 0}, {Slug: "app", Index: 1}}}
 	w := newTestWatcher(Config{MaxSuspended: 3}, mgr, newFakeProxy(), st, nil)
 
 	w.enforceSuspendedCap()
 
 	// Excess = 5 - 3 = 2 -> evict the two oldest (index 0 and 1).
-	if len(mgr.stoppedReplicas) != 2 {
-		t.Fatalf("evicted %d replicas, want 2: %v", len(mgr.stoppedReplicas), mgr.stoppedReplicas)
+	if len(mgr.stopConfirmedCalls) != 2 {
+		t.Fatalf("evicted %d replicas, want 2: %v", len(mgr.stopConfirmedCalls), mgr.stopConfirmedCalls)
 	}
-	if mgr.stoppedReplicas[0] != (replicaKey{"app", 0}) || mgr.stoppedReplicas[1] != (replicaKey{"app", 1}) {
-		t.Fatalf("evicted %v, want oldest-first index 0,1", mgr.stoppedReplicas)
+	if mgr.stopConfirmedCalls[0] != (replicaKey{"app", 0}) || mgr.stopConfirmedCalls[1] != (replicaKey{"app", 1}) {
+		t.Fatalf("evicted %v, want oldest-first index 0,1", mgr.stopConfirmedCalls)
 	}
-	stopped := 0
-	for _, ur := range st.upsertedReplicas {
-		if ur.Status == "stopped" && (ur.Index == 0 || ur.Index == 1) {
-			stopped++
+	for i, slot := range st.replicas[1] {
+		if i < 2 && (slot.Status != "stopped" || slot.DesiredState != "stopped") {
+			t.Errorf("evicted slot %d: %s/%s", i, slot.Status, slot.DesiredState)
 		}
-	}
-	if stopped != 2 {
-		t.Fatalf("expected 2 evicted replicas marked stopped, got %d", stopped)
+		if i >= 2 && slot.Status != db.ReplicaStatusSuspended {
+			t.Errorf("unexpected eviction of slot %d", i)
+		}
 	}
 }
 
@@ -55,13 +55,36 @@ func TestEnforceSuspendedCap_NoopUnderCapAndWhenDisabled(t *testing.T) {
 
 	// Under the cap: no eviction.
 	newTestWatcher(Config{MaxSuspended: 5}, mgr, newFakeProxy(), st, nil).enforceSuspendedCap()
-	if len(mgr.stoppedReplicas) != 0 {
-		t.Fatalf("evicted under cap: %v", mgr.stoppedReplicas)
+	if len(mgr.stopConfirmedCalls) != 0 {
+		t.Fatalf("evicted under cap: %v", mgr.stopConfirmedCalls)
 	}
 
 	// Disabled (0): no eviction even when far over.
 	newTestWatcher(Config{MaxSuspended: 0}, mgr, newFakeProxy(), st, nil).enforceSuspendedCap()
-	if len(mgr.stoppedReplicas) != 0 {
-		t.Fatalf("evicted when disabled: %v", mgr.stoppedReplicas)
+	if len(mgr.stopConfirmedCalls) != 0 {
+		t.Fatalf("evicted when disabled: %v", mgr.stopConfirmedCalls)
+	}
+}
+
+func TestSuspendedCapWaitsForExitBeforeColdReplacement(t *testing.T) {
+	st := newFakeStore(map[string]*db.App{"app": {ID: 1, Slug: "app", Status: "running", Replicas: 3}}, nil)
+	st.suspendedReplicas = []db.SuspendedReplica{
+		{Slug: "app", AppID: 1, Index: 1},
+		{Slug: "app", AppID: 1, Index: 2},
+	}
+	slot := &db.Replica{AppID: 1, Index: 1, Status: db.ReplicaStatusSuspended, DesiredState: db.ReplicaDesiredWarm}
+	st.replicas = map[int64][]*db.Replica{1: {slot}}
+	mgr := &fakeManager{
+		entries:           []*process.ProcessInfo{{Slug: "app", Index: 1}},
+		stopConfirmedErrs: map[replicaKey][]error{{"app", 1}: {process.ErrStopUnconfirmed}},
+	}
+	w := newTestWatcher(Config{MaxSuspended: 1}, mgr, newFakeProxy(), st, nil)
+	w.enforceSuspendedCap()
+	if slot.Status != db.ReplicaStatusSuspended {
+		t.Fatalf("unconfirmed stop left slot %s/%s", slot.Status, slot.DesiredState)
+	}
+	w.enforceSuspendedCap()
+	if slot.Status != "stopped" || slot.DesiredState != db.ReplicaDesiredWarm {
+		t.Fatalf("confirmed stop left slot %s/%s", slot.Status, slot.DesiredState)
 	}
 }

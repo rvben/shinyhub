@@ -1248,6 +1248,68 @@ func TestIdleSettingsAtLock(t *testing.T) {
 	}
 }
 
+func TestRaisedWarmFloorAfterParking(t *testing.T) {
+	for _, clustered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cluster=%t", clustered), func(t *testing.T) {
+			s, app := newAutoscaleScanPool(t, 3)
+			t.Cleanup(func() { s.Close(); _ = s.manager.Stop(app.Slug) })
+			if clustered {
+				s.SetCluster("owner")
+			}
+			for i := range app.Replicas {
+				startIdleWorker(t, s, app, i)
+			}
+			s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+				startIdleWorker(t, s, app, index)
+				info, _ := s.manager.GetReplica(app.Slug, index)
+				return recordTestReplicaStart(p, deploy.Result{
+					Index: index, PID: info.PID, Port: info.Port, EndpointURL: info.EndpointURL,
+					Provider: "native", Tier: "idle-test",
+				})
+			}
+			patchResizeSettings(t, s, app.Slug, map[string]any{"min_warm_replicas": 1})
+			if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); err != nil || !changed {
+				t.Fatalf("park workers: changed=%t err=%v", changed, err)
+			}
+			w := lifecycle.NewStandalone(lifecycle.Config{
+				HibernateTimeout: time.Hour, RestartMaxAttempts: 5, Clustered: clustered, InstanceID: "owner",
+			}, s.manager, s.proxy, s.store, nil)
+			w.SetOperationInFlight(s.DeployInFlight)
+			w.SetTryAppOperation(s.TryAcquireAppOperation)
+			w.SetWarmOps(func(slug string, floor int) (bool, error) {
+				return s.WarmShrinkLocked(slug, floor, 30*time.Second)
+			}, s.WarmExpand)
+			w.SetWarmFloorReconciler(s.ReconcileWarmFloor)
+			check := func(want int) {
+				t.Helper()
+				rows, err := s.store.ListReplicas(app.ID)
+				if err != nil || len(rows) != 3 {
+					t.Fatalf("rows: %v %v", rows, err)
+				}
+				for _, row := range rows {
+					_, live := s.manager.GetReplica(app.Slug, row.Index)
+					routed := s.proxy.ReplicaTargetURL(app.Slug, row.Index) != ""
+					serve := row.Index < want
+					desired := db.ReplicaDesiredWarm
+					if serve {
+						desired = "running"
+					}
+					if live != serve || routed != serve || (row.Status == "running") != serve || row.DesiredState != desired {
+						t.Errorf("floor %d, slot %d: managed=%t routed=%t %s/%s want serving=%t", want, row.Index, live, routed, row.Status, row.DesiredState, serve)
+					}
+				}
+			}
+			w.RunOnce()
+			check(1)
+			patchResizeSettings(t, s, app.Slug, map[string]any{"min_warm_replicas": 2})
+			w.RunOnce()
+			check(2)
+			w.RunOnce()
+			check(2)
+		})
+	}
+}
+
 func startIdleWorker(t *testing.T, s *Server, app *db.App, i int) {
 	t.Helper()
 	// Keep the survivor independent of any fault-injecting runtime on a victim.
@@ -1386,5 +1448,137 @@ func TestWarmIdleTracksRelayAtFloor(t *testing.T) {
 	closed := time.Now()
 	if since := s.proxy.IdleSince(app.Slug); since.Before(closed) {
 		t.Fatalf("idle window started at %v before relay closed at %v", since, closed)
+	}
+}
+
+func TestRaisedWarmFloorLeavesFailedBootToWatchdog(t *testing.T) {
+	for _, exhausted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exhausted=%t", exhausted), func(t *testing.T) {
+			s, app, rt := newWarmExpandServer(t, "demo", 3, []int{1, 2}, nil)
+			t.Cleanup(s.Close)
+			startIdleWorker(t, s, app, 0)
+			if err := s.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
+				t.Fatal(err)
+			}
+			rt.failIndex = 1
+			restarts := 0
+			w := lifecycle.NewStandalone(lifecycle.Config{
+				HibernateTimeout: time.Hour, RestartMaxAttempts: 1,
+			}, s.manager, s.proxy, s.store, func(_ context.Context, slug, _ string, index int) (*deploy.Result, error) {
+				restarts++
+				if exhausted {
+					return nil, errors.New("startup failed")
+				}
+				if restarts == 1 {
+					return nil, process.ErrNoLiveWorker
+				}
+				startIdleWorker(t, s, app, index)
+				info, _ := s.manager.GetReplica(slug, index)
+				return &deploy.Result{Index: index, PID: info.PID, Port: info.Port, EndpointURL: info.EndpointURL}, nil
+			})
+			w.SetTryAppOperation(s.TryAcquireAppOperation)
+			w.SetWarmOps(nil, s.WarmExpand)
+			w.SetWarmFloorReconciler(s.ReconcileWarmFloor)
+			states := []string{"crashed", "crashed", "running"}
+			if exhausted {
+				states = states[:2]
+			}
+			for tick, want := range states {
+				w.RunOnce()
+				rows, err := s.store.ListReplicas(app.ID)
+				if err != nil || len(rows) != 3 {
+					t.Fatalf("rows: %v %v", rows, err)
+				}
+				if rows[1].Status != want || rows[1].DesiredState != "running" {
+					t.Fatalf("slot 1: %s/%s want %s/running", rows[1].Status, rows[1].DesiredState, want)
+				}
+				if exhausted && tick == 1 {
+					if rows[2].Status != "running" || s.proxy.ReplicaTargetURL(app.Slug, 2) == "" {
+						t.Error("exhausted retry budget still reserved the last slot")
+					}
+					continue
+				}
+				if rows[2].DesiredState != db.ReplicaDesiredWarm || s.proxy.ReplicaTargetURL(app.Slug, 2) != "" {
+					t.Errorf("slot 1 %s, slot 2: %s/%s want parked", want, rows[2].Status, rows[2].DesiredState)
+				}
+			}
+		})
+	}
+}
+
+type slowEviction struct{ lateParkExit }
+
+func (slowEviction) Suspend(context.Context, process.RunHandle) (bool, error) { return true, nil }
+func (slowEviction) Resume(_ context.Context, h process.RunHandle) (process.ReplicaEndpoint, error) {
+	return process.ReplicaEndpoint{Handle: h, URL: "http://127.0.0.1:19302"}, nil
+}
+
+func TestRaisedWarmFloorThawSafety(t *testing.T) {
+	for _, state := range []string{"ready", "not ready", "evicting"} {
+		t.Run(state, func(t *testing.T) {
+			evicting := state == "evicting"
+			var rt process.Runtime = &fakeSnapshotter{NativeRuntime: process.NewNativeRuntime(), suspendFreed: true}
+			slow := slowEviction{lateParkExit{newDrainingCheckRuntime(), false, make(chan struct{})}}
+			if evicting {
+				rt = slow
+			}
+			s, app, _ := newIdlePool(t, rt)
+			s.proxy.SetPoolAppID(app.Slug, app.ID)
+			if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); err != nil || !changed {
+				t.Fatalf("park worker: changed=%t err=%v", changed, err)
+			}
+			if evicting {
+				s.manager.SetStopGrace(10 * time.Millisecond)
+				t.Cleanup(func() { slow.exitOnce.Do(func() { close(slow.exited) }) })
+				if err := s.manager.StopReplicaConfirmed(app.Slug, 1); !errors.Is(err, process.ErrStopUnconfirmed) {
+					t.Fatalf("expected a pending eviction, got %v", err)
+				}
+			}
+			s.proxy.SetMemoryGuard(512, func() (int, bool) { return 600, true })
+			probed := false
+			s.resumeReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+				p.HealthCheck = func(string, time.Duration, http.RoundTripper) error {
+					probed = true
+					if state != "not ready" {
+						return nil
+					}
+					return errors.New("not ready")
+				}
+				return deploy.ResumeReplica(p, index)
+			}
+			if err := s.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
+				t.Fatal(err)
+			}
+			w := lifecycle.NewStandalone(lifecycle.Config{HibernateTimeout: time.Hour}, s.manager, s.proxy, s.store, nil)
+			w.SetWarmOps(nil, s.WarmExpand)
+			w.SetWarmFloorReconciler(s.ReconcileWarmFloor)
+			w.RunOnce()
+			if routed := s.proxy.ReplicaTargetURL(app.Slug, 1) != ""; routed != (state == "ready") {
+				t.Errorf("slot routed=%t during %s", routed, state)
+			}
+			if probed == evicting {
+				t.Errorf("readiness probe ran=%t while eviction pending=%t", probed, evicting)
+			}
+			if info, ok := s.manager.GetReplica(app.Slug, 1); state == "not ready" && ok && info.Status == process.StatusRunning {
+				t.Error("failed readiness left an unrouted worker running")
+			}
+			if evicting {
+				slow.exitOnce.Do(func() { close(slow.exited) })
+				waitResize(t, func() bool {
+					info, ok := s.manager.GetReplica(app.Slug, 1)
+					return !ok || info.Status == process.StatusStopped
+				})
+				s.proxy.SetMemoryGuard(512, func() (int, bool) { return 8192, true })
+				s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+					startIdleWorker(t, s, app, index)
+					info, _ := s.manager.GetReplica(app.Slug, index)
+					return recordTestReplicaStart(p, deploy.Result{Index: index, PID: info.PID, Port: info.Port, EndpointURL: info.EndpointURL})
+				}
+				w.RunOnce()
+				if s.proxy.ReplicaTargetURL(app.Slug, 1) == "" {
+					t.Error("confirmed exit still blocked a cold replacement")
+				}
+			}
+		})
 	}
 }

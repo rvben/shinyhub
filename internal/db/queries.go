@@ -5621,6 +5621,20 @@ func (s *Store) RecordFailedScaleDown(ctx context.Context, slot *Replica, desire
 	return err
 }
 
+// EvictSuspendedReplica releases the stopped runtime's identity. A parked
+// worker remains eligible for a cold start. Keep its original parking time
+// because the watcher compares that timestamp with incoming traffic.
+func (s *Store) EvictSuspendedReplica(slot *Replica) error {
+	_, err := s.db.Exec(`UPDATE replicas SET status = 'stopped',
+		desired_state = CASE WHEN desired_state = 'warm' THEN 'warm' ELSE 'stopped' END,
+		pid = NULL, port = NULL, endpoint_url = '', worker_id = ''
+		WHERE `+scaleSlot+` AND status = 'suspended' AND desired_state = ?
+		AND activation_id IS NOT DISTINCT FROM ?`,
+		slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL,
+		slot.WorkerID, slot.DesiredState, slot.ActivationID)
+	return err
+}
+
 // BeginReplicaDrain publishes intent to every router before the worker stops.
 // A stale snapshot must not drain a replacement or reverse a newer pool size.
 func (s *Store) BeginReplicaDrain(slot *Replica, target int) error {

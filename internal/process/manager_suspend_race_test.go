@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -150,8 +151,8 @@ func TestManager_Resume_DoesNotResurrectAReplicaThatExitedMidResume(t *testing.T
 	waitForReplicaStatus(t, m, "app", 0, StatusCrashed)
 
 	close(f.resumeGate) // let the blocked Resume call return.
-	if err := <-resumeDone; err != nil {
-		t.Fatalf("Resume: %v", err)
+	if err := <-resumeDone; !errors.Is(err, ErrReplicaNotSuspended) {
+		t.Fatalf("Resume returned %v for a worker that exited during thaw", err)
 	}
 
 	info, ok := m.GetReplica("app", 0)

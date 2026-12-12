@@ -210,9 +210,8 @@ type pendingLogFinish struct {
 type manager interface {
 	All() []*process.ProcessInfo
 	Stop(slug string) error
-	// StopReplica stops a single replica (unfreezing it first if suspended). Used
-	// by the warm-wake GC to evict the oldest suspended replicas.
 	StopReplica(slug string, index int) error
+	StopReplicaConfirmed(slug string, index int) error
 	// Suspend freezes a slug's replicas, freeing host RAM, when the runtime
 	// supports it. freed=true means the warmed memory was released and the
 	// replicas are resumable; freed=false means the caller must Stop instead.
@@ -388,6 +387,7 @@ type appStore interface {
 	// ListSuspendedReplicas returns all suspended replicas oldest-first, joined to
 	// the app slug. The warm-wake GC evicts the oldest over the configured cap.
 	ListSuspendedReplicas() ([]db.SuspendedReplica, error)
+	EvictSuspendedReplica(slot *db.Replica) error
 	// ListHibernatedApps returns apps whose status is 'hibernated'. The startup
 	// warm-restore pass re-boots and re-freezes exactly this set.
 	ListHibernatedApps() ([]*db.App, error)
@@ -532,8 +532,9 @@ type Watcher struct {
 	// The watcher holds the app lease for shrink. Expand acquires its own.
 	// nil leaves pre-warming disabled: apps hibernate fully regardless of their
 	// configured floor (safe degradation for unconfigured setups).
-	warmShrink func(slug string, floor int) (bool, error)
-	warmExpand func(slug string) (bool, error)
+	warmShrink         func(slug string, floor int) (bool, error)
+	warmExpand         func(slug string) (bool, error)
+	reconcileWarmFloor func(*db.App, []*db.Replica, int) error
 
 	// resume restores a suspended replica via deploy.ResumeReplica. nil disables
 	// the warm-wake path: every wake cold-boots (safe default for unconfigured
@@ -767,6 +768,12 @@ func (w *Watcher) SetTracer(t trace.Tracer) {
 func (w *Watcher) SetWarmOps(shrink func(slug string, floor int) (bool, error), expand func(slug string) (bool, error)) {
 	w.warmShrink = shrink
 	w.warmExpand = expand
+}
+
+// SetWarmFloorReconciler wires the idle counterpart to traffic-driven expansion.
+// The callback owns its app lease and must recheck the supplied snapshot.
+func (w *Watcher) SetWarmFloorReconciler(fn func(*db.App, []*db.Replica, int) error) {
+	w.reconcileWarmFloor = fn
 }
 
 // SetResume wires the warm-wake executor (deploy.ResumeReplica). nil leaves the
@@ -1695,8 +1702,7 @@ func (w *Watcher) wakeReplica(ctx context.Context, slug, bundleDir string, index
 
 // enforceSuspendedCap evicts the oldest suspended replicas when their count
 // exceeds Config.MaxSuspended, bounding the swap/disk footprint of warm-wake.
-// Evicted replicas are stopped (StopReplica unfreezes and removes them) and
-// marked stopped, so they cold-boot on their next wake. 0 disables the cap.
+// An evicted worker must exit before its slot can cold-boot. 0 disables the cap.
 func (w *Watcher) enforceSuspendedCap() {
 	if w.cfg.MaxSuspended <= 0 {
 		return
@@ -1721,25 +1727,23 @@ func (w *Watcher) enforceSuspendedCap() {
 			release()
 			continue
 		}
-		stillSuspended := false
+		var slot *db.Replica
 		for _, current := range rows {
 			if current.Index == r.Index && current.Status == db.ReplicaStatusSuspended {
-				stillSuspended = true
+				slot = current
 				break
 			}
 		}
-		if !stillSuspended {
+		if slot == nil {
 			release()
 			continue
 		}
-		if err := w.mgr.StopReplica(r.Slug, r.Index); err != nil {
+		if err := w.mgr.StopReplicaConfirmed(r.Slug, r.Index); err != nil {
 			slog.Warn("watcher: evict suspended replica failed", "slug", r.Slug, "index", r.Index, "err", err)
 			release()
 			continue
 		}
-		if err := w.store.UpsertReplica(db.UpsertReplicaParams{
-			AppID: r.AppID, Index: r.Index, Status: "stopped", DesiredState: "stopped",
-		}); err != nil {
+		if err := w.store.EvictSuspendedReplica(slot); err != nil {
 			slog.Warn("watcher: persist evicted replica failed", "slug", r.Slug, "index", r.Index, "err", err)
 		}
 		release()
@@ -1931,7 +1935,7 @@ func (w *Watcher) reconcileReplicas(apps []*db.App, repMap map[int64][]*db.Repli
 			case "stopped":
 				// Producer quarantine stops consumers while preserving running intent.
 				// An operator-stopped app is outside this pass, and warm parked slots
-				// retain their distinct desired state and expand only on demand.
+				// retain their distinct desired state for handleWarmExpand.
 				if r.DesiredState == "running" {
 					w.restartSlot(app, r.Index, false)
 				}
@@ -3003,9 +3007,23 @@ func (w *Watcher) hibernateClustered(app *db.App) {
 	w.recordTransition("hibernate")
 }
 
-// handleWarmExpand checks every warm-shrunk app each tick and re-expands any
-// whose traffic has resumed since the shrink. It is the expand counterpart of
-// the warm-shrink path in handleIdle.
+// Reserve capacity for workers the watchdog is still retrying. Once a slot
+// exhausts its restart budget, a parked worker can take its place.
+func (w *Watcher) pendingWarmRestarts(app *db.App, reps []*db.Replica) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	pending := 0
+	for _, r := range reps {
+		if r.Index < app.Replicas && r.Status == "crashed" && r.DesiredState == "running" &&
+			w.attempts[replicaKey{app.Slug, r.Index}] < w.cfg.RestartMaxAttempts {
+			pending++
+		}
+	}
+	return pending
+}
+
+// handleWarmExpand restores full capacity when traffic resumes. Without
+// traffic, a parked pool only needs enough workers to meet its current floor.
 //
 // Skipped entirely when warmExpand is nil (pre-warming not configured).
 //
@@ -3081,6 +3099,11 @@ func (w *Watcher) handleWarmExpand(apps []*db.App, repMap map[int64][]*db.Replic
 		}
 
 		if !shouldExpand {
+			if app.MinWarmReplicas > 0 && w.reconcileWarmFloor != nil {
+				if err := w.reconcileWarmFloor(app, reps, w.pendingWarmRestarts(app, reps)); err != nil {
+					slog.Warn("watcher: warm floor recovery failed", "slug", app.Slug, "err", err)
+				}
+			}
 			continue
 		}
 

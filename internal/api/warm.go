@@ -62,15 +62,9 @@ func (s *Server) WarmShrinkLocked(slug string, floor int, grace time.Duration) (
 	// N serving workers in index order, then drain from the end of the pool.
 	serving := reps[:0]
 	for _, slot := range reps {
-		if slot.Index >= app.Replicas || slot.Status != db.ReplicaStatusRunning || slot.DesiredState != "running" {
-			continue
+		if s.servingWarmReplica(app, slot) {
+			serving = append(serving, slot)
 		}
-		info, stopping, _ := s.manager.ReplicaDrainSnapshot(slug, slot.Index, 0)
-		if info == nil || info.Status != process.StatusRunning || stopping != 0 ||
-			s.proxy.ReplicaTargetURL(slug, slot.Index) == "" || s.proxy.IsDraining(slug, slot.Index) {
-			continue
-		}
-		serving = append(serving, slot)
 	}
 	if len(serving) <= effectiveFloor {
 		return false, nil
@@ -91,6 +85,28 @@ func (s *Server) WarmShrinkLocked(slug string, floor int, grace time.Duration) (
 	})
 
 	return true, nil
+}
+
+func (s *Server) servingWarmReplica(app *db.App, slot *db.Replica) bool {
+	if slot.Index >= app.Replicas || slot.Status != db.ReplicaStatusRunning || slot.DesiredState != "running" {
+		return false
+	}
+	info, stopping, _ := s.manager.ReplicaDrainSnapshot(app.Slug, slot.Index, 0)
+	return info != nil && info.Status == process.StatusRunning && stopping == 0 &&
+		s.proxy.ReplicaTargetURL(app.Slug, slot.Index) != "" && !s.proxy.IsDraining(app.Slug, slot.Index)
+}
+
+func (s *Server) warmShortfall(app *db.App, reps []*db.Replica) int {
+	need := min(app.MinWarmReplicas, app.Replicas)
+	for _, slot := range reps {
+		if need <= 0 {
+			break
+		}
+		if s.servingWarmReplica(app, slot) {
+			need--
+		}
+	}
+	return need
 }
 
 func (s *Server) parkReplica(app *db.App, slot *db.Replica, grace time.Duration) error {
@@ -157,7 +173,7 @@ type warmVictim struct {
 	rep   *db.Replica
 }
 
-// bootWarmVictims boots every entry in victims in ascending index order,
+// bootWarmVictims boots up to limit entries in ascending index order,
 // writing running/running rows for successes and crashed/running (watchdog
 // bait) for failures. It returns the count of successfully restored replicas
 // and the first boot error encountered (nil when all succeed). Callers must
@@ -170,6 +186,7 @@ func (s *Server) bootWarmVictims(
 	current *db.Deployment,
 	p deploy.Params,
 	victims []warmVictim,
+	limit int,
 ) (restored int, firstErr error) {
 	slug := app.Slug
 	releaseConsumerBoot, gateErr := s.acquireConsumerBootGate(app.ID)
@@ -178,32 +195,51 @@ func (s *Server) bootWarmVictims(
 	}
 	defer releaseConsumerBoot()
 	p = s.traceDeploy(context.Background(), p)
+	var deferred error
 	for _, v := range victims {
+		if limit == 0 {
+			break
+		}
 		idx := v.index
 		var r *deploy.Result
 		var bootErr error
 		consumerBooted := true
-		if v.rep.Status == "suspended" {
-			// Thaw the frozen replica (SIGCONT + abbreviated probe + re-register),
-			// ~ms vs a multi-second cold boot. On any resume failure fall back to a
-			// cold boot - the same "try resume, fall back to cold" the wake path uses.
+		if v.rep.Status == db.ReplicaStatusSuspended {
+			// A readiness failure can leave the thawed worker alive. Retire
+			// that exact incarnation before attempting a cold replacement.
+			gen, _, present := s.manager.ReplicaIncarnation(slug, idx)
 			r, bootErr = s.resumeReplica(p, idx)
 			if bootErr != nil {
+				if errors.Is(bootErr, process.ErrReplicaStopPending) {
+					deferred = bootErr
+					continue
+				}
+				if info, ok := s.manager.GetReplica(slug, idx); ok && info.Status == process.StatusRunning {
+					if !present || errors.Is(bootErr, process.ErrReplicaNotSuspended) {
+						return restored, bootErr
+					}
+					if err := s.manager.StopReplicaIncarnation(slug, idx, gen); err != nil {
+						return restored, errors.Join(bootErr, err)
+					}
+					if err := s.store.EvictSuspendedReplica(v.rep); err != nil {
+						return restored, errors.Join(bootErr, err)
+					}
+				}
 				slog.Warn(callerName+": thaw failed; cold-booting", "slug", slug, "index", idx, "err", bootErr)
-				r, bootErr = s.deployReplica(p, idx)
+				r, bootErr = s.bootReplicaWithStartupMemory(p, idx)
 			} else {
 				consumerBooted = false
 			}
 		} else {
 			r, bootErr = s.bootReplicaWithStartupMemory(p, idx)
 		}
+		if errors.Is(bootErr, proxy.ErrStartupMemory) {
+			deferred = bootErr
+			continue
+		}
+		// A failed boot reserves a slot too: the watchdog will retry it.
+		limit--
 		if bootErr != nil {
-			if errors.Is(bootErr, proxy.ErrStartupMemory) {
-				if firstErr == nil {
-					firstErr = bootErr
-				}
-				continue
-			}
 			// Hand the failed victim to the watchdog: crashed/running causes
 			// reconcileReplicas to restart it on the next tick.
 			if upsertErr := s.store.UpsertReplica(db.UpsertReplicaParams{
@@ -258,6 +294,10 @@ func (s *Server) bootWarmVictims(
 		}
 		restored++
 	}
+	// A later thaw can meet the entire floor despite a deferred cold start.
+	if limit > 0 && firstErr == nil {
+		firstErr = deferred
+	}
 	return restored, firstErr
 }
 
@@ -271,10 +311,34 @@ func (s *Server) bootWarmVictims(
 func (s *Server) WarmExpand(slug string) (bool, error) {
 	release := s.acquireDeployLock(slug)
 	defer release()
+	return s.expandWarmLocked(slug, nil, 0)
+}
 
+// ReconcileWarmFloor restores only the shortfall in an idle pool. Use the
+// watcher's snapshot to skip healthy pools without acquiring an app lock or
+// reading the database again. A busy pool is checked on the next tick.
+func (s *Server) ReconcileWarmFloor(app *db.App, reps []*db.Replica, retrying int) error {
+	if s.warmShortfall(app, reps) <= retrying {
+		return nil
+	}
+	release, ok := s.TryAcquireAppOperation(app.Slug)
+	if !ok {
+		return nil
+	}
+	defer release()
+	_, err := s.expandWarmLocked(app.Slug, app, retrying)
+	return err
+}
+
+// Traffic requests all parked workers. For an idle pool, only the observed
+// identity survives lock acquisition. Read the minimum and capacity afresh.
+func (s *Server) expandWarmLocked(slug string, floorFor *db.App, retrying int) (bool, error) {
 	app, err := s.store.GetAppBySlug(slug)
 	if err != nil {
 		return false, fmt.Errorf("warm expand %s: get app: %w", slug, err)
+	}
+	if floorFor != nil && (app.ID != floorFor.ID || app.MinWarmReplicas <= 0) {
+		return false, nil
 	}
 	if err := s.guardActivationLifecycle(app.ID, "warm expand "+slug); err != nil {
 		return false, err
@@ -302,14 +366,18 @@ func (s *Server) WarmExpand(slug string) (bool, error) {
 
 	// Collect warm victims parked by WarmShrink: stopped (cold) or suspended
 	// (frozen) rows. Manual stops (desired_state='stopped') are deliberately
-	// excluded. restoreWarmVictims thaws the suspended ones and cold-boots the rest.
+	// excluded. bootWarmVictims thaws the suspended ones and cold-boots the rest.
 	var victims []warmVictim
 	for _, r := range reps {
-		if r.DesiredState == db.ReplicaDesiredWarm && (r.Status == "stopped" || r.Status == "suspended") {
+		if r.Index < app.Replicas && parkedReplica(r) {
 			victims = append(victims, warmVictim{index: r.Index, rep: r})
 		}
 	}
-	if len(victims) == 0 {
+	limit := len(victims)
+	if floorFor != nil {
+		limit = min(limit, s.warmShortfall(app, reps)-retrying)
+	}
+	if limit <= 0 {
 		return false, nil
 	}
 
@@ -357,10 +425,8 @@ func (s *Server) WarmExpand(slug string) (bool, error) {
 	}, app)
 	p = s.guardDeploymentConsumerStart(app, current, p)
 
-	// Boot warm victims in ascending index order, mirroring the order a full
-	// deploy would use. Continue past individual failures so every victim gets
-	// an attempt; accumulate the first error to surface to the caller.
-	anyRestored, firstErr := s.bootWarmVictims("warm expand", app, current, p, victims)
+	// A deferred cold start must not hide a later slot that can thaw.
+	anyRestored, firstErr := s.bootWarmVictims("warm expand", app, current, p, victims, limit)
 
 	// Recount live replicas after expansion for the audit detail.
 	liveAfter := liveBefore

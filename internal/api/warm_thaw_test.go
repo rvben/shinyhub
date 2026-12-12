@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
+	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
 )
 
@@ -154,5 +156,133 @@ func TestWarmExpand_ThawFailureFallsBackToColdBoot(t *testing.T) {
 		if r.Index == 1 && (r.Status != "running" || r.DesiredState != "running") {
 			t.Errorf("replica 1 = %s/%s, want running/running", r.Status, r.DesiredState)
 		}
+	}
+}
+
+func TestRaisedWarmFloorAfterSnapshotEviction(t *testing.T) {
+	s, app := newAutoscaleScanPool(t, 3)
+	t.Cleanup(func() { s.Close(); _ = s.manager.Stop(app.Slug) })
+	s.manager.RegisterRuntime("default", &fakeSnapshotter{NativeRuntime: process.NewNativeRuntime(), suspendFreed: true})
+	for i := range app.Replicas {
+		if _, err := s.manager.Start(process.StartParams{
+			Slug: app.Slug, AppID: app.ID, Index: i, Tier: "default", Dir: t.TempDir(),
+			Command: []string{"sleep", "120"}, Port: 9000 + i,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patchResizeSettings(t, s, app.Slug, map[string]any{"min_warm_replicas": 1})
+	if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); err != nil || !changed {
+		t.Fatalf("park workers: changed=%t err=%v", changed, err)
+	}
+	snapshots, err := s.store.ListSuspendedReplicas()
+	if err != nil || len(snapshots) != 2 {
+		t.Fatalf("expected two frozen workers: %v %v", snapshots, err)
+	}
+	w := lifecycle.NewStandalone(lifecycle.Config{
+		HibernateTimeout: time.Hour, MaxSuspended: 1,
+	}, s.manager, s.proxy, s.store, nil)
+	w.SetTryAppOperation(s.TryAcquireAppOperation)
+	w.SetWarmOps(func(slug string, floor int) (bool, error) {
+		return s.WarmShrinkLocked(slug, floor, 30*time.Second)
+	}, s.WarmExpand)
+	w.SetWarmFloorReconciler(s.ReconcileWarmFloor)
+	w.RunOnce()
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("rows: %v %v", rows, err)
+	}
+	evicted := rows[snapshots[0].Index]
+	if evicted.Status != "stopped" || evicted.DesiredState != db.ReplicaDesiredWarm || evicted.DeploymentID == nil {
+		t.Errorf("evicted slot %d: %s/%s deployment=%v", evicted.Index, evicted.Status, evicted.DesiredState, evicted.DeploymentID)
+	}
+	s.resumeReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+		if _, err := s.manager.Resume(app.Slug, index); err != nil {
+			return nil, err
+		}
+		url := "http://127.0.0.1:" + itoa10(9000+index)
+		return &deploy.Result{Index: index, EndpointURL: url}, s.proxy.RegisterReplica(app.Slug, index, url, nil, p.DeploymentID)
+	}
+	patchResizeSettings(t, s, app.Slug, map[string]any{"min_warm_replicas": 3})
+	w.RunOnce()
+	for i := range app.Replicas {
+		if s.proxy.ReplicaTargetURL(app.Slug, i) == "" {
+			t.Errorf("slot %d did not return to service after raising the floor", i)
+		}
+	}
+}
+
+func TestRaisedWarmFloorUnderMemoryPressure(t *testing.T) {
+	for _, thaw := range []bool{false, true} {
+		t.Run(fmt.Sprintf("thaw=%t", thaw), func(t *testing.T) {
+			s, app, rt := newWarmExpandServer(t, "demo", 3, []int{1, 2}, nil)
+			t.Cleanup(s.Close)
+			startIdleWorker(t, s, app, 0)
+			if err := s.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
+				t.Fatal(err)
+			}
+			// A cold boot cannot fit. A frozen replica can still be thawed.
+			frozen := 1
+			if thaw {
+				frozen = 2
+				s.resumeReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+					url := "http://127.0.0.1:9002"
+					return &deploy.Result{Index: index, EndpointURL: url}, s.proxy.RegisterReplica(app.Slug, index, url, nil, p.DeploymentID)
+				}
+			}
+			if err := s.store.UpdateReplicaStatus(app.ID, frozen, db.ReplicaStatusSuspended); err != nil {
+				t.Fatal(err)
+			}
+			s.proxy.SetMemoryGuard(512, func() (int, bool) { return 600, true })
+			w := lifecycle.NewStandalone(lifecycle.Config{HibernateTimeout: time.Hour}, s.manager, s.proxy, s.store, nil)
+			w.SetWarmOps(nil, s.WarmExpand)
+			w.SetWarmFloorReconciler(func(app *db.App, rows []*db.Replica, retrying int) error {
+				err := s.ReconcileWarmFloor(app, rows, retrying)
+				if (err == nil) != thaw {
+					t.Errorf("recovery error=%v with thaw available=%t", err, thaw)
+				}
+				return err
+			})
+			w.RunOnce()
+			if got := rt.boosted(); len(got) != 0 {
+				t.Errorf("cold boot under memory pressure: %v", got)
+			}
+			if got := s.proxy.ReplicaTargetURL(app.Slug, 2) != ""; got != thaw {
+				t.Errorf("last slot routed=%t want %t", got, thaw)
+			}
+		})
+	}
+}
+
+func TestWarmExpandSkipsPendingEviction(t *testing.T) {
+	for _, traffic := range []bool{false, true} {
+		t.Run(fmt.Sprintf("traffic=%t", traffic), func(t *testing.T) {
+			s, app, _ := newWarmExpandServer(t, "demo", 3, []int{1, 2}, nil)
+			t.Cleanup(s.Close)
+			if err := s.store.UpdateReplicaStatus(app.ID, 1, db.ReplicaStatusSuspended); err != nil {
+				t.Fatal(err)
+			}
+			s.resumeReplica = func(deploy.Params, int) (*deploy.Result, error) {
+				return nil, process.ErrReplicaStopPending
+			}
+			if traffic {
+				changed, err := s.WarmExpand(app.Slug)
+				if !changed || !errors.Is(err, process.ErrReplicaStopPending) {
+					t.Fatalf("expected partial expansion with a pending eviction, got %t %v", changed, err)
+				}
+			} else {
+				startIdleWorker(t, s, app, 0)
+				if err := s.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
+					t.Fatal(err)
+				}
+				w := lifecycle.NewStandalone(lifecycle.Config{HibernateTimeout: time.Hour}, s.manager, s.proxy, s.store, nil)
+				w.SetWarmOps(nil, s.WarmExpand)
+				w.SetWarmFloorReconciler(s.ReconcileWarmFloor)
+				w.RunOnce()
+			}
+			if s.proxy.ReplicaTargetURL(app.Slug, 1) != "" || s.proxy.ReplicaTargetURL(app.Slug, 2) == "" {
+				t.Fatal("only the unblocked slot should have started")
+			}
+		})
 	}
 }

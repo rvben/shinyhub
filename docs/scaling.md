@@ -342,6 +342,13 @@ process is already listening.
   Before suspending or stopping a worker, ShinyHub records the drain so other
   routers can stop sending new sessions to it. If that write fails, the worker
   stays in service. Existing sessions have until the drain deadline to finish.
+- **Raising the minimum.** If the pool is already parked, the watcher restores
+  just enough workers to reach the new minimum without waiting for traffic.
+  For example, raising the floor from one to two on an idle three-replica app
+  leaves one replica parked. Evicting a frozen snapshot keeps the slot eligible
+  for a cold start. When memory is tight, another frozen worker can still
+  resume. The watcher retries any remaining shortfall on later ticks.
+  Manually stopped replicas and apps put to sleep stay stopped.
 - **Instant first response.** A user hitting a warm idle app skips the loading
   page entirely. Burst traffic re-expands the pool to full capacity (up to
   `replicas`) through the same admission logic as a running app; a single

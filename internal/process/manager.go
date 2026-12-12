@@ -2493,7 +2493,8 @@ func (m *Manager) SuspendReplica(slug string, index int) (bool, error) {
 // entry returns to StatusRunning with the resumed endpoint's URL/WorkerID/handle.
 // Returns a wrapped ErrRuntimeNotSnapshotter, ErrReplicaNotSuspended, or
 // ErrReplicaNotFound sentinel when the slot cannot be resumed, so the caller
-// cold-boots it instead.
+// cold-boots it instead. ErrReplicaStopPending means the caller must wait
+// for exit confirmation before attempting a replacement.
 func (m *Manager) Resume(slug string, index int) (ReplicaEndpoint, error) {
 	m.mu.Lock()
 	poolKey := m.activePoolKeyLocked(slug)
@@ -2503,6 +2504,10 @@ func (m *Manager) Resume(slug string, index int) (ReplicaEndpoint, error) {
 		return ReplicaEndpoint{}, fmt.Errorf("app %s replica %d: %w", slug, index, ErrReplicaNotFound)
 	}
 	e := pool[index]
+	if e.stopPending || (e.stopped && !e.exitObserved) {
+		m.mu.Unlock()
+		return ReplicaEndpoint{}, fmt.Errorf("app %s replica %d: %w", slug, index, ErrReplicaStopPending)
+	}
 	if e.info.Status != StatusSuspended {
 		m.mu.Unlock()
 		return ReplicaEndpoint{}, fmt.Errorf("app %s replica %d: %w", slug, index, ErrReplicaNotSuspended)
@@ -2522,27 +2527,25 @@ func (m *Manager) Resume(slug string, index int) (ReplicaEndpoint, error) {
 	}
 
 	m.mu.Lock()
-	// Re-check identity under the lock: only update the entry we resumed, never a
-	// fresh replacement created by a concurrent stop/start while Resume ran
-	// unlocked (matches the Start/StopReplica handle-equality idiom). Also require
-	// it is still the pre-resume StatusSuspended we observed: a Stop that began
-	// while Resume was unlocked (stopped=true) or an unrelated exit the
-	// exit-monitor already classified (StatusCrashed/Lost) must not be overwritten
-	// back to StatusRunning.
-	if pool := m.entries[poolKey]; index < len(pool) && pool[index] != nil && pool[index].handle == handle &&
-		!pool[index].stopped && pool[index].info.Status == StatusSuspended {
-		if ep.URL == "" {
-			// In-place resume (e.g. docker unpause) preserves the route; keep the
-			// known endpoint URL rather than clobbering it with an empty one. A
-			// driver that restores under a new identity returns a non-empty URL.
-			ep.URL = pool[index].info.EndpointURL
-		}
-		pool[index].info.Status = StatusRunning
-		pool[index].info.EndpointURL = ep.URL
-		pool[index].info.WorkerID = ep.WorkerID
-		pool[index].handle = ep.Handle
+	defer m.mu.Unlock()
+	// The driver runs without the manager lock. Only publish its endpoint
+	// if the same suspended worker still owns the slot and is free to serve.
+	if e.stopPending || (e.stopped && !e.exitObserved) {
+		return ReplicaEndpoint{}, fmt.Errorf("app %s replica %d: %w", slug, index, ErrReplicaStopPending)
 	}
-	m.mu.Unlock()
+	pool = m.entries[poolKey]
+	if index >= len(pool) || pool[index] != e || e.handle != handle || e.info.Status != StatusSuspended {
+		return ReplicaEndpoint{}, fmt.Errorf("app %s replica %d: %w", slug, index, ErrReplicaNotSuspended)
+	}
+	if ep.URL == "" {
+		// In-place resume preserves the route. Drivers that restore under
+		// a new identity return a non-empty URL.
+		ep.URL = e.info.EndpointURL
+	}
+	e.info.Status = StatusRunning
+	e.info.EndpointURL = ep.URL
+	e.info.WorkerID = ep.WorkerID
+	e.handle = ep.Handle
 	return ep, nil
 }
 

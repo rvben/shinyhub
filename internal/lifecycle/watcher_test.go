@@ -35,7 +35,7 @@ type fakeManager struct {
 	suspendErr   error
 	suspendCalls int
 
-	// stoppedReplicas records every StopReplica(slug, index) call (GC eviction).
+	// stoppedReplicas records every StopReplica(slug, index) call.
 	stoppedReplicas []replicaKey
 
 	// logTail is returned verbatim by LogTail (the captured crash diagnostic).
@@ -909,6 +909,16 @@ func (f *fakeStore) ListSuspendedReplicas() ([]db.SuspendedReplica, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.suspendedReplicas, nil
+}
+
+func (f *fakeStore) EvictSuspendedReplica(slot *db.Replica) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	slot.Status = "stopped"
+	if slot.DesiredState != db.ReplicaDesiredWarm {
+		slot.DesiredState = "stopped"
+	}
+	return nil
 }
 
 func (f *fakeStore) ReapStaleReplicaSessions(_ int64) error {
@@ -3017,6 +3027,9 @@ func (m *orderCheckingManager) LogTail(slug string, index, n int) string {
 }
 func (m *orderCheckingManager) StopReplica(slug string, index int) error {
 	return m.inner.StopReplica(slug, index)
+}
+func (m *orderCheckingManager) StopReplicaConfirmed(slug string, index int) error {
+	return m.inner.StopReplicaConfirmed(slug, index)
 }
 func (m *orderCheckingManager) TransportForWorker(tier, nodeID string) http.RoundTripper {
 	return m.inner.TransportForWorker(tier, nodeID)
