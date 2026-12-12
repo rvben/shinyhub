@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -993,6 +994,67 @@ func TestDeploymentReleaseNumbers(t *testing.T) {
 	}
 	if _, ok := env["released_at"]; !ok {
 		t.Error("envelope missing released_at")
+	}
+}
+
+func TestAppReleaseAfterRollingRestart(t *testing.T) {
+	srv, store := newTestServer(t)
+	owner, token := mkUser(t, store, "owner", "developer")
+	if _, err := store.CreateApp(db.CreateAppParams{Slug: "demo", Name: "Demo", OwnerID: owner}); err != nil {
+		t.Fatal(err)
+	}
+	app, err := store.GetAppBySlug("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := store.BeginDeploymentWithOrigin(app.ID, "100", t.TempDir(), "", nil,
+		db.DeploymentOrigin{Kind: db.DeploymentOriginDirect, Channel: db.DeploymentChannelCLI, Actor: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetDeploymentDigest(release.ID, "sha256:example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromoteDeployment(release.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Give the original release and the restart distinct timestamps even on
+	// databases with second-resolution deployment timestamps.
+	if _, err := store.DB().Exec("UPDATE deployments SET created_at = '2025-01-01 00:00:00' WHERE id = ?", release.ID); err != nil {
+		t.Fatal(err)
+	}
+	detail := func() map[string]any {
+		t.Helper()
+		rec := do(t, srv, http.MethodGet, "/api/apps/demo", token, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("detail: %d %s", rec.Code, rec.Body.String())
+		}
+		return decodeEnvelope(t, rec)
+	}
+	before := detail()
+	if before["release_number"] != float64(1) || before["released_version"] != "100" || before["released_at"] == nil || before["deployment_provenance"] == nil {
+		t.Fatal("expected an attributed first release")
+	}
+	roll, err := store.EnqueueRollingRestart(app, release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := store.ActivationDeployment(roll.ID, release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromoteDeployment(candidate.ID); err != nil {
+		t.Fatal(err)
+	}
+	serving, err := store.GetServingDeployment(app.ID)
+	if err != nil || serving.ID != candidate.ID {
+		t.Fatalf("restart did not change the serving generation: %v", err)
+	}
+	after := detail()
+	for _, field := range []string{"release_number", "released_at", "released_version", "deployment_provenance"} {
+		if !reflect.DeepEqual(after[field], before[field]) {
+			t.Errorf("restart changed %s from %v to %v", field, before[field], after[field])
+		}
 	}
 }
 

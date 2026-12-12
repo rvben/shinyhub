@@ -1084,13 +1084,10 @@ type App struct {
 	// or nil if the app has never been deployed. Joined in via the
 	// deploymentSummarySQL fragment below.
 	LastDeployedAt *time.Time `json:"last_deployed_at,omitempty"`
-	// ReleaseNumber is the count of succeeded deployment rows. It is the
-	// human-facing release sequence used by the app detail and card surfaces;
-	// unlike DeployCount it includes a successful rollback as a new release.
+	// ReleaseNumber counts successful bundle deployments, including rollbacks.
+	// A serving-only restart of the same bundle does not create a release.
 	ReleaseNumber int `json:"release_number,omitempty"`
-	// ReleasedAt is the timestamp of the newest succeeded deployment row. It
-	// deliberately ignores a newer failed attempt so "Deployed …" always dates
-	// the bundle that can actually be opened.
+	// ReleasedAt dates the newest successful bundle deployment.
 	ReleasedAt *time.Time `json:"released_at,omitempty"`
 	// CurrentVersion is the version string of the most-recent deployment,
 	// or empty if the app has never been deployed.
@@ -3378,9 +3375,9 @@ type DeploymentProvenance struct {
 	Metadata           provenance.Metadata `json:"metadata,omitempty"`
 }
 
-// CurrentDeploymentProvenance returns the attribution of the live succeeded
-// deployment. Legacy deployments return nil so the detail header stays quiet;
-// direct deployments and rollbacks return their actor/channel attribution.
+// CurrentDeploymentProvenance attributes the current release to its publisher.
+// A restart has its own serving identity but does not publish the bundle.
+// Legacy releases without attribution return nil.
 func (s *Store) CurrentDeploymentProvenance(appID int64) (*DeploymentProvenance, error) {
 	var p DeploymentProvenance
 	var originKind, originChannel, originActor string
@@ -3398,7 +3395,8 @@ func (s *Store) CurrentDeploymentProvenance(appID int64) (*DeploymentProvenance,
 		FROM deployments d
 		LEFT JOIN fleet_runs fr ON fr.id = d.run_id
 		LEFT JOIN development_sessions ds ON ds.id = d.development_session_id
-		WHERE d.app_id = ? AND d.status = 'succeeded' ORDER BY d.id DESC LIMIT 1`, appID).
+		WHERE d.app_id = ? AND d.status = 'succeeded' AND d.serving_activation_id IS NULL
+		ORDER BY d.id DESC LIMIT 1`, appID).
 		Scan(&originKind, &originChannel, &developmentSessionID, &originUserID, &originActor,
 			&originCredentialID, &originCredentialType, &originCredentialName, &publisherName, &publisherFingerprint,
 			&developmentTarget, &developmentStatus, &developmentCreated, &developmentUpdated, &developmentEnded, &developmentExpires,
@@ -3452,27 +3450,19 @@ func (s *Store) CurrentDeploymentProvenance(appID int64) (*DeploymentProvenance,
 	return &p, nil
 }
 
-// CurrentRelease returns the app's current release number (count of succeeded
-// deployments), and the timestamp + epoch version of the live (newest succeeded)
-// deployment; ok = whether any succeeded deployment exists. Powers the detail
-// header "vN · date" and the bundle-id hover.
-//
-// One statement so the count and the live row are a consistent snapshot (a
-// promotion racing between two queries can't pair an old number with a new date).
-// The live row is the newest SUCCEEDED by id - not MAX(created_at) and not the
-// status-agnostic current_version - so a failed/pending latest attempt is ignored
-// and a rollback (a new succeeded row reusing an old version) reports its own date.
-// Reading the row's created_at column (vs an aggregate) avoids the modernc-sqlite
-// string-scan trap.
+// CurrentRelease reads the release number, timestamp and bundle version in
+// one snapshot. A rollback publishes a new release even when it reuses an
+// old bundle. A serving-only activation leaves all three fields unchanged.
 func (s *Store) CurrentRelease(appID int64) (number int, releasedAt time.Time, version string, ok bool) {
 	var n int
 	var at time.Time
 	var v string
 	err := s.db.QueryRow(`
-		SELECT (SELECT COUNT(*) FROM deployments WHERE app_id = ? AND status = 'succeeded'),
+		SELECT (SELECT COUNT(*) FROM deployments
+		        WHERE app_id = ? AND status = 'succeeded' AND serving_activation_id IS NULL),
 		       created_at, version
 		FROM deployments
-		WHERE app_id = ? AND status = 'succeeded'
+		WHERE app_id = ? AND status = 'succeeded' AND serving_activation_id IS NULL
 		ORDER BY id DESC LIMIT 1`, appID, appID).Scan(&n, &at, &v)
 	if err != nil {
 		// No succeeded deploy (sql.ErrNoRows) or a read error → omit the fields.
