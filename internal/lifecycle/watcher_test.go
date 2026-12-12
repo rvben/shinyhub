@@ -344,6 +344,11 @@ func (f *fakeProxy) Deregister(slug string) {
 	f.mu.Unlock()
 }
 func (f *fakeProxy) DeregisterReplicaIfTarget(string, int, string) bool { return true }
+func (f *fakeProxy) PoolIdle(slug string, quiet time.Duration) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.hibernateNever && time.Since(f.seen[slug]) >= quiet
+}
 func (f *fakeProxy) BeginHibernate(slug string, since time.Time) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2729,7 +2734,7 @@ func TestClusteredHibernation_OtherInstanceActiveBlocksHibernation(t *testing.T)
 // lastSeen is set to 2h ago so the time-idle check passes. hibernateNever forces
 // BeginHibernate to return false regardless of the seen timestamp, isolating the
 // (C) guard from the (A) time check. This is the only test that exercises the
-// path where handleIdleClustered reaches BeginHibernate and is blocked there.
+// path where handleIdle reaches BeginHibernate and is blocked there.
 func TestClusteredHibernation_LocalRaceBlocksDBCAS(t *testing.T) {
 	mgr := &fakeManager{entries: []*process.ProcessInfo{
 		{Slug: "app", Index: 0, Status: process.StatusRunning},
@@ -3985,5 +3990,51 @@ func TestHibernation_NeverUsedPoolIgnoresMetadataUpdates(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestHandleIdleRechecksWarmPoolAtLease(t *testing.T) {
+	for _, change := range []string{"busy", "local request", "active peer", "recent peer", "replaced app"} {
+		t.Run(change, func(t *testing.T) {
+			st := newFakeStore(map[string]*db.App{"demo": {
+				ID: 1, Slug: "demo", Status: "running", Replicas: 3, MinWarmReplicas: 1,
+			}}, nil)
+			st.fleetIdleSinceSec = db.NoFleetActivity
+			mgr, prx := &fakeManager{}, newFakeProxy()
+			prx.seen["demo"] = time.Now().Add(-2 * time.Hour)
+			w := newTestWatcher(Config{
+				HibernateTimeout: 30 * time.Minute, Clustered: true, InstanceID: "self",
+			}, mgr, prx, st, nil)
+			attempts, releases, shrinks := 0, 0, 0
+			w.SetTryAppOperation(func(slug string) (func(), bool) {
+				attempts++
+				switch change {
+				case "busy":
+					return nil, false
+				case "local request":
+					prx.seen[slug] = time.Now()
+				case "active peer":
+					st.fleetActive = 1
+				case "recent peer":
+					st.fleetIdleSinceSec = 1
+				case "replaced app":
+					replacement := *st.apps[slug]
+					replacement.ID++
+					st.apps[slug] = &replacement
+				}
+				return func() { releases++ }, true
+			})
+			w.SetWarmOps(func(string, int) (bool, error) {
+				shrinks++
+				return true, nil
+			}, nil)
+			w.handleIdle("demo", 3)
+			if shrinks != 0 || len(mgr.stopped) != 0 || len(prx.hibernated) != 0 {
+				t.Fatalf("unexpected idle action: shrinks=%d stops=%v hibernations=%v", shrinks, mgr.stopped, prx.hibernated)
+			}
+			if attempts != 1 || (change == "busy" && releases != 0) || (change != "busy" && releases != 1) {
+				t.Fatalf("lease attempts=%d releases=%d", attempts, releases)
+			}
+		})
 	}
 }

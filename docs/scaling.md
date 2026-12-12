@@ -334,6 +334,11 @@ process is already listening.
 
 - **Idle floor.** The watcher keeps `min_warm_replicas` workers accepting
   connections and parks the rest without changing the configured replica count.
+  If another operation holds the app lock, the watcher tries again on a later
+  tick. Under the lock it rechecks the idle timeout and minimum before choosing
+  between parking workers and hibernating the whole app. Workers without a
+  running process or an available route do not count toward the minimum.
+  An open WebSocket keeps the app active even if no new requests arrive.
   Before suspending or stopping a worker, ShinyHub records the drain so other
   routers can stop sending new sessions to it. If that write fails, the worker
   stays in service. Existing sessions have until the drain deadline to finish.

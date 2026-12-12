@@ -21,6 +21,7 @@ import (
 	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/proxy"
+	"github.com/rvben/shinyhub/internal/upgrade"
 )
 
 // recordingRuntime wraps any Runtime and records the PID of every SIGTERM
@@ -85,6 +86,7 @@ func newIdlePool(t *testing.T, rt process.Runtime) (*Server, *db.App, *process.P
 		t.Fatal(err)
 	}
 	s.proxy.SetPoolSize(app.Slug, 2)
+	startIdleWorker(t, s, app, 0)
 	if err := s.proxy.RegisterReplica(app.Slug, 1, info.EndpointURL, nil, dep.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +343,7 @@ func TestWarmShrink_DrainsToFloor(t *testing.T) {
 	srv.manager.RegisterRuntime("default", rec)
 
 	srv.proxy.SetPoolSize("demo", 3)
+	startIdleWorker(t, srv, app, 0)
 	for i := 0; i < 3; i++ {
 		if err := srv.proxy.RegisterReplica("demo", i, "http://127.0.0.1:"+itoa10(9000+i), nil, 0); err != nil {
 			t.Fatalf("register replica %d: %v", i, err)
@@ -512,6 +515,7 @@ func TestWarmShrink_SkipsAlreadyStoppedVictims(t *testing.T) {
 	}
 
 	srv.proxy.SetPoolSize("demo", 3)
+	startIdleWorker(t, srv, app, 0)
 	// Only register live backends for the floor (0) and the running victim (2).
 	// Index 1 is already stopped so it has no backend.
 	for _, idx := range []int{0, 2} {
@@ -562,7 +566,7 @@ func TestWarmShrink_SkipsAlreadyStoppedVictims(t *testing.T) {
 // WarmShrink inside the lock; while blocked, TryLock must fail. After unblocking,
 // TryLock must succeed.
 func TestWarmShrink_HoldsDeployLock(t *testing.T) {
-	srv, _ := newScaleTestServer(t, "demo", 2, &config.Config{})
+	srv, app := newScaleTestServer(t, "demo", 2, &config.Config{})
 
 	// A drain-blocking runtime: Signal succeeds but the process never exits
 	// until we close the unblock channel, so waitForDrain spins until grace.
@@ -580,6 +584,7 @@ func TestWarmShrink_HoldsDeployLock(t *testing.T) {
 
 	// Start the victim on the spy tier.
 	srv.proxy.SetPoolSize("demo", 2)
+	startIdleWorker(t, srv, app, 0)
 	if err := srv.proxy.RegisterReplica("demo", 1, "http://127.0.0.1:19302", nil, 0); err != nil {
 		t.Fatalf("register replica 1: %v", err)
 	}
@@ -1106,9 +1111,7 @@ func TestWarmShrink_AutoscaleRetiresParkedReplicasBeforeExpand(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i := 0; i < 3; i++ {
-				if err := srv.proxy.RegisterReplica("demo", i, fmt.Sprintf("http://127.0.0.1:%d", 9000+i), nil, 0); err != nil {
-					t.Fatal(err)
-				}
+				startIdleWorker(t, srv, app, i)
 			}
 			if changed, err := srv.WarmShrink("demo", 1, time.Millisecond); err != nil || !changed {
 				t.Fatalf("WarmShrink = %v, %v; want true, nil", changed, err)
@@ -1166,5 +1169,222 @@ func TestWarmShrink_AutoscaleRetiresParkedReplicasBeforeExpand(t *testing.T) {
 				t.Fatalf("booted %v; parked replicas should have been retired without starting", booted)
 			}
 		})
+	}
+}
+
+// Commit the same settings as the dashboard after the watcher reads its
+// idle policy and before the app operation begins.
+func TestIdleSettingsAtLock(t *testing.T) {
+	for _, clustered := range []bool{false, true} {
+		for _, tc := range []struct {
+			name   string
+			before int
+			edit   map[string]any
+			want   int
+		}{
+			{"unchanged", 1, nil, 1},
+			{"raise", 1, map[string]any{"min_warm_replicas": 2}, 2},
+			{"disable floor", 1, map[string]any{"min_warm_replicas": 0}, 0},
+			{"partial floor", 0, map[string]any{"min_warm_replicas": 2}, 2},
+			{"enable floor", 0, map[string]any{"min_warm_replicas": 3}, 3},
+			{"disable warm idle", 1, map[string]any{"hibernate_timeout_minutes": 0}, 3},
+			{"extend cold timeout", 0, map[string]any{"hibernate_timeout_minutes": 60}, 3},
+		} {
+			t.Run(fmt.Sprintf("cluster=%t/%s", clustered, tc.name), func(t *testing.T) {
+				s, app := newAutoscaleScanPool(t, 3)
+				t.Cleanup(func() { s.Close(); _ = s.manager.Stop(app.Slug) })
+				if clustered {
+					s.SetCluster("owner")
+				}
+				if err := s.store.UpdateAppMinWarmReplicas(app.ID, tc.before); err != nil {
+					t.Fatal(err)
+				}
+				for i := range app.Replicas {
+					startIdleWorker(t, s, app, i)
+				}
+				w := lifecycle.NewStandalone(lifecycle.Config{
+					HibernateTimeout: time.Nanosecond, RestartMaxAttempts: 5,
+					Clustered: clustered, InstanceID: "owner",
+				}, s.manager, s.proxy, s.store, nil)
+				w.SetOperationInFlight(s.DeployInFlight)
+				edited := false
+				w.SetTryAppOperation(func(slug string) (func(), bool) {
+					if !edited && tc.edit != nil {
+						patchResizeSettings(t, s, app.Slug, tc.edit)
+					}
+					edited = true
+					return s.TryAcquireAppOperation(slug)
+				})
+				w.SetWarmOps(func(slug string, floor int) (bool, error) {
+					if !s.DeployInFlight(slug) {
+						t.Fatal("warm shrink outside the app operation")
+					}
+					return s.WarmShrinkLocked(slug, floor, 30*time.Second)
+				}, s.WarmExpand)
+				w.RunOnce()
+				if !edited {
+					t.Fatal("idle operation never reached the settings change")
+				}
+				rows, err := s.store.ListReplicas(app.ID)
+				if err != nil || len(rows) != 3 {
+					t.Fatalf("rows: %v %v", rows, err)
+				}
+				for _, row := range rows {
+					_, live := s.manager.GetReplica(app.Slug, row.Index)
+					routed := s.proxy.ReplicaTargetURL(app.Slug, row.Index) != ""
+					want := row.Index < tc.want
+					desired := "running"
+					if tc.want == 0 {
+						desired = "stopped"
+					} else if !want {
+						desired = db.ReplicaDesiredWarm
+					}
+					if live != want || routed != want || (row.Status == "running") != want || row.DesiredState != desired {
+						t.Errorf("slot %d: managed=%t routed=%t %s/%s want serving=%t", row.Index, live, routed, row.Status, row.DesiredState, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func startIdleWorker(t *testing.T, s *Server, app *db.App, i int) {
+	t.Helper()
+	// Keep the survivor independent of any fault-injecting runtime on a victim.
+	s.manager.RegisterRuntime("idle-test", process.NewNativeRuntime())
+	info, err := s.manager.Start(process.StartParams{
+		Slug: app.Slug, AppID: app.ID, Index: i, Tier: "idle-test", Dir: t.TempDir(),
+		Command: []string{"sleep", "120"}, Port: 9000 + i,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.manager.StopReplica(app.Slug, i) })
+	if s.proxy.ReplicaTargetURL(app.Slug, i) == "" {
+		if err := s.proxy.RegisterReplica(app.Slug, i, info.EndpointURL, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWarmShrinkCountsServingWorkers(t *testing.T) {
+	for _, hole := range []string{"parked", "unrouted", "draining", "missing process"} {
+		t.Run(hole, func(t *testing.T) {
+			s, app := newAutoscaleScanPool(t, 4)
+			t.Cleanup(func() { s.Close(); _ = s.manager.Stop(app.Slug) })
+			if err := s.store.UpdateAppMinWarmReplicas(app.ID, 2); err != nil {
+				t.Fatal(err)
+			}
+			for i := 1; i < app.Replicas; i++ {
+				startIdleWorker(t, s, app, i)
+			}
+			if hole == "parked" {
+				if err := s.store.UpsertReplica(db.UpsertReplicaParams{
+					AppID: app.ID, Index: 0, Status: "stopped", DesiredState: db.ReplicaDesiredWarm,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if hole == "draining" || hole == "unrouted" {
+				startIdleWorker(t, s, app, 0)
+			}
+			switch hole {
+			case "draining":
+				if !s.proxy.DrainReplica(app.Slug, 0) {
+					t.Fatal("mark slot zero draining")
+				}
+			case "unrouted", "parked":
+				if !s.proxy.DeregisterReplicaIfTarget(app.Slug, 0, s.proxy.ReplicaTargetURL(app.Slug, 0)) {
+					t.Fatal("remove unavailable route")
+				}
+			}
+			// A stale caller requests one worker. The saved floor still requires two.
+			if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); err != nil || !changed {
+				t.Fatalf("warm shrink = %t, %v", changed, err)
+			}
+			for i := 1; i < app.Replicas; i++ {
+				_, live := s.manager.GetReplica(app.Slug, i)
+				routed := s.proxy.ReplicaTargetURL(app.Slug, i) != ""
+				if live != (i <= 2) || routed != (i <= 2) {
+					t.Errorf("slot %d: managed=%t routed=%t want serving=%t", i, live, routed, i <= 2)
+				}
+			}
+		})
+	}
+}
+
+func TestWarmIdleKeepsOpenSession(t *testing.T) {
+	s, app := newAutoscaleScanPool(t, 2)
+	t.Cleanup(s.Close)
+	for i := range app.Replicas {
+		startIdleWorker(t, s, app, i)
+	}
+	if err := s.store.UpdateAppMinWarmReplicas(app.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	conn, check := resizeSession(t, s, app.Slug, 1)
+	// Parking timestamps have second precision. Allow a full idle window
+	// so the opening request unambiguously predates the parked row.
+	const timeout = time.Second
+	waitResize(t, func() bool { return time.Since(s.proxy.IdleSince(app.Slug)) >= timeout })
+	w := lifecycle.NewStandalone(lifecycle.Config{HibernateTimeout: timeout}, s.manager, s.proxy, s.store, nil)
+	w.SetTryAppOperation(s.TryAcquireAppOperation)
+	shrinks := 0
+	w.SetWarmOps(func(slug string, floor int) (bool, error) {
+		shrinks++
+		return s.WarmShrinkLocked(slug, floor, 30*time.Second)
+	}, s.WarmExpand)
+	w.RunOnce()
+	if _, ok := s.manager.GetReplica(app.Slug, 1); !ok || shrinks != 0 {
+		t.Fatalf("open session on slot 1: worker present=%t shrink calls=%d", ok, shrinks)
+	}
+	check()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitResize(t, func() bool { return s.proxy.PoolIdle(app.Slug, timeout) })
+	w.RunOnce()
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 || rows[1].DesiredState != db.ReplicaDesiredWarm {
+		t.Fatalf("after close: expected slot 1 parked, got %v, %v", rows, err)
+	}
+	if _, ok := s.manager.GetReplica(app.Slug, 1); ok || shrinks != 1 {
+		t.Fatalf("after close: worker present=%t shrink calls=%d", ok, shrinks)
+	}
+}
+
+// An app already at its minimum still needs to observe sessions relayed
+// by the retiring server, so a later settings edit sees their close time.
+func TestWarmIdleTracksRelayAtFloor(t *testing.T) {
+	s, app := newAutoscaleScanPool(t, 1)
+	t.Cleanup(s.Close)
+	startIdleWorker(t, s, app, 0)
+	if err := s.store.UpdateAppMinWarmReplicas(app.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir() + "/relay"
+	lease, err := upgrade.NewRelayLease(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	if err := lease.Publish([]upgrade.RelayBackend{{
+		Slug: app.Slug, Index: 0, DeploymentID: 1, Sessions: 1, TargetURL: s.proxy.ReplicaTargetURL(app.Slug, 0),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	s.proxy.SetRelayLeases(&upgrade.RelayLeases{Dir: dir})
+	w := lifecycle.NewStandalone(lifecycle.Config{HibernateTimeout: time.Hour}, s.manager, s.proxy, s.store, nil)
+	w.SetTryAppOperation(s.TryAcquireAppOperation)
+	w.SetWarmOps(func(slug string, floor int) (bool, error) {
+		return s.WarmShrinkLocked(slug, floor, 30*time.Second)
+	}, s.WarmExpand)
+	w.RunOnce()
+	if err := lease.Publish(nil); err != nil {
+		t.Fatal(err)
+	}
+	closed := time.Now()
+	if since := s.proxy.IdleSince(app.Slug); since.Before(closed) {
+		t.Fatalf("idle window started at %v before relay closed at %v", since, closed)
 	}
 }

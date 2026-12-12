@@ -19,7 +19,12 @@ import (
 func (s *Server) WarmShrink(slug string, floor int, grace time.Duration) (bool, error) {
 	release := s.acquireDeployLock(slug)
 	defer release()
+	return s.WarmShrinkLocked(slug, floor, grace)
+}
 
+// WarmShrinkLocked keeps the watcher's idle decision and the drain under
+// one app operation. The caller must hold the per-slug deploy lock.
+func (s *Server) WarmShrinkLocked(slug string, floor int, grace time.Duration) (bool, error) {
 	app, err := s.store.GetAppBySlug(slug)
 	if err != nil {
 		return false, fmt.Errorf("warm shrink %s: get app: %w", slug, err)
@@ -40,34 +45,41 @@ func (s *Server) WarmShrink(slug string, floor int, grace time.Duration) (bool, 
 		return false, nil
 	}
 
-	// Clamp the floor to the app's configured replica count so a stale or
-	// over-large floor value never stops more than what is currently configured.
-	effectiveFloor := floor
-	if effectiveFloor > app.Replicas {
-		effectiveFloor = app.Replicas
+	// An explicit request cannot lower the saved minimum.
+	effectiveFloor := max(0, floor, app.MinWarmReplicas)
+	if effectiveFloor >= app.Replicas {
+		return false, nil
 	}
-
+	if s.manager == nil || s.proxy == nil {
+		return false, errors.New("warm shrink requires a process manager and proxy")
+	}
 	reps, err := s.store.ListReplicas(app.ID)
 	if err != nil {
 		return false, fmt.Errorf("warm shrink %s: list replicas: %w", slug, err)
 	}
 
-	// ListReplicas is ordered by index. Drain from the end of the pool.
-	// Extra slots and in-progress drains belong to resize reconciliation.
-	changed := false
-	for i := len(reps) - 1; i >= 0; i-- {
-		slot := reps[i]
-		if slot.Index < effectiveFloor || slot.Index >= app.Replicas ||
-			slot.Status != db.ReplicaStatusRunning || slot.DesiredState != "running" {
+	// A low index may already be parked or unavailable. Reserve the first
+	// N serving workers in index order, then drain from the end of the pool.
+	serving := reps[:0]
+	for _, slot := range reps {
+		if slot.Index >= app.Replicas || slot.Status != db.ReplicaStatusRunning || slot.DesiredState != "running" {
 			continue
 		}
+		info, stopping, _ := s.manager.ReplicaDrainSnapshot(slug, slot.Index, 0)
+		if info == nil || info.Status != process.StatusRunning || stopping != 0 ||
+			s.proxy.ReplicaTargetURL(slug, slot.Index) == "" || s.proxy.IsDraining(slug, slot.Index) {
+			continue
+		}
+		serving = append(serving, slot)
+	}
+	if len(serving) <= effectiveFloor {
+		return false, nil
+	}
+	for i := len(serving) - 1; i >= effectiveFloor; i-- {
+		slot := serving[i]
 		if err := s.parkReplica(app, slot, grace); err != nil {
 			return false, fmt.Errorf("warm shrink %s: replica %d: %w", slug, slot.Index, err)
 		}
-		changed = true
-	}
-	if !changed {
-		return false, nil
 	}
 
 	// Single audit event after the whole batch completes.
@@ -75,7 +87,7 @@ func (s *Server) WarmShrink(slug string, floor int, grace time.Duration) (bool, 
 		Action:       "warm_shrink",
 		ResourceType: "app",
 		ResourceID:   slug,
-		Detail:       db.AuditDetail(map[string]any{"from": app.Replicas, "to": effectiveFloor}),
+		Detail:       db.AuditDetail(map[string]any{"from": len(serving), "to": effectiveFloor}),
 	})
 
 	return true, nil

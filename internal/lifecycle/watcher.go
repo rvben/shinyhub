@@ -268,6 +268,7 @@ type manager interface {
 // proxyBackend is the subset of *proxy.Proxy used by the Watcher.
 type proxyBackend interface {
 	LastSeen(slug string) time.Time
+	PoolIdle(slug string, quiet time.Duration) bool
 	BeginHibernate(slug string, since time.Time) bool
 	Deregister(slug string)
 	DeregisterReplicaIfTarget(slug string, index int, expectURL string) bool
@@ -528,7 +529,7 @@ type Watcher struct {
 	// warmShrink and warmExpand are the pre-warming executors injected via
 	// SetWarmOps. When warmShrink is non-nil and an app has MinWarmReplicas > 0,
 	// the idle path calls warmShrink instead of fully hibernating the app.
-	// Both run under the per-slug deploy lock inside the api.Server methods.
+	// The watcher holds the app lease for shrink. Expand acquires its own.
 	// nil leaves pre-warming disabled: apps hibernate fully regardless of their
 	// configured floor (safe degradation for unconfigured setups).
 	warmShrink func(slug string, floor int) (bool, error)
@@ -759,9 +760,9 @@ func (w *Watcher) SetTracer(t trace.Tracer) {
 	w.tracer = t
 }
 
-// SetWarmOps wires the warm shrink/expand executors (api.Server.WarmShrink
-// and WarmExpand). Both run under the per-slug deploy lock. nil leaves
-// pre-warming disabled (apps hibernate fully regardless of their floor).
+// SetWarmOps runs shrink under the watcher's app lease. The callback must
+// not reacquire that lease. Expand owns its lease because traffic can
+// trigger it independently. A nil shrink disables the warm floor.
 // Call once at startup before Start.
 func (w *Watcher) SetWarmOps(shrink func(slug string, floor int) (bool, error), expand func(slug string) (bool, error)) {
 	w.warmShrink = shrink
@@ -2875,60 +2876,29 @@ func (w *Watcher) idleSince(app *db.App) time.Time {
 	return app.UpdatedAt
 }
 
-// handleIdle checks whether a running app has been idle past its configured
-// timeout and hibernates it if so. It stops all replicas and zeroes replica rows.
-//
-// runningCount is the number of replicas the manager currently reports as running
-// for this slug (derived from the same mgr.All() snapshot as the caller's loop).
-// It is used by the warm-shrink branch to skip the warmShrink call when the app
-// is already at or below its floor, avoiding a lock acquisition and DB read for
-// a no-op.
-//
-// Single-node checks the local pool; clustered mode also checks peer activity.
-// Clustered (w.cfg.Clustered): a conservative fleet-idle CAS is used. See
-// handleIdleClustered for the exact predicate and ordering.
-func (w *Watcher) handleIdle(slug string, runningCount int) {
-	app, err := w.store.GetAppBySlug(slug)
-	if err != nil || w.servingIsolation(app) == "unknown" {
-		return
-	}
-
-	var timeout time.Duration
+// The unlocked check avoids taking the app lease for active pools and
+// pools already at their warm floor. Only the locked check authorizes work.
+func (w *Watcher) idleCandidate(app *db.App, runningCount int) (time.Time, time.Duration, bool) {
+	timeout := w.cfg.HibernateTimeout
 	if app.HibernateTimeoutMinutes != nil {
-		if *app.HibernateTimeoutMinutes == 0 {
-			return // hibernation explicitly disabled for this app
-		}
 		timeout = time.Duration(*app.HibernateTimeoutMinutes) * time.Minute
-	} else {
-		if w.cfg.HibernateTimeout == 0 {
-			return // hibernation disabled globally
-		}
-		timeout = w.cfg.HibernateTimeout
 	}
+	if timeout <= 0 {
+		return time.Time{}, 0, false
+	}
+	// IdleSince also tracks relayed sessions. Keep observing them even at
+	// the floor so their final close starts a full idle window.
+	since := w.idleSince(app)
+	atFloor := w.warmShrink != nil && app.MinWarmReplicas > 0 && runningCount <= app.MinWarmReplicas
+	return since, timeout, !atFloor && time.Since(since) >= timeout
+}
 
-	if w.cfg.Clustered {
-		w.handleIdleClustered(app, timeout, runningCount)
+func (w *Watcher) handleIdle(slug string, runningCount int) {
+	observed, err := w.store.GetAppBySlug(slug)
+	if err != nil {
 		return
 	}
-
-	// Single-node activity comes from readiness or the most recent request.
-	lastActivity := w.idleSince(app)
-	if time.Since(lastActivity) < timeout {
-		return
-	}
-
-	// Warm-shrink branch: when an app has a pre-warming floor and the shrink
-	// executor is wired, shrink to the floor instead of fully hibernating.
-	// Skip when already at or below the floor: the manager's in-memory running
-	// count is the cheapest signal available and avoids a deploy-lock acquisition
-	// and DB reads for a no-op shrink.
-	if app.MinWarmReplicas > 0 && w.warmShrink != nil {
-		if runningCount <= app.MinWarmReplicas {
-			return
-		}
-		if _, err := w.warmShrink(slug, app.MinWarmReplicas); err != nil {
-			slog.Warn("watcher: warm shrink failed", "slug", slug, "err", err)
-		}
+	if _, _, idle := w.idleCandidate(observed, runningCount); !idle {
 		return
 	}
 	release, ok := w.tryAppLease(slug)
@@ -2936,25 +2906,41 @@ func (w *Watcher) handleIdle(slug string, runningCount int) {
 		return
 	}
 	defer release()
-	// The timeout/app snapshot predates lock acquisition. Re-read the intent and
-	// final activity edge while holding the same mutex as activation/deploy.
-	app, err = w.store.GetAppBySlug(slug)
-	if err != nil || !isUpStatus(app.Status) {
+
+	// A settings edit can change the timeout or switch between parking and
+	// full hibernation before the lease is acquired. A reused slug identifies
+	// a different app whose workers were not in this tick's snapshot.
+	app, err := w.store.GetAppBySlug(slug)
+	if err != nil || app.ID != observed.ID || !isUpStatus(app.Status) {
 		return
 	}
-	if w.servingIsolation(app) == "unknown" || w.activationOwnsRuntime(app, "hibernate") {
+	lastActivity, timeout, idle := w.idleCandidate(app, runningCount)
+	if !idle || w.servingIsolation(app) == "unknown" || w.activationOwnsRuntime(app, "idle") {
 		return
 	}
-	lastActivity = w.idleSince(app)
-	if time.Since(lastActivity) < timeout {
+	if w.cfg.Clustered && !w.peersIdle(app, timeout) {
+		return
+	}
+	if app.MinWarmReplicas > 0 && w.warmShrink != nil {
+		// An open WebSocket can outlive the timeout without a new request.
+		// Parking leaves the pool attached, so BeginIdleHibernate's check
+		// for open connections does not run on this path.
+		if !w.prx.PoolIdle(slug, timeout) {
+			return
+		}
+		if _, err := w.warmShrink(slug, app.MinWarmReplicas); err != nil {
+			slog.Warn("watcher: warm shrink failed", "slug", slug, "err", err)
+		}
 		return
 	}
 
-	// CAS-style hibernate: atomically remove the pool from routing iff no
-	// activity has been recorded since the snapshot AND no request is in
-	// flight. If a request slipped in between LastSeen above and here, abort
-	// without stopping the manager — the next tick will reconsider.
+	// Remove the pool only if activity has not advanced and no request is in
+	// flight. A busy pool gets another chance on the next tick.
 	if !w.beginIdleHibernate(slug, lastActivity) {
+		return
+	}
+	if w.cfg.Clustered {
+		w.hibernateClustered(app)
 		return
 	}
 
@@ -2976,127 +2962,34 @@ func (w *Watcher) handleIdle(slug string, runningCount int) {
 	w.recordTransition("hibernate")
 }
 
-// handleIdleClustered is the clustered hibernation path. It uses a conservative
-// two-part idle predicate before issuing a DB CAS (running -> hibernated).
-//
-// Predicate order (all must pass):
-//  1. (A) Time-idle: time.Since(lastActivity) >= timeout.
-//  2. (B) Fleet-idle: AppFleetLoad(excludeSelf) reports no other instance has
-//     active sessions AND no other instance has recent last_activity within the
-//     timeout window.
-//  3. (C) Local CAS: BeginHibernate(lastActivity) atomically removes the local
-//     pool and returns true iff lastSeen has not advanced AND activeConns==0.
-//  4. (D) DB CAS: HibernateApp(slug) = UPDATE ... WHERE status='running'.
-//     One winner; the loser no-ops (idempotent).
-//
-// Only after the DB CAS wins: Stop replicas + UpsertReplica(stopped).
-//
-// Ordering rationale: the DB CAS is issued BEFORE mgr.Stop so that after commit
-// any request arriving on any instance triggers BeginWake (hibernated->waking)
-// rather than finding the app "running" with a removed pool. The brief sub-second
-// window between CAS-commit and replica-stop is acceptable for an idle app: a
-// stray request either hits a still-alive replica or triggers a harmless wake.
-//
-// Leadership-transfer safety: a stale old-active and a new active could both
-// evaluate this during handover, but correctness holds by construction:
-//   - The running->hibernated DB CAS is idempotent: exactly one caller wins.
-//   - mgr.Stop is idempotent: the loser's call is a no-op.
-//   - The fleet-idle check (B) uses AppFleetLoad(excludeSelf): each active's own
-//     sessions appear in the OTHER instance's fleet view, so neither hibernates
-//     an app that the other is actively serving.
-//
-// No owner-epoch fence is added to the CAS; it would be dead complexity.
-func (w *Watcher) handleIdleClustered(app *db.App, timeout time.Duration, runningCount int) {
-	slug := app.Slug
-
-	// (A) Time-idle check: compare local last-seen against the local clock.
-	// This is the only place the local wall clock appears, and it governs only
-	// the local idle predicate - never the cross-instance stale/idle decision.
-	lastActivity := w.idleSince(app)
-	if time.Since(lastActivity) < timeout {
-		return
-	}
-
-	// (B) Fleet-idle check: consult other instances via replica_sessions rows.
-	// All freshness and idle comparisons are on the database clock (staleWindowSec
-	// and idleSinceSec), so the result is not affected by control-plane clock skew.
+// Check peers on the database clock so control-plane clock skew cannot
+// make another router's active or recently used pool look idle.
+func (w *Watcher) peersIdle(app *db.App, timeout time.Duration) bool {
 	staleWindowSec := int64(proxy.ReplicaSessionStaleCutoff.Seconds())
-	otherActive, otherIdleSinceSec, err := w.store.AppFleetLoad(app.ID, staleWindowSec, w.cfg.InstanceID)
+	active, idleSeconds, err := w.store.AppFleetLoad(app.ID, staleWindowSec, w.cfg.InstanceID)
 	if err != nil {
-		slog.Warn("watcher: fleet load for hibernation check failed", "slug", slug, "err", err)
-		return
+		slog.Warn("watcher: fleet load for hibernation check failed", "slug", app.Slug, "err", err)
+		return false
 	}
-	// Sum other-instance active counts.
-	var totalOtherActive int64
-	for _, a := range otherActive {
-		totalOtherActive += a
-	}
-	if totalOtherActive > 0 {
-		return // another instance is actively serving; do not hibernate
-	}
-	// Check other instances' last_activity age: if any peer had recent activity
-	// within the timeout window, delay hibernation to let the peer's own idle
-	// check fire on its next tick without the active count double-counting.
-	// otherIdleSinceSec is a pure duration (db_now - MAX(last_activity)) so this
-	// comparison involves no local wall clock.
-	if otherIdleSinceSec < int64(timeout.Seconds()) {
-		return
-	}
-
-	// Warm-shrink branch: when an app has a pre-warming floor and the shrink
-	// executor is wired, shrink to the floor instead of fully hibernating.
-	// Skip when already at or below the floor: the manager's in-memory running
-	// count avoids a deploy-lock acquisition and DB reads for a no-op shrink.
-	// Owner-only execution is already guaranteed by the watcher's ownership
-	// gate at the call site.
-	if app.MinWarmReplicas > 0 && w.warmShrink != nil {
-		if runningCount <= app.MinWarmReplicas {
-			return
+	for _, sessions := range active {
+		if sessions > 0 {
+			return false
 		}
-		if _, err := w.warmShrink(slug, app.MinWarmReplicas); err != nil {
-			slog.Warn("watcher: warm shrink failed", "slug", slug, "err", err)
-		}
-		return
 	}
-	release, ok := w.tryAppLease(slug)
-	if !ok {
-		return
-	}
-	defer release()
-	fresh, err := w.store.GetAppBySlug(slug)
-	if err != nil || !isUpStatus(fresh.Status) {
-		return
-	}
-	app = fresh
-	if w.servingIsolation(app) == "unknown" || w.activationOwnsRuntime(app, "clustered hibernate") {
-		return
-	}
-	lastActivity = w.idleSince(app)
-	if time.Since(lastActivity) < timeout {
-		return
-	}
+	return idleSeconds >= int64(timeout.Seconds())
+}
 
-	// (C) Local CAS: atomically remove the local pool from routing iff no
-	// activity has been recorded since the snapshot AND no local request is
-	// in flight. If a request slipped in between (A) and here, abort.
-	if !w.beginIdleHibernate(slug, lastActivity) {
-		return
-	}
-
-	// (D) DB CAS: running -> hibernated. Must happen BEFORE mgr.Stop so the
-	// wake path (BeginWake: hibernated->waking) is armed immediately after commit.
+// Commit the clustered transition before stopping workers so any router
+// can wake the app immediately. Only the instance that wins the CAS stops it.
+func (w *Watcher) hibernateClustered(app *db.App) {
+	slug := app.Slug
 	won, err := w.store.HibernateApp(slug)
 	if err != nil {
 		slog.Warn("watcher: hibernate CAS failed", "slug", slug, "err", err)
 		return
 	}
 	if !won {
-		// Another active (e.g. during a concurrent handoff) already won the CAS
-		// or moved the app to a different state. The local pool was already
-		// removed by BeginHibernate. Until the DB-driven pool syncer is wired,
-		// this is a transient gap: the replicas keep running but are unreachable
-		// via this instance's proxy until the pool is restored on a later tick
-		// or wake. This is an idempotent no-op: no stop.
+		// The pool is detached locally. Only the CAS winner owns the stop.
 		return
 	}
 
@@ -3112,7 +3005,7 @@ func (w *Watcher) handleIdleClustered(app *db.App, timeout time.Duration, runnin
 
 // handleWarmExpand checks every warm-shrunk app each tick and re-expands any
 // whose traffic has resumed since the shrink. It is the expand counterpart of
-// the warm-shrink path in handleIdle/handleIdleClustered.
+// the warm-shrink path in handleIdle.
 //
 // Skipped entirely when warmExpand is nil (pre-warming not configured).
 //

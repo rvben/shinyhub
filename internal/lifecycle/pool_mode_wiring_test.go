@@ -40,6 +40,7 @@ func (p *modeRecordingProxy) LastSeen(slug string) time.Time {
 	defer p.mu.Unlock()
 	return p.seen[slug]
 }
+func (p *modeRecordingProxy) PoolIdle(string, time.Duration) bool              { return false }
 func (p *modeRecordingProxy) BeginHibernate(slug string, since time.Time) bool { return false }
 func (p *modeRecordingProxy) Deregister(slug string) {
 	p.mu.Lock()

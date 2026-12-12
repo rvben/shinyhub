@@ -42,6 +42,7 @@ func TestWarmShrink_SuspendsWhenSnapshotter(t *testing.T) {
 			t.Fatalf("register replica %d: %v", i, err)
 		}
 	}
+	startIdleWorker(t, srv, app, 0)
 	// A real process at the victim index 1 so the Manager has an entry to suspend.
 	if _, err := srv.manager.Start(process.StartParams{
 		Slug: "demo", Index: 1, Tier: "default", Dir: t.TempDir(),

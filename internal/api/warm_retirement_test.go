@@ -128,6 +128,10 @@ func TestRetireWarmReplica_ReapsSuspendedProcessAndPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.manager.StopReplica("demo", 1) })
+	startIdleWorker(t, s, app, 0)
+	if err := s.proxy.RegisterReplica("demo", 1, info.EndpointURL, nil, 0); err != nil {
+		t.Fatal(err)
+	}
 	if changed, err := s.WarmShrink("demo", 1, time.Millisecond); err != nil || !changed {
 		t.Fatalf("shrink = %v, %v", changed, err)
 	}

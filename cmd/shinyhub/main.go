@@ -1821,13 +1821,13 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 	watcher.SetTryAppOperation(srv.TryAcquireAppOperation)
 
 	// Wire pre-warming ops: when an app has min_warm_replicas > 0 the watcher
-	// calls WarmShrink instead of fully hibernating. The drain grace matches
+	// calls WarmShrinkLocked under the app lease. The drain grace matches
 	// the autoscaler's ScaleDown grace so replica drain behaviour is consistent
 	// across the two code paths. srv is constructed above, before the watcher.
 	const warmDrainGrace = 30 * time.Second
 	watcher.SetWarmOps(
 		func(slug string, floor int) (bool, error) {
-			return srv.WarmShrink(slug, floor, warmDrainGrace)
+			return srv.WarmShrinkLocked(slug, floor, warmDrainGrace)
 		},
 		srv.WarmExpand,
 	)
