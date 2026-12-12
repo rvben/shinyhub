@@ -84,7 +84,8 @@ function harness(name,{request,confirm=()=>true}={}) {
     ${shared}\n${scaling}\n${autoscale}
     snapshotSettingsSection(name);
     const actions={scaling:saveScalingSettings,hibernate:saveHibernateSettings,autoscale:saveAutoscaleSettings};
-    return {save:()=>saveSettingsSection(name,actions[name]),changed:()=>recomputeDirty(name),dirty:()=>isSectionDirty(name),context:(slug='other')=>{settingsSlug=slug;settingsRevision++;}};
+    return {save:()=>saveSettingsSection(name,actions[name]),retry:()=>saveSettingsSection(name,retryScaling),
+      observe:app=>syncResizeFeedback(app),changed:()=>recomputeDirty(name),dirty:()=>isSectionDirty(name),context:(slug='other')=>{settingsSlug=slug;settingsRevision++;}};
   `)(...Object.values(scope),rec,name);
   return {doc,calls,confirmations,rec,...controls,edit(id,value){doc.getElementById(id).value=value;controls.changed();}};
 }
@@ -113,6 +114,78 @@ for(const [name,id,value] of [['scaling','scaling-cap','35'],['hibernate','min-w
     assert.equal(h.doc.getElementById(`${name}-status`).textContent,'Replacement app');assert.equal(h.dirty(),true);
   });
 }
+
+const failedResize = {id: 42, slug: 'test', replicas: 2, status: 'running', can_manage: true,
+  resize_retry_seq: 7, redeploy_seq_launched: 7, last_redeploy: {seq: 7, outcome: 'failed'}};
+
+test('retry is distinct from saving a draft and only submits the failed sequence', async () => {
+  const h = harness('scaling', {request: ({options}) => options?.method === 'PATCH'
+    ? response({redeploy_seq: 8}) : response({app: failedResize, resource_revision: 'rev:app:test'})});
+  h.observe(failedResize);
+  const retry = h.doc.getElementById('scaling-retry-btn');
+  assert.equal(retry?.hidden, false);
+  assert.equal(h.rec.btn.disabled, true);
+  h.edit('scaling-cap', '35');
+  assert.equal(retry.hidden, true);
+  h.edit('scaling-cap', '20');
+  await h.retry();
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(JSON.parse(h.calls[1].options.body), {retry_resize_seq: 7});
+  assert.equal(h.calls[1].options.headers['X-Shinyhub-If-Resource-Revision'], 'rev:app:test');
+  assert.equal(retry.hidden, true);
+  h.observe(failedResize);
+  assert.equal(retry.hidden, true, 'a stale refresh cannot reopen the served retry');
+  h.observe({...failedResize, resize_retry_seq: 0, redeploy_seq_launched: 8, last_redeploy: {seq: 8, outcome: 'completed'}});
+  assert.match(h.doc.getElementById('scaling-status').textContent, /applied/);
+});
+
+test('a late resize failure after saving does not overwrite a new draft', async () => {
+  const h = harness('scaling', {request: ({options}) => options?.method === 'PATCH'
+    ? response({redeploy_seq: 7}) : response({app: {...failedResize, replicas: 3}})});
+  h.edit('scaling-replicas', '1');
+  await h.save();
+  assert.match(h.doc.getElementById('scaling-status').textContent, /Applying/);
+  h.edit('scaling-replicas', '4');
+  h.observe({...failedResize, replicas: 1});
+  assert.equal(h.doc.getElementById('scaling-retry').hidden, false);
+  assert.equal(h.doc.getElementById('scaling-retry-btn').hidden, true);
+  assert.equal(h.doc.getElementById('scaling-replicas').value, '4');
+  assert.equal(h.dirty(), true);
+});
+
+test('another settings context invalidates an outstanding retry preflight', async () => {
+  const pending = deferred();
+  const h = harness('scaling', {request: () => pending.promise});
+  h.observe(failedResize);
+  const first = h.retry();
+  await h.retry();
+  h.context('test');
+  pending.resolve(response({app: failedResize, resource_revision: 'rev:app:test'}));
+  await first;
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.confirmations.length, 0);
+});
+
+test('a session cap save keeps its confirmation alongside the failed resize', async () => {
+  const h = harness('scaling');
+  h.observe(failedResize);
+  h.edit('scaling-cap', '35');
+  await h.save();
+  h.observe(failedResize);
+  assert.equal(h.doc.getElementById('scaling-status').hidden, false);
+  assert.equal(h.doc.getElementById('scaling-retry-btn').hidden, false);
+});
+
+test('a later failure for a different target cannot turn into a second-click retry', async () => {
+  const newer = {...failedResize, replicas: 3, resize_retry_seq: 8, redeploy_seq_launched: 8};
+  const h = harness('scaling', {request: () => response({app: newer, resource_revision: 'rev:app:new'})});
+  h.observe(failedResize);
+  await h.retry();
+  await h.retry();
+  assert.equal(h.calls.length, 1, 'stale form offered the newer operation');
+  assert.equal(h.doc.getElementById('scaling-retry-btn').hidden, true);
+  assert.match(h.doc.getElementById('scaling-error').textContent, /Reload/);
+});
 
 test('switching process models suspends irrelevant fields and restores drafts when returning',()=>{
   const doc=settingsForm(),baseline=scalingSettingsSnapshot(doc),select=doc.getElementById('worker-isolation');

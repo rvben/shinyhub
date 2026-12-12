@@ -1215,6 +1215,10 @@ type App struct {
 	// same transaction as the settings. A redeploy is owed while
 	// LastRedeploy.Seq is below it.
 	RedeploySeqLaunched int64 `json:"redeploy_seq_launched"`
+	RedeployFullSeq     int64 `json:"-"`
+	RedeployClaimSeq    int64 `json:"-"`
+	// ResizeRetrySeq is set by the API when the saved pool still needs reconciliation.
+	ResizeRetrySeq int64 `json:"resize_retry_seq"`
 	// LastRedeploy is the outcome reported for the latest served settings
 	// redeploy, nil when none has been reported.
 	LastRedeploy *RedeployOutcome `json:"last_redeploy"`
@@ -1387,7 +1391,7 @@ const appColumns = `id, slug, name, project_slug, owner_id, access, status,
 		       last_error, crashed_at, description, icon_mime, icon_emoji, producer_recovery_status,
 		       worker_isolation, worker_grouped_size, worker_max_workers, worker_warm_spares,
 		       worker_max_session_lifetime_secs, ephemeral_data_ack, render_seconds, availability,
-		       redeploy_seq_launched, last_redeploy_seq, last_redeploy_outcome,
+		       redeploy_seq_launched, redeploy_full_seq, redeploy_claim_seq, last_redeploy_seq, last_redeploy_outcome,
 		       last_redeploy_reason, last_redeploy_at,`
 
 // appColumnsLean is appColumns without its trailing comma, for queries that
@@ -6038,6 +6042,8 @@ type PatchAppSettingsParams struct {
 	ArmRedeploy bool
 	// RetryResourceUpdate arms a retry after a saved live update failed.
 	RetryResourceUpdate bool
+	// RetryResize reconciles the saved pool without rewriting any settings.
+	RetryResize bool
 }
 
 // PatchAppSettingsResult carries the pre-write state read inside the
@@ -6285,6 +6291,7 @@ func (s *Store) patchAppSettings(p PatchAppSettingsParams) (res PatchAppSettings
 		(p.SetWorkerMaxSessionLifetime && p.WorkerMaxSessionLifetimeSecs != prior.WorkerMaxSessionLifetimeSecs)
 	res.PoolShapeChanged = replicasChanged || needsFullCycle
 	live := res.PriorStatus == "running" || res.PriorStatus == "degraded"
+	res.RetryResize = p.RetryResize
 	if p.ArmRedeploy && live && (p.SetReplicas || p.SetPlacement) {
 		res.RetryResize = res.PriorStatus == "degraded"
 		// The watcher can report healthy once the requested workers are
@@ -6400,7 +6407,7 @@ func scanApp(s scanner) (*App, error) {
 		&a.LastError, &a.CrashedAt, &a.Description, &a.IconMime, &a.IconEmoji, &a.ProducerRecoveryStatus,
 		&a.WorkerIsolation, &a.WorkerGroupedSize, &a.WorkerMaxWorkers,
 		&a.WorkerWarmSpares, &a.WorkerMaxSessionLifetimeSecs, &ephemeralDataAckInt, &a.RenderSeconds, &a.Availability,
-		&a.RedeploySeqLaunched, &lastRedeploy.Seq, &lastRedeploy.Outcome,
+		&a.RedeploySeqLaunched, &a.RedeployFullSeq, &a.RedeployClaimSeq, &lastRedeploy.Seq, &lastRedeploy.Outcome,
 		&lastRedeploy.Reason, &lastRedeployAt,
 		&lastDeployedAtRaw, &a.ReleaseNumber, &releasedAtRaw,
 		&currentVersion, &contentDigest, &lastDeploymentStatus,
@@ -6466,7 +6473,7 @@ func scanAppLean(s scanner) (*App, error) {
 		&a.LastError, &a.CrashedAt, &a.Description, &a.IconMime, &a.IconEmoji, &a.ProducerRecoveryStatus,
 		&a.WorkerIsolation, &a.WorkerGroupedSize, &a.WorkerMaxWorkers,
 		&a.WorkerWarmSpares, &a.WorkerMaxSessionLifetimeSecs, &ephemeralDataAckInt, &a.RenderSeconds, &a.Availability,
-		&a.RedeploySeqLaunched, &lastRedeploy.Seq, &lastRedeploy.Outcome,
+		&a.RedeploySeqLaunched, &a.RedeployFullSeq, &a.RedeployClaimSeq, &lastRedeploy.Seq, &lastRedeploy.Outcome,
 		&lastRedeploy.Reason, &lastRedeployAt,
 	)
 	if err != nil {

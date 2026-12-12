@@ -43,10 +43,19 @@ Increasing replicas starts only the additional processes and preserves existing
 sessions. Decreasing replicas drains the highest-index replicas before stopping
 them; surviving replicas continue serving. Sessions on a removed replica have
 up to `server.drain_timeout` (default `60s`) to finish before being disconnected.
-The requested count is persisted immediately and the pool converges in the
-background. If an additional replica fails to start, existing replicas remain
-available and the app reports degraded capacity; reissuing the replica setting
-through the CLI or API retries convergence.
+ShinyHub saves the requested count immediately and resizes the pool in the
+background. An app can keep serving traffic even if the resize fails.
+When the pool still differs from the saved target, app managers can open
+**Review scaling** in the Apps attention list and choose **Retry resize**.
+Save or discard any edits first. The retry uses the saved target and keeps
+unaffected workers running.
+
+API clients can read `GET /api/apps/<slug>`. If `app.resize_retry_seq` is
+positive, send that number as the only field `retry_resize_seq` in a
+`PATCH /api/apps/<slug>` request. Set `X-Shinyhub-If-Resource-Revision` to
+the same response's `resource_revision`. A conflict (HTTP 409) means the
+client should reload the app and check its state. A successful response gives
+the new `redeploy_seq`. Check the matching `app.last_redeploy` for the outcome.
 
 Changing only `max_sessions_per_replica` applies live, without restarting any
 process. Existing sessions remain admitted even when the cap is lowered.

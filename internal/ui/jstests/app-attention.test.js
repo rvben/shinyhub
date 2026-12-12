@@ -25,6 +25,16 @@ test('live readiness admits materially under-ready running apps', () => {
   });
 });
 
+test('a failed resize links managers to scaling while the app still serves', () => {
+  const app = { slug: 'demo', status: 'running', can_manage: true, resize_retry_seq: 7 };
+  const item = appAttention(app);
+  assert.equal(item?.label, 'Resize failed');
+  assert.equal(item.action.href, '/apps/demo/settings/scaling');
+  assert.equal(appAttention({ ...app, can_manage: false }), null);
+  assert.equal(appAttention(app, { resize_retry_seq: 0 }), null);
+  assert.equal(appAttention({ ...app, resize_retry_seq: 0 }, { resize_retry_seq: 8 }).label, 'Resize failed');
+});
+
 test('deploying suppresses stale exception state', () => {
   assert.equal(appAttention({ status: 'crashed', deploy_count: 2, deploying: true }), null);
   assert.equal(appAttention({ status: 'crashed', deploy_count: 2 }, { deploying: true }), null);

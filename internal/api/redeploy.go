@@ -413,6 +413,7 @@ func (s *Server) decorateAppForCaller(u *auth.ContextUser, app *db.App) {
 		slog.Error("decorate app: list replicas", "slug", app.Slug, "err", err)
 		return
 	}
+	app.ResizeRetrySeq = s.resizeRetrySeq(app, replicas, app.EffectiveWorkerIsolation)
 	replicas = s.liveReplicaView(app.Slug, replicas)
 	pool := s.elasticObservation(app.Slug)
 	// A server built without a process manager (unit tests and API-only

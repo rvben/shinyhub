@@ -272,6 +272,76 @@ func TestPatchReplicaShrinkRetriesAfterWatcherPass(t *testing.T) {
 	}
 }
 
+func TestRetryResizeOnlyReconcilesCurrentFailedTarget(t *testing.T) {
+	s, app, survivor := failedManualShrink(t, false)
+	token, err := auth.IssueJWT(1, "admin", "admin", s.cfg.Auth.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "/api/apps/" + app.Slug
+	call := func(method, path, body, revision string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		if revision != "" {
+			req.Header.Set(hdrIfResourceRevision, revision)
+		}
+		rec := httptest.NewRecorder()
+		s.Router().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, rec.Code, want, rec.Body.String())
+		}
+		return rec
+	}
+	var detail struct {
+		App struct {
+			Retry  int64  `json:"resize_retry_seq"`
+			Status string `json:"status"`
+		} `json:"app"`
+		Revision string `json:"resource_revision"`
+	}
+	read := func(want int64) {
+		t.Helper()
+		if err := json.Unmarshal(call("GET", url, "", "", 200).Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		var list struct {
+			Items []db.App `json:"items"`
+		}
+		var batch struct {
+			Metrics map[string]metricsResponse `json:"metrics"`
+		}
+		if err := json.Unmarshal(call("GET", "/api/apps", "", "", 200).Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(call("GET", "/api/apps/metrics?slugs="+app.Slug, "", "", 200).Body.Bytes(), &batch); err != nil {
+			t.Fatal(err)
+		}
+		metrics, ok := batch.Metrics[app.Slug]
+		if len(list.Items) != 1 || !ok || list.Items[0].ResizeRetrySeq != want || metrics.ResizeRetrySeq != want ||
+			detail.App.Retry != want || detail.App.Status != "running" {
+			t.Fatalf("want retry sequence %d alongside live availability on list, metrics and detail, got %+v", want, detail.App)
+		}
+	}
+	read(app.RedeploySeqLaunched)
+	body := fmt.Sprintf(`{"retry_resize_seq":%d}`, detail.App.Retry)
+	call("PATCH", url, body, "", 400)
+	call("PATCH", url, body, "stale", 409)
+	call("PATCH", url, `{"retry_resize_seq":99}`, detail.Revision, 409)
+	call("PATCH", url, fmt.Sprintf(`{"retry_resize_seq":%d,"replicas":3}`, detail.App.Retry), detail.Revision, 400)
+	call("PATCH", url, body, detail.Revision, 200)
+	waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+	read(0)
+	call("PATCH", url, body, detail.Revision, 409)
+	after := liveSettingsApp(t, s, app.Slug).App
+	wantOutcome(t, after.LastRedeploy, app.RedeploySeqLaunched+1, db.RedeployCompleted, "")
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 1 || rows[0].PID == nil || *rows[0].PID != survivor.PID || after.Replicas != 1 {
+		t.Fatalf("unexpected pool after retry: replicas=%d rows=%d err=%v", after.Replicas, len(rows), err)
+	}
+}
+
 func TestPatchReplicaShrinkReversedAfterDeleteFailure(t *testing.T) {
 	s, app, survivor := failedManualShrink(t, false)
 	reverseFailedShrink(t, s, app, survivor)
@@ -337,6 +407,9 @@ func TestPatchReplicaFailedGrowthKeepsCapacityAndRetries(t *testing.T) {
 	}
 	wantOutcome(t, stored.LastRedeploy, stored.RedeploySeqLaunched, db.RedeployFailed, stored.LastError)
 	failedSeq := stored.RedeploySeqLaunched
+	if got := liveSettingsApp(t, s, slug).App.ResizeRetrySeq; got != failedSeq {
+		t.Fatalf("partially grown pool offers retry %d, want %d", got, failedSeq)
+	}
 	rows, _ := s.store.ListReplicas(app.ID)
 	if len(rows) != 2 || len(s.proxy.ReplicaSessionCounts(slug)) != 2 {
 		t.Fatal("partial growth did not retain existing capacity")

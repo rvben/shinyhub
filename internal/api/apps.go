@@ -266,6 +266,7 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		}
 		a.ManagedEntitlementPolicy = a.CanManage && policyByApp[a.ID]
 		s.decorateAvailability(a)
+		a.ResizeRetrySeq = s.resizeRetrySeq(a, replicasByApp[a.ID], isolation[a.ID])
 		replicas := s.liveReplicaView(a.Slug, replicasByApp[a.ID])
 		pool := s.elasticObservation(a.Slug)
 		// A server built without a process manager (unit tests and API-only
@@ -654,6 +655,7 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 		replicas = []*db.Replica{}
 	}
 
+	app.ResizeRetrySeq = s.resizeRetrySeq(app, replicas, servingMode)
 	replicas = s.liveReplicaView(slug, replicas)
 
 	// Derive a presentation-only reason for replicas lost to a dead worker.
@@ -1531,7 +1533,31 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "app availability opt-in is denied by server policy")
 		return
 	}
-	lifecycleMutation := setReplicas || setPlacement || clearPlacement || setMemoryLimitMB || setCPUQuotaPercent ||
+	// A retry carries only the failed sequence. Check the same app revision
+	// and saved target under the operation lock before arming another resize.
+	retry, retryResize := raw["retry_resize_seq"]
+	if retryResize {
+		var seq int64
+		if len(raw) != 1 || json.Unmarshal(retry, &seq) != nil || seq <= 0 || r.Header.Get(hdrIfResourceRevision) == "" {
+			writeError(w, http.StatusBadRequest, "retry_resize_seq requires a positive sequence, the app revision and no other fields")
+			return
+		}
+		rows, err := s.store.ListReplicas(app.ID)
+		if err != nil {
+			writeInternal(w, r, "read replicas for retry", err)
+			return
+		}
+		mode, err := s.servingIsolation(app)
+		if err != nil {
+			writeInternal(w, r, "read worker isolation for retry", err)
+			return
+		}
+		if s.resizeRetrySeq(app, rows, mode) != seq {
+			writeError(w, http.StatusConflict, "the failed resize is no longer current")
+			return
+		}
+	}
+	lifecycleMutation := retryResize || setReplicas || setPlacement || clearPlacement || setMemoryLimitMB || setCPUQuotaPercent ||
 		setMinWarmReplicas || setAutoscale || setWorkerIsolation || setWorkerGroupedSize ||
 		setWorkerMaxWorkers || setWorkerWarmSpares || setWorkerMaxSessionLifetime
 	if lifecycleMutation {
@@ -1653,6 +1679,7 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		Placement:                    placementJSON,
 		PlacementTotal:               placementTotal,
 		ArmRedeploy:                  true,
+		RetryResize:                  retryResize,
 		RetryResourceUpdate:          app.Status == "degraded" && strings.HasPrefix(app.LastError, "apply resource limits:") && (setMemoryLimitMB || setCPUQuotaPercent),
 	})
 	if err != nil {
@@ -6032,11 +6059,12 @@ type metricsResponse struct {
 	// this pool. 0 means uncapped. For elastic (grouped/per_session) pools it
 	// is the per-worker cap, so the admission ceiling is
 	// MaxWorkers x SessionsCap.
-	SessionsCap     int `json:"sessions_cap"`
-	ReplicasDesired int `json:"replicas_desired"`
-	ReplicasRunning int `json:"replicas_running"`
-	WorkersRunning  int `json:"workers_running"`
-	SessionsCeiling int `json:"sessions_ceiling"`
+	SessionsCap     int   `json:"sessions_cap"`
+	ReplicasDesired int   `json:"replicas_desired"`
+	ResizeRetrySeq  int64 `json:"resize_retry_seq"`
+	ReplicasRunning int   `json:"replicas_running"`
+	WorkersRunning  int   `json:"workers_running"`
+	SessionsCeiling int   `json:"sessions_ceiling"`
 	// WorkerIsolation and MaxWorkers describe the elastic pool when the app
 	// runs grouped/per_session isolation; omitted for multiplex.
 	WorkerIsolation   string           `json:"worker_isolation,omitempty"`
@@ -6228,6 +6256,7 @@ func (s *Server) buildAppMetricsFrom(app *db.App, in appMetricsInputs) metricsRe
 		Deploying:                     observedApp.Deploying,
 		LastDeploymentStatus:          app.LastDeploymentStatus,
 		ReplicasDesired:               app.Replicas,
+		ResizeRetrySeq:                s.resizeRetrySeq(app, dbReplicas, in.servingMode),
 		SessionsCeiling:               observedApp.SessionsCeiling,
 		Replicas:                      []replicaMetrics{},
 		EffectiveAutoscaleMaxReplicas: s.effectiveAutoscaleMaxReplicas(app, in.servingMode),

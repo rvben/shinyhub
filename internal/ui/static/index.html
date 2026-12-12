@@ -977,6 +977,10 @@
           <section class="settings-block" id="configuration-scaling">
             <h2 class="settings-block-title">Scaling</h2>
             <p class="settings-block-desc">Set app capacity and how visitors share its processes.</p>
+            <div id="scaling-retry" class="settings-inline-note" hidden>
+              <div role="status"><strong>Resize failed</strong><div id="scaling-retry-detail"></div></div>
+              <button id="scaling-retry-btn" type="button" class="env-btn-secondary" aria-describedby="scaling-retry-detail" hidden>Retry resize</button>
+            </div>
             <div class="settings-block-body">
               <div id="scaling-replica-fields">
               <label class="scaling-row">

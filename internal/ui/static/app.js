@@ -2639,6 +2639,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (body && body.app) Object.assign(detailApp, body.app);
     detailLastEnvelope = body || {};
+    syncResizeFeedback(body?.app);
     refreshFleetSurfaces(document, detailApp, body && body.fleet_state);
     if (body && body.app) applyConfigurationContext(document, detailApp, body);
     else { markConfigurationBehaviorStale(document); }
@@ -2771,6 +2772,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (name === 'resources') {
       document.getElementById('resources-retry-btn').hidden = !resourceApplyPending || dirty || rec.btn.hidden;
       document.getElementById('resources-apply-note').hidden = !resourceApplyPending;
+    }
+    if (name === 'scaling') {
+      document.getElementById('scaling-retry-btn').hidden = !rec.retry || dirty || rec.btn.hidden;
     }
     const status = document.getElementById(`${name}-status`);
     if (dirty && status) setHidden(status, true);
@@ -3150,6 +3154,12 @@ document.addEventListener('DOMContentLoaded', () => {
     snapshotSettingsSection('hibernate');
     originalScalingSettings = scalingSettingsSnapshot(document);
     snapshotSettingsSection('scaling');
+    const scaling = settingsSections.scaling;
+    scaling.appID = app.id;
+    scaling.placement = app.replica_placement;
+    scaling.sequence = 0;
+    scaling.awaiting = null;
+    syncResizeFeedback(app);
     snapshotSettingsSection('render');
   }
 
@@ -3819,6 +3829,106 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!current()) return;
   }
 
+  // Refresh only the operation feedback. A live update must leave drafts alone.
+  function syncResizeFeedback(app) {
+    const rec = settingsSections.scaling;
+    if (!app || app.slug !== settingsSlug || (rec.appID != null && rec.appID !== app.id)) return;
+    const seq = app.redeploy_seq_launched;
+    if (seq < rec.sequence) return;
+    rec.sequence = seq;
+    const retry = app.can_manage && app.resize_retry_seq > 0 && app.resize_retry_seq === seq;
+    const sameTarget = app.replicas === originalScalingSettings.replicas && app.replica_placement === rec.placement;
+    rec.retry = retry && sameTarget ? { id: app.id, seq, replicas: app.replicas, placement: app.replica_placement } : null;
+    const note = document.getElementById('scaling-retry');
+    const status = document.getElementById('scaling-status');
+    if (retry) {
+      const count = app.replicas === 1 ? '1 replica' : `${app.replicas} replicas`;
+      document.getElementById('scaling-retry-detail').textContent = sameTarget
+        ? `The pool does not match the saved target of ${count}. Retry to apply the saved settings.`
+        : 'Scaling settings changed. Reload to review the latest target before retrying.';
+      if (rec.awaiting) setHidden(status, true);
+      rec.awaiting = null;
+    } else if (rec.awaiting && seq >= rec.awaiting) {
+      if (seq > rec.awaiting) {
+        status.textContent = 'Newer settings were saved. Reload to review them.';
+        rec.awaiting = null;
+      } else if (app.last_redeploy?.seq === seq) {
+        status.textContent = app.last_redeploy.outcome === 'completed'
+          ? 'Scaling settings applied.' : 'Scaling settings saved. Check the app overview for the current state.';
+        rec.awaiting = null;
+      }
+    }
+    note.hidden = !retry;
+    recomputeDirty('scaling');
+  }
+
+  function applyingScaling(seq) {
+    const rec = settingsSections.scaling;
+    rec.sequence = seq;
+    rec.awaiting = seq;
+    rec.retry = null;
+    document.getElementById('scaling-retry').hidden = true;
+    const status = document.getElementById('scaling-status');
+    status.textContent = 'Applying saved scaling settings…';
+    setHidden(status, false);
+  }
+
+  async function retryScaling() {
+    const slug = settingsSlug, revision = settingsRevision;
+    const current = () => settingsSlug === slug && settingsRevision === revision;
+    const rec = settingsSections.scaling;
+    const retry = rec.retry;
+    if (!slug || !retry || isSectionDirty('scaling')) return;
+    const url = `/api/apps/${encodeURIComponent(slug)}`;
+    const error = document.getElementById('scaling-error');
+    const status = document.getElementById('scaling-status');
+    setError(error, '');
+    status.textContent = 'Checking saved settings…';
+    setHidden(status, false);
+    try {
+      const latest = await api(url, { cache: 'no-store' });
+      if (!current()) return;
+      if (latest.status === 401) { await handleUnauthorized(); return; }
+      if (!latest.ok) throw new Error();
+      const { app, resource_revision: version } = await latest.json();
+      if (!current()) return;
+      if (!app || !version) throw new Error();
+      if (app.id !== retry.id || app.slug !== slug || !app.can_manage || app.resize_retry_seq !== retry.seq ||
+          app.replicas !== retry.replicas || app.replica_placement !== retry.placement) {
+        syncResizeFeedback(app);
+        setHidden(status, true);
+        setError(error, 'The app changed. Reload to review the latest scaling settings.');
+        return;
+      }
+      const count = retry.replicas === 1 ? '1 replica' : `${retry.replicas} replicas`;
+      if (!window.confirm(`Retry the saved resize to ${count}? Removed replicas will drain. Sessions still active at the drain deadline will disconnect.`)) {
+        setHidden(status, true);
+        return;
+      }
+      const response = await api(url, {
+        method: 'PATCH',
+        headers: { 'X-Shinyhub-If-Resource-Revision': version },
+        body: JSON.stringify({ retry_resize_seq: retry.seq }),
+      });
+      if (!current()) return;
+      if (response.status === 401) { await handleUnauthorized(); return; }
+      if (!response.ok) {
+        setHidden(status, true);
+        setError(error, response.status === 409 ? 'The app changed. Reload to review its settings.' : 'Could not retry the resize. Check the app and try again.');
+        return;
+      }
+      const result = await response.json();
+      if (!current()) return;
+      if (!(result.redeploy_seq > retry.seq)) throw new Error();
+      applyingScaling(result.redeploy_seq);
+      await refreshDetailFleetState(slug, current);
+    } catch {
+      if (!current()) return;
+      setHidden(status, true);
+      setError(error, 'Could not confirm the resize. Reload to check the latest state.');
+    }
+  }
+
   async function saveScalingSettings() {
     if (!settingsSlug) return;
     const slug = settingsSlug, revision = settingsRevision;
@@ -3929,6 +4039,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!current()) return;
     statusEl.textContent = 'Scaling settings saved.';
     setHidden(statusEl, false);
+    if (Object.hasOwn(payload, 'replicas')) {
+      const result = await resp.json().catch(() => null);
+      if (!current()) return;
+      if (result?.redeploy_seq > 0) applyingScaling(result.redeploy_seq);
+    }
     originalScalingSettings = savedScaling;
     for (const id of ['worker-grouped-size', 'worker-max-workers', 'worker-warm-spares', 'scaling-replicas', 'scaling-cap', 'scaling-cap-mode']) delete document.getElementById(id).dataset.modeDraft;
     refreshDirectSetting(document, 'scaling-cap', { resetDraft: true });
@@ -5059,6 +5174,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Scaling: save + live admission-ceiling helper.
   document.getElementById('scaling-save-btn').addEventListener('click', () => saveSettingsSection('scaling', saveScalingSettings));
+  document.getElementById('scaling-retry-btn').addEventListener('click', () => saveSettingsSection('scaling', retryScaling));
   document.getElementById('scaling-replicas').addEventListener('input', updateScalingCeiling);
   document.getElementById('scaling-cap').addEventListener('input', updateScalingCeiling);
 
@@ -6527,7 +6643,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // setDetailEnvelope is called by renderOverview in app-detail.js to keep
     // the stored envelope current so onMetrics can refresh the autoscale
     // summary on each 10s poll without a full GET /api/apps/:slug refetch.
-    setDetailEnvelope: (env) => { detailLastEnvelope = env; },
+    setDetailEnvelope: (env) => { detailLastEnvelope = env; syncResizeFeedback(env?.app); },
     // setDetailApp records the app currently shown on the detail page so the
     // static header kebab (wired once below) knows which app to act on, and
     // renders the header's icon/monogram avatar for that app.

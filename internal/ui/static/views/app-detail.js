@@ -360,7 +360,8 @@ export function mountAppDetail(ctx) {
     metricsStale = false;
     renderAppHealth(showing.app, showing.body, liveMetrics, metricsStale, overviewEnvelopeError || Date.now() - overviewCheckedAt > 60000);
     if (overviewRefresh.disabled) return;
-    if (overviewRefreshPending || (!statusChanged && Date.now() - overviewRefreshAt < 30000)) return;
+    const resizeChanged = metrics.resize_retry_seq != null && metrics.resize_retry_seq !== (showing.app.resize_retry_seq || 0);
+    if (overviewRefreshPending || (!statusChanged && !resizeChanged && Date.now() - overviewRefreshAt < 30000)) return;
     overviewRefreshAt = Date.now();
     overviewRefreshPending = true;
     Promise.resolve(revalidate(slug, true)).finally(() => { overviewRefreshPending = false; });

@@ -2945,6 +2945,15 @@ fieldset.settings-block { min-width: 0; }
   line-height: 1.5;
 }
 .settings-inline-note code { font-family: var(--mono); font-size: 0.85em; color: var(--cyan-bright); }
+#scaling-retry:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  background: var(--yellow-bg);
+  color: var(--yellow-text);
+}
+#scaling-retry > div { flex: 1 1 18rem; }
 /* Inline warning under a field (e.g. keep-warm floor clamp, inert keep-warm
    under elastic isolation). Doubled selector so it outranks the later
    .scaling-option-help color rule on the same element. */

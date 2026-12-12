@@ -532,6 +532,28 @@ func (s *Server) finishManualStop(ctx context.Context, appID int64) error {
 	return nil
 }
 
+// resizeRetrySeq distinguishes unfinished pool changes from runtime health.
+// Retrying must never start a full replacement or replay an older request.
+func (s *Server) resizeRetrySeq(app *db.App, rows []*db.Replica, serving string) int64 {
+	last := app.LastRedeploy
+	// A live resource update can fail before a resize is claimed. Only its
+	// own retry can apply those limits to the surviving workers.
+	if last == nil || last.Outcome != db.RedeployFailed || last.Seq != app.RedeploySeqLaunched ||
+		app.RedeployClaimSeq != last.Seq || app.RedeployFullSeq > last.Seq || serving != "multiplex" ||
+		(app.Status != "running" && app.Status != "degraded") {
+		return 0
+	}
+	if !s.replicaRowsMatchTarget(app, rows) {
+		return last.Seq
+	}
+	for _, row := range rows {
+		if row.PendingRemoval() {
+			return last.Seq
+		}
+	}
+	return 0
+}
+
 // cycleResize serves a replica-count-only settings redeploy under the caller's
 // deploy lock: it grows or shrinks the live pool to the stored count without
 // cycling surviving slots, and reports the outcome the way cycleRedeploy does.

@@ -78,7 +78,7 @@ function iconHarness({mutate, read, snapshot, initialEmoji = '', initialImage = 
     canManageApp:user => user.canEdit,
     renderAppAvatar, avatarView, isSingleEmoji, runInFlight,
     applyConfigurationContext, markConfigurationBehaviorStale,
-    refreshFleetSurfaces:() => {}, updateWorkerCapacity:() => {}, handleUnauthorized:async () => {},
+    refreshFleetSurfaces:() => {}, syncResizeFeedback:() => {}, updateWorkerCapacity:() => {}, handleUnauthorized:async () => {},
     flashToast:message => messages.push(message),
     api:async (url, options) => {
       calls.push({url, options});

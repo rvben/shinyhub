@@ -34,6 +34,9 @@ func TestCombinedResourceFailureAndResizeRetriesWithoutLosingOutcome(t *testing.
 	if failed.LastRedeploy == nil || failed.LastRedeploy.Outcome != db.RedeployFailed {
 		t.Fatalf("failed live update reported success: %+v", failed.LastRedeploy)
 	}
+	if failed.ResizeRetrySeq != 0 {
+		t.Errorf("resize-only retry would skip the failed resource update: seq %d", failed.ResizeRetrySeq)
+	}
 	check()
 	patchResizeSettings(t, s, app.Slug, map[string]any{"cpu_quota_percent": 150})
 	waitResize(t, func() bool { return !liveSettingsApp(t, s, app.Slug).Pending })

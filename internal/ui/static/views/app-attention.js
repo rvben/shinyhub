@@ -85,6 +85,15 @@ export function appAttention(app, live = null) {
       detail: 'A producer or deployment failed. Review the app details and repair the failure.',
     };
   }
+  const retry = live?.resize_retry_seq ?? app.resize_retry_seq;
+  if (app.can_manage && retry > 0 && (status === 'running' || status === 'degraded')) {
+    return {
+      severity: capacity?.ready === 0 ? 'danger' : 'warning',
+      label: 'Resize failed',
+      detail: 'The replica pool does not match the saved scaling settings.',
+      action: { label: 'Review scaling', href: `/apps/${encodeURIComponent(app.slug)}/settings/scaling` },
+    };
+  }
   if (status === 'degraded') {
     const detail = capacity
       ? `${capacity.ready} of ${capacity.configured} replicas are ready.`
