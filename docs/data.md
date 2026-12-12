@@ -41,9 +41,8 @@ The same operations are available from the UI under **Settings -> Data**.
 
 ## Reading data back
 
-`data pull` is the read half of `data push`. It writes to the basename of the
-remote path in the current directory, or wherever `--dest` names, and refuses to
-overwrite an existing local file unless you pass `--force`:
+`data pull` saves the file in the current directory using the last part of the
+remote path. Use `--dest` to choose another location.
 
 ```bash
 shinyhub data pull <slug> datasets/2026.csv
@@ -51,13 +50,15 @@ shinyhub data pull <slug> seed.parquet --dest /tmp/check.parquet
 shinyhub data pull <slug> seed.parquet --dest - | sha256sum
 ```
 
-Every pull reports the sha256 of the bytes that arrived, which is what makes it
-a verification rather than a copy. After restoring a server from backup,
-`data ls` shows that a file came back with the right name and size; comparing
-this digest against the one `data push` reported when the file was uploaded is
-what shows the file itself came back. A pull that is cut short writes nothing:
-the download lands in a temporary file and is renamed only once it is complete,
-so a truncated file never appears under the name you asked for.
+By default, `data pull` refuses to overwrite an existing destination, including
+a dangling symlink or a file created while the download is in progress. Pass
+`--force` to allow replacement. The CLI downloads to a temporary file in the
+destination directory first, so an interrupted transfer leaves any existing
+file intact even with `--force`.
+
+To verify a restore, compare the SHA-256 digest reported by `data pull` with
+the digest from the original `data push`. Matching names and sizes in
+`data ls` alone cannot confirm the contents.
 
 With `--dest -` the file's bytes are the only thing on stdout and the summary
 goes to stderr, so piping into a checksum stays clean.

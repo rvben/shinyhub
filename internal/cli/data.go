@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -102,17 +103,19 @@ func dataPushSummary(local, dest string, size int64, dryRun bool) string {
 	return fmt.Sprintf("Uploaded %s -> %s (%s)", local, dest, humanBytes(size))
 }
 
+type dataPullOptions struct {
+	dest    string
+	force   bool
+	timeout time.Duration
+}
+
 // newDataPullCmd is the read half of `data push`. Its reason for existing is
 // restore verification: after a recovery, `data ls` proves a file's name and
 // size came back, and only the bytes prove the file did. Everything about the
 // command is shaped by that job, which is why it reports a sha256 rather than
 // just writing the file and exiting quietly.
 func newDataPullCmd() *cobra.Command {
-	var flags struct {
-		dest    string
-		force   bool
-		timeout time.Duration
-	}
+	var flags dataPullOptions
 
 	pullCmd := &cobra.Command{
 		Use:     "pull <slug> <remote-path>",
@@ -146,28 +149,18 @@ when the file was pushed to confirm a restore is intact.`,
 			return err
 		}
 
-		dest := flags.dest
-		if dest == "" {
-			dest = filepath.Base(remotePath)
+		opts := flags
+		if opts.dest == "" {
+			opts.dest = filepath.Base(remotePath)
 			// A remote path that reduces to nothing usable would otherwise write
 			// to "." or "/". Refuse rather than guess a filename.
-			if dest == "." || dest == "/" || dest == "" {
+			if opts.dest == "." || opts.dest == "/" || opts.dest == "" {
 				return validationErr(
 					fmt.Sprintf("cannot derive a local filename from remote path %q", remotePath),
 					"pass --dest <local-file> to name the destination explicitly")
 			}
 		}
-		toStdout := dest == "-"
-
-		if !toStdout && !flags.force {
-			if _, statErr := os.Stat(dest); statErr == nil {
-				return validationErr(
-					fmt.Sprintf("%s already exists", dest),
-					"pass --force to overwrite it, or --dest <path> to write somewhere else")
-			}
-		}
-
-		size, sum, err := runDataPull(cfg.Host, cfg.Token, slug, remotePath, dest, flags.timeout, cmd.OutOrStdout())
+		size, sum, err := runDataPull(cfg.Host, cfg.Token, slug, remotePath, opts, cmd.OutOrStdout())
 		if err != nil {
 			return err
 		}
@@ -176,29 +169,32 @@ when the file was pushed to confirm a restore is intact.`,
 		// be appended to the file the caller is piping into a checksum. Send it
 		// to stderr, where a human still reads it and a pipeline ignores it.
 		out := cmd.OutOrStdout()
-		local := dest
-		if toStdout {
+		if opts.dest == "-" {
 			out = cmd.ErrOrStderr()
-			local = "-"
 		}
 		format, err := resolveFormat(false, false)
 		if err != nil {
 			return err
 		}
 		return renderActionTo(out, format, "downloaded",
-			map[string]any{"slug": slug, "path": remotePath, "local": local, "bytes": size, "sha256": sum},
-			fmt.Sprintf("Downloaded %s -> %s (%s, sha256 %s)", remotePath, local, humanBytes(size), sum))
+			map[string]any{"slug": slug, "path": remotePath, "local": opts.dest, "bytes": size, "sha256": sum},
+			fmt.Sprintf("Downloaded %s -> %s (%s, sha256 %s)", remotePath, opts.dest, humanBytes(size), sum))
 	}
 	return pullCmd
+}
+
+func pullDestinationExists(dest string) error {
+	return validationErr(
+		fmt.Sprintf("%s already exists", dest),
+		"pass --force to overwrite it, or --dest <path> to write somewhere else")
 }
 
 // runDataPull streams the file to dest, returning the byte count and the sha256
 // of what arrived. dest "-" writes to stdout.
 //
 // A file destination is written through a temporary file in the same directory
-// and renamed on success, so an interrupted transfer cannot leave a truncated
-// file sitting where a complete one is expected - which, for a command whose
-// whole job is verifying a restore, would be the worst possible failure mode.
+// and published only on success, so an interrupted transfer cannot leave a
+// truncated file under the requested name.
 //
 // The request goes through its own client rather than the package-global
 // httpClient, whose fixed 30s Client.Timeout would bound the whole body read
@@ -206,7 +202,18 @@ when the file was pushed to confirm a restore is intact.`,
 // the transfer is watched by the same stall-timeout mechanism as data push: it
 // is aborted only when no bytes arrive for timeout, so a slow but steady
 // transfer can run indefinitely.
-func runDataPull(host, token, slug, remotePath, dest string, timeout time.Duration, stdout io.Writer) (int64, string, error) {
+func runDataPull(host, token, slug, remotePath string, opts dataPullOptions, stdout io.Writer) (int64, string, error) {
+	dest, timeout := opts.dest, opts.timeout
+	// Avoid downloading a file we already know we cannot publish. A dangling
+	// symlink also occupies the destination name.
+	if dest != "-" && !opts.force {
+		if _, err := os.Lstat(dest); err == nil {
+			return 0, "", pullDestinationExists(dest)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, "", fmt.Errorf("check destination: %w", err)
+		}
+	}
+
 	rawURL := host + "/api/apps/" + slug + "/data/" + encodeDataPath(remotePath)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -252,23 +259,27 @@ func runDataPull(host, token, slug, remotePath, dest string, timeout time.Durati
 		return 0, "", fmt.Errorf("create temp file: %w", err)
 	}
 	tmpName := tmp.Name()
-	// Removed unconditionally: after a successful rename the name no longer
-	// exists and the ENOENT is discarded, and on every failure path this is what
-	// stops a half-written file from being left behind.
-	defer func() {
-		tmp.Close()
-		os.Remove(tmpName)
-	}()
+	defer os.Remove(tmpName)
 
 	n, err := io.Copy(io.MultiWriter(tmp, h), watchdog)
+	closeErr := tmp.Close()
 	if err != nil {
 		return 0, "", dataTransferError("download", timeout, watchdog, err)
 	}
-	// Close before renaming so the rename cannot beat the last buffered write.
-	if err := tmp.Close(); err != nil {
-		return 0, "", fmt.Errorf("write %s: %w", dest, err)
+	if closeErr != nil {
+		return 0, "", fmt.Errorf("write %s: %w", dest, closeErr)
 	}
-	if err := os.Rename(tmpName, dest); err != nil {
+	if opts.force {
+		err = os.Rename(tmpName, dest)
+	} else {
+		// Another writer may have claimed dest during the transfer. Only an
+		// atomic create can enforce the no-overwrite guarantee here.
+		err = publishPullExclusive(tmpName, dest)
+		if errors.Is(err, os.ErrExist) {
+			return 0, "", pullDestinationExists(dest)
+		}
+	}
+	if err != nil {
 		return 0, "", fmt.Errorf("write %s: %w", dest, err)
 	}
 	return n, hex.EncodeToString(h.Sum(nil)), nil

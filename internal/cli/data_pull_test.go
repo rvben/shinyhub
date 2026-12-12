@@ -51,7 +51,7 @@ func TestDataPull_WritesFileAndReportsDigest(t *testing.T) {
 	dir := chdirTemp(t)
 
 	size, sum, err := runDataPull(mustHost(t), mustToken(t), "demo", "datasets/seed.csv",
-		filepath.Join(dir, "seed.csv"), dataStallTimeout, nil)
+		dataPullOptions{dest: filepath.Join(dir, "seed.csv"), timeout: dataStallTimeout}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -153,6 +153,71 @@ func TestDataPull_RefusesToClobberWithoutForce(t *testing.T) {
 	}
 }
 
+func TestDataPull_DanglingSymlink(t *testing.T) {
+	reqs := pullServer(t, []byte("download"))
+	dest := filepath.Join(t.TempDir(), "check.csv")
+	if err := os.Symlink("missing.csv", dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := execCLI(t, "data", "pull", "demo", "seed.csv", "--dest", dest); err == nil {
+		t.Error("pull accepted a dangling symlink without --force")
+	}
+	if len(*reqs) != 0 {
+		t.Error("expected a local conflict before downloading")
+	}
+	if got, err := os.Readlink(dest); err != nil || got != "missing.csv" {
+		t.Errorf("symlink target = %q, %v, want missing.csv", got, err)
+	}
+}
+
+func TestDataPull_DestinationCreatedDuringDownload(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		force bool
+		want  string
+	}{
+		{"preserve", false, "local"},
+		{"overwrite", true, "download"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			dest := filepath.Join(dir, "check.csv")
+			// The GET puts this write after the CLI's initial check and before
+			// it can publish the completed download, without relying on timing.
+			setupCLITestHandler(t, func(w http.ResponseWriter, _ *http.Request) {
+				if err := os.WriteFile(dest, []byte("local"), 0o600); err != nil {
+					t.Errorf("create competing file: %v", err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				_, _ = io.WriteString(w, "download")
+			})
+
+			args := []string{"data", "pull", "demo", "seed.csv", "--dest", dest}
+			if tc.force {
+				args = append(args, "--force")
+			}
+			_, err := execCLI(t, args...)
+			if tc.force {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil {
+				t.Error("pull succeeded despite a competing file and no --force")
+			} else if kind, code := classify(err); kind != KindValidation || code != 1 {
+				t.Errorf("expected a destination conflict (validation, exit 1), got %v (%s, exit %d)", err, kind, code)
+			}
+			got, err := os.ReadFile(dest)
+			if err != nil || string(got) != tc.want {
+				t.Errorf("destination = %q, %v, want %q", got, err, tc.want)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Errorf("expected only the destination, got %v, %v", entries, err)
+			}
+		})
+	}
+}
+
 // TestDataPull_LeavesNoFileWhenTheTransferFails is why the download goes
 // through a temp file. A failed pull that leaves a file behind is worse than
 // one that writes nothing: the operator checking a restore sees a file with the
@@ -172,12 +237,7 @@ func TestDataPull_LeavesNoFileWhenTheTransferFails(t *testing.T) {
 		// early, which the client sees as an unexpected EOF mid-body.
 	})
 	dir := chdirTemp(t)
-
-	cmd := newDataCmd()
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetArgs([]string{"pull", "demo", "big.csv"})
-	if err := cmd.Execute(); err == nil {
+	if _, err := execCLI(t, "data", "pull", "demo", "big.csv"); err == nil {
 		t.Fatal("expected an error when the transfer is cut short mid-body")
 	}
 
@@ -187,6 +247,16 @@ func TestDataPull_LeavesNoFileWhenTheTransferFails(t *testing.T) {
 	}
 	for _, e := range entries {
 		t.Errorf("a failed pull left %q behind; the destination must not exist", e.Name())
+	}
+
+	if err := os.WriteFile("big.csv", []byte("complete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := execCLI(t, "data", "pull", "demo", "big.csv", "--force"); err == nil {
+		t.Fatal("expected an error when the replacement is cut short")
+	}
+	if got, err := os.ReadFile("big.csv"); err != nil || string(got) != "complete" {
+		t.Errorf("failed replacement left %q, %v, want the original file", got, err)
 	}
 }
 
@@ -220,7 +290,7 @@ func TestDataPull_GlobalClientTimeoutDoesNotBoundTheTransfer(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "out.bin")
 
-	size, sum, err := runDataPull(srv.URL, "tok", "demo", "f.bin", dest, 5*time.Second, io.Discard)
+	size, sum, err := runDataPull(srv.URL, "tok", "demo", "f.bin", dataPullOptions{dest: dest, timeout: 5 * time.Second}, io.Discard)
 	if err != nil {
 		t.Fatalf("a transfer making steady progress must not be bounded by the global httpClient's timeout, got: %v", err)
 	}
@@ -260,7 +330,7 @@ func TestDataPull_SlowButSteadyTransferSucceeds(t *testing.T) {
 
 	const timeout = time.Second
 	start := time.Now()
-	size, sum, err := runDataPull(srv.URL, "tok", "demo", "f.bin", dest, timeout, io.Discard)
+	size, sum, err := runDataPull(srv.URL, "tok", "demo", "f.bin", dataPullOptions{dest: dest, timeout: timeout}, io.Discard)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -310,7 +380,7 @@ func TestDataPull_StallAbortsWithTimeoutKindAndNoPartialFile(t *testing.T) {
 
 	const stallTimeout = 150 * time.Millisecond
 	start := time.Now()
-	_, _, err := runDataPull(srv.URL, "tok", "demo", "f.bin", dest, stallTimeout, io.Discard)
+	_, _, err := runDataPull(srv.URL, "tok", "demo", "f.bin", dataPullOptions{dest: dest, timeout: stallTimeout}, io.Discard)
 	elapsed := time.Since(start)
 
 	if err == nil {
