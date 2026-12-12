@@ -53,6 +53,57 @@ func TestRollingRestartAcceptedWhileLifecycleLockHeld(t *testing.T) {
 	}
 }
 
+func TestRollingRestartAfterPreparingLegacyDeployment(t *testing.T) {
+	srv, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{})
+	defer srv.Close()
+	rt.serveTraffic = true
+	zeroFloor := 0
+	srv.cfg.Server.MinAvailableMemoryMB = &zeroFloor
+	app := createGenerationTestApp(t, store, "restart-legacy", 1, 16)
+	if rec := deployBareGeneration(t, srv, token, app.Slug, "print('v1')", false); rec.Code != http.StatusOK {
+		t.Fatalf("deploy: %d %s", rec.Code, rec.Body.String())
+	}
+	dep, err := store.GetServingDeployment(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Migrations 015 and 047 leave older bundles without a digest or preparation record.
+	if _, err := store.DB().Exec("UPDATE deployments SET content_digest=NULL, prepared=0 WHERE id=?", dep.ID); err != nil {
+		t.Fatal(err)
+	}
+	restart := func(query string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/apps/"+app.Slug+"/restart"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("restart%s: %d %s, want %d", query, rec.Code, rec.Body.String(), want)
+		}
+	}
+	restart("?roll=true", http.StatusConflict)
+	restart("", http.StatusOK)
+	before, ok := mgr.GetReplica(app.Slug, 0)
+	if !ok {
+		t.Fatal("regular restart did not start a worker")
+	}
+	restart("?roll=true", http.StatusAccepted)
+	a, err := store.ClaimNextScheduleActivation(time.Now())
+	if err != nil || a == nil || a.SourceDeploymentID == nil || *a.SourceDeploymentID != dep.ID ||
+		a.SourceAppVersion != dep.Version || a.SourceContentDigest != "" || a.ScheduleRunID != nil {
+		t.Fatalf("claimed restart=%+v err=%v", a, err)
+	}
+	if err := srv.Roll(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if after, ok := mgr.GetReplica(app.Slug, 0); !ok || after.PID == before.PID {
+		t.Fatal("rolling restart did not replace the worker")
+	}
+	if status, body := proxyGenerationBody(srv, app.Slug, ""); status != http.StatusOK || body != dep.Version {
+		t.Fatalf("after roll: %d %q, want original version %q", status, body, dep.Version)
+	}
+}
+
 func TestQueuedManualRestartLeavesStoppedAppStopped(t *testing.T) {
 	srv, store, token, _, _, _ := buildManifestE2EServer(t, config.RuntimeConfig{})
 	defer srv.Close()

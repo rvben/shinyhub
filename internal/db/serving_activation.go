@@ -69,9 +69,11 @@ func (s *Store) EnqueueRollingRestart(app *App, deployment *Deployment) (*Schedu
 	if generation < 1 {
 		generation = 1
 	}
+	// Legacy deployments store an unknown digest as NULL. The activation queue
+	// uses an empty string and Roll checks the source deployment's bundle directory.
 	var id int64
 	err = tx.QueryRow(`INSERT INTO schedule_activations (app_id,app_slug,schedule_name,source_deployment_id,source_app_version,source_content_digest,action,roll_fallback,target_generation,status,phase,due_at)
- SELECT a.id,a.slug,'manual restart',d.id,d.version,d.content_digest,'roll','defer',?,'pending','pending',?
+ SELECT a.id,a.slug,'manual restart',d.id,d.version,COALESCE(d.content_digest,''),'roll','defer',?,'pending','pending',?
  FROM apps a JOIN deployments d ON d.app_id=a.id
  WHERE a.id=? AND a.slug=? AND d.id=? AND d.status='succeeded' RETURNING id`, generation, time.Now().UTC(), app.ID, app.Slug, deployment.ID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {

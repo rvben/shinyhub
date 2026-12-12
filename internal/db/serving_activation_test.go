@@ -148,7 +148,7 @@ func TestManualRestartSupportsLegacyServingFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, err := store.EnqueueRollingRestart(app, dep)
-	if err != nil || a.SourceDeploymentID == nil || *a.SourceDeploymentID != dep.ID {
+	if err != nil || a.SourceDeploymentID == nil || *a.SourceDeploymentID != dep.ID || a.SourceContentDigest != "digest-v1" {
 		t.Fatalf("legacy enqueue=%+v %v", a, err)
 	}
 }
