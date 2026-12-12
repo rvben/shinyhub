@@ -486,6 +486,15 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 		healable := false
 		for _, r := range reps {
 			logRunID := logRunByReplica[r.Index]
+			if r.DesiredState == db.ReplicaDesiredGrowing && r.ActivationID == nil {
+				// The worker never finished joining the pool. Retain its identity until
+				// the worker is confirmed gone, without publishing its route.
+				if err := DiscardInterruptedScaleUp(store, mgr, app, r); err != nil {
+					indeterminate = true
+					slog.Warn("recovery: discard interrupted scale-up", "slug", app.Slug, "idx", r.Index, "err", err)
+				}
+				continue
+			}
 			if r.Index >= app.Replicas && r.ActivationID != nil && !recoverableSurges[r.Index] {
 				// A terminal action never owns a serving surge after restart. Leave
 				// containers unadopted for the orphan sweep; stop recorded native
@@ -2015,6 +2024,37 @@ func cleanupElasticDeploymentGenerations(store *db.Store, mgr *process.Manager, 
 // stopQuarantinedReplica retains identity until exit is confirmed. Recorded
 // native identities are checked against their deployment before signalling.
 func stopQuarantinedReplica(store *db.Store, mgr *process.Manager, app *db.App, r *db.Replica) bool {
+	if !stopRecordedReplica(store, mgr, app, r) {
+		return false
+	}
+	if _, err := store.ClearReplicaRuntimeIdentityIfCurrent(app.ID, r.Index, db.ReplicaRuntimeIdentity{
+		PID: derefInt(r.PID), Port: derefInt(r.Port), EndpointURL: r.EndpointURL,
+		WorkerID: r.WorkerID, DeploymentID: derefInt64(r.DeploymentID),
+	}); err != nil {
+		slog.Warn("producer quarantine: clear stopped consumer identity", "slug", app.Slug, "index", r.Index, "err", err)
+		return false
+	}
+	return true
+}
+
+// DiscardInterruptedScaleUp runs at startup or under the app operation lock.
+// A new worker can reuse the index before a failed cleanup is retried.
+func DiscardInterruptedScaleUp(store *db.Store, mgr *process.Manager, app *db.App, r *db.Replica) error {
+	if r.AppID != app.ID || r.DesiredState != db.ReplicaDesiredGrowing || r.ActivationID != nil {
+		return errors.New("not an interrupted scale-up")
+	}
+	if live, ok := mgr.GetReplica(app.Slug, r.Index); ok &&
+		(live.PID != derefInt(r.PID) || live.WorkerID != r.WorkerID || live.EndpointURL != r.EndpointURL ||
+			live.DeploymentID != derefInt64(r.DeploymentID)) {
+		return fmt.Errorf("scale-up worker %d changed", r.Index)
+	}
+	if !stopRecordedReplica(store, mgr, app, r) {
+		return fmt.Errorf("cannot confirm stop of scale-up worker %d", r.Index)
+	}
+	return store.DiscardScaleUp(r)
+}
+
+func stopRecordedReplica(store *db.Store, mgr *process.Manager, app *db.App, r *db.Replica) bool {
 	if _, ok := mgr.GetReplica(app.Slug, r.Index); !ok {
 		rt := mgr.RuntimeForTier(r.Tier)
 		handle := process.RunHandle{}
@@ -2039,7 +2079,7 @@ func stopQuarantinedReplica(store *db.Store, mgr *process.Manager, app *db.App, 
 			}
 			item, ambiguous := matchInventoryItem(items, app.Slug, r.Index, depID, r.WorkerID)
 			if ambiguous {
-				slog.Warn("recovery: ambiguous quarantine victim; retaining runtime identity", "slug", app.Slug, "idx", r.Index, "worker_id", r.WorkerID)
+				slog.Warn("recovery: ambiguous replica; retaining runtime identity", "slug", app.Slug, "idx", r.Index, "worker_id", r.WorkerID)
 				return false
 			}
 			if item != nil {
@@ -2094,16 +2134,9 @@ func stopQuarantinedReplica(store *db.Store, mgr *process.Manager, app *db.App, 
 	}
 	if _, ok := mgr.GetReplica(app.Slug, r.Index); ok {
 		if err := mgr.StopReplicaConfirmed(app.Slug, r.Index); err != nil && !errors.Is(err, process.ErrReplicaNotFound) {
-			slog.Warn("producer quarantine: stop consumer unconfirmed", "slug", app.Slug, "index", r.Index, "err", err)
+			slog.Warn("recovery: stop consumer unconfirmed", "slug", app.Slug, "index", r.Index, "err", err)
 			return false
 		}
-	}
-	if _, err := store.ClearReplicaRuntimeIdentityIfCurrent(app.ID, r.Index, db.ReplicaRuntimeIdentity{
-		PID: derefInt(r.PID), Port: derefInt(r.Port), EndpointURL: r.EndpointURL,
-		WorkerID: r.WorkerID, DeploymentID: derefInt64(r.DeploymentID),
-	}); err != nil {
-		slog.Warn("producer quarantine: clear stopped consumer identity", "slug", app.Slug, "index", r.Index, "err", err)
-		return false
 	}
 	return true
 }

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -166,31 +165,13 @@ func (s *Server) startPlacementReplica(app *db.App, current *db.Deployment, inde
 		IdentityHeaders:       deploy.ResolveIdentityHeaders(app.IdentityHeaders, s.cfg.Auth.IdentityHeadersEnabled()),
 		ContentDigest:         current.ContentDigest, DeploymentID: current.ID, AppVersion: current.Version,
 	}, app)
-	p = s.guardDeploymentConsumerStart(app, current, p)
 	release, err := s.acquireConsumerBootGate(app.ID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	p = s.traceDeploy(context.Background(), p)
-	r, err := s.deployReplica(p, index)
-	if err != nil {
-		return fmt.Errorf("resize %s: boot replica %d: %w", app.Slug, index, err)
+	if err := s.startResizeReplica(app, current, p, index, false, s.deployReplica); err != nil {
+		return fmt.Errorf("resize %s: %w", app.Slug, err)
 	}
-	pid, port, depID := r.PID, r.Port, current.ID
-	err = s.store.UpsertReplica(db.UpsertReplicaParams{
-		AppID: app.ID, Index: index, PID: &pid, Port: &port, Status: "running",
-		Provider: r.Provider, Tier: r.Tier, EndpointURL: r.EndpointURL, WorkerID: r.WorkerID,
-		AppVersion: current.Version, DesiredState: "running", DeploymentID: &depID,
-		StartupPeakRSSBytes: r.StartupPeakRSSBytes, ConsumerBooted: true,
-	})
-	if err != nil {
-		if s.manager != nil {
-			_ = s.manager.StopReplicaConfirmed(app.Slug, index)
-		}
-		if s.proxy != nil {
-			s.proxy.DeregisterReplicaIfTarget(app.Slug, index, r.EndpointURL)
-		}
-	}
-	return err
+	return nil
 }

@@ -438,6 +438,13 @@ while a step is waiting, the controller discards the queued work. The next
 eligible scan uses the new settings and current load. Any steps already
 completed keep their cooldown.
 
+When adding a worker, ShinyHub records its identity before checking readiness.
+Once the worker is ready, ShinyHub saves its running state, the new replica
+count and tier placement together. If startup fails or the server restarts
+before that step completes, ShinyHub stops the unfinished worker and keeps
+the previous pool size. If it cannot confirm the stop, it keeps the worker
+record and retries cleanup before reusing the slot.
+
 In the audit log, **Desired replicas** (`to`) is the goal for the scan.
 **Replicas after** (`replicas_after`) is the configured count after the
 autoscaler's last successful step. For example, a scan that starts with

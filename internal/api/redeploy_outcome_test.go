@@ -59,8 +59,8 @@ func newOutcomeHarness(t *testing.T, slug string, promote bool) *outcomeHarness 
 		return fn(p)
 	})
 	// A replica-only change resizes the live pool one slot at a time.
-	srv.deployReplica = func(_ deploy.Params, index int) (*deploy.Result, error) {
-		return &deploy.Result{Index: index, PID: 6000 + index, Port: 9600 + index, Provider: "native", Tier: "default"}, nil
+	srv.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+		return recordTestReplicaStart(p, deploy.Result{Index: index, PID: 6000 + index, Port: 9600 + index, Provider: "native", Tier: "default"})
 	}
 	h.token, _ = auth.IssueJWT(1, "bob", "admin", "test-secret")
 	return h

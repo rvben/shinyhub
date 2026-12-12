@@ -96,10 +96,11 @@ func newAutoscaleScanPool(t *testing.T, replicas int) (*Server, *db.App) {
 		return s.proxy.RegisterReplica(app.Slug, index, "http://127.0.0.1:9000", nil, deploymentID)
 	}
 	s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
-		if err := register(index, p.DeploymentID); err != nil {
+		result, err := recordTestReplicaStart(p, deploy.Result{Index: index, PID: 4210 + index, Port: 9100 + index, Provider: "native", Tier: "default"})
+		if err != nil {
 			return nil, err
 		}
-		return &deploy.Result{Index: index, PID: 4210 + index, Port: 9100 + index, Provider: "native", Tier: "default"}, nil
+		return result, register(index, p.DeploymentID)
 	}
 	s.proxy.SetPoolSize(app.Slug, replicas)
 	for i := range replicas {

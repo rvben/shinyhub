@@ -347,9 +347,9 @@ func TestPatchApp_ReplicasUnchanged_NoRedeployNoAudit(t *testing.T) {
 
 	s := NewStandalone(&config.Config{Auth: config.AuthConfig{Secret: "test-secret"}}, store, nil, proxy.New())
 	entered := make(chan struct{}, 1)
-	s.deployReplica = func(_ deploy.Params, index int) (*deploy.Result, error) {
+	s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
 		entered <- struct{}{}
-		return &deploy.Result{Index: index, PID: 4242, Port: 9100 + index}, nil
+		return recordTestReplicaStart(p, deploy.Result{Index: index, PID: 4242, Port: 9100 + index})
 	}
 	token, _ := auth.IssueJWT(app.OwnerID, "bob", "admin", "test-secret")
 

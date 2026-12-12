@@ -173,9 +173,17 @@ func TestScaleUp_DefersWhileAnElasticWorkerIsStarting(t *testing.T) {
 	}
 }
 
+func recordTestReplicaStart(p deploy.Params, result deploy.Result) (*deploy.Result, error) {
+	if p.ReplicaStarted != nil {
+		if err := p.ReplicaStarted(result); err != nil {
+			return nil, err
+		}
+	}
+	return &result, nil
+}
+
 // TestScaleUp_BootsTrailingIndexAndGrowsPool proves ScaleUp boots only the new
-// trailing index (not a full pool cycle), grows the proxy pool by one, persists
-// the new replica row, and bumps the app's replica count.
+// trailing index, grows the proxy pool by one and persists the new size.
 func TestScaleUp_BootsTrailingIndexAndGrowsPool(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.MaxReplicas = 8
@@ -184,14 +192,14 @@ func TestScaleUp_BootsTrailingIndexAndGrowsPool(t *testing.T) {
 	var bootedIndex = -1
 	srv.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
 		bootedIndex = index
-		return &deploy.Result{
+		return recordTestReplicaStart(p, deploy.Result{
 			Index:       index,
 			PID:         4242,
 			Port:        9100 + index,
 			Provider:    "native",
 			Tier:        "default",
 			EndpointURL: "http://127.0.0.1:9100",
-		}, nil
+		})
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
@@ -255,13 +263,13 @@ func TestScaleUp_RollsBackStartedReplicaOnPersistFailure(t *testing.T) {
 			t.Fatalf("seed started replica: %v", err)
 		}
 		startedPID = info.PID
-		// Force every subsequent durable write to fail, reproducing a transient
-		// persistence error after a successful boot.
-		srv.store.Close()
-		return &deploy.Result{
+		result, err := recordTestReplicaStart(p, deploy.Result{
 			Index: index, PID: info.PID, Port: 19800, Provider: "native",
 			Tier: "default", EndpointURL: "http://127.0.0.1:19800",
-		}, nil
+		})
+		// Fail publication after the startup identity is durable.
+		srv.store.Close()
+		return result, err
 	}
 
 	size, err := srv.ScaleUp(app)
@@ -278,6 +286,157 @@ func TestScaleUp_RollsBackStartedReplicaOnPersistFailure(t *testing.T) {
 	// The proxy pool must shrink back so the trailing slot is not left nil.
 	if got := srv.proxy.ReplicaSessionCounts("demo"); len(got) != 2 {
 		t.Errorf("proxy pool left at %d slots after rollback; want 2", len(got))
+	}
+}
+
+func interruptedScaleUp(t *testing.T) (*Server, *db.App) {
+	t.Helper()
+	cfg := &config.Config{}
+	cfg.Auth.Secret = "test-secret"
+	cfg.Runtime.Tiers = []config.TierConfig{{Name: "burst", Runtime: "native"}}
+	s, app := newAutoscalePool(t, "growth", 1, cfg)
+	t.Cleanup(func() { _ = s.manager.StopAll() })
+	if err := s.store.SetAppPlacement(app.ID, `{"burst":1}`, 1); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := s.store.GetServingDeployment(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.UpsertReplica(db.UpsertReplicaParams{
+		AppID: app.ID, Index: 0, Tier: "burst", Status: "running", DeploymentID: &dep.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+		if target := s.proxy.ReplicaTargetURL(app.Slug, index); target != "" {
+			return nil, fmt.Errorf("previous worker still routed during boot: %s", target)
+		}
+		info, err := s.manager.Start(process.StartParams{
+			Slug: app.Slug, Index: index, Dir: dep.BundleDir, Command: []string{"sleep", "30"}, Port: 19800,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return recordTestReplicaStart(p, deploy.Result{Index: index, Tier: "burst", Provider: "native",
+			PID: info.PID, Port: 19800, EndpointURL: info.EndpointURL, WorkerID: info.WorkerID})
+	}
+	// Leave exactly the durable state a restart sees between recording the
+	// worker and committing placement, without allowing compensating deletes.
+	unblock := installDBFailureTrigger(t, s.store, dbFailureTrigger{
+		name: "reject_growth", table: "apps", event: "UPDATE", condition: "NEW.replicas > OLD.replicas",
+	})
+	unblockDelete := installDBFailureTrigger(t, s.store, dbFailureTrigger{
+		name: "reject_cleanup", table: "replicas", event: "DELETE", condition: "OLD.idx = 1",
+	})
+	if size, err := s.ScaleUp(app); size != 0 || err == nil || !strings.Contains(err.Error(), "injected checkpoint failure") {
+		t.Fatalf("expected rejected growth, got size=%d err=%v", size, err)
+	}
+	unblock()
+	unblockDelete()
+	return s, app
+}
+
+func TestScaleUpInterruptedBeforePlacementCommit(t *testing.T) {
+	s, app := interruptedScaleUp(t)
+	inputs, err := lifecycle.PrepareRecovery(s.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	px := proxy.New()
+	lifecycle.RecoverProcesses(s.store, process.NewManager(t.TempDir(), process.NewNativeRuntime()), px,
+		32, false, "multiplex", nil, inputs)
+	got := autoscaleSnapshot(t, s, app.ID)
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || got.Replicas != 1 || got.PlacementMap()["burst"] != 1 || len(rows) != 1 || rows[0].Index != 0 {
+		t.Fatalf("after recovery: replicas=%d placement=%s rows=%d err=%v", got.Replicas, got.ReplicaPlacement, len(rows), err)
+	}
+}
+
+func TestScaleUpRetriesAfterInterruptedCleanup(t *testing.T) {
+	for _, path := range []string{"autoscale", "manual"} {
+		t.Run(path, func(t *testing.T) {
+			s, app := interruptedScaleUp(t)
+			// A lost commit response can leave the route installed until
+			// the next operation verifies the worker is still unpublished.
+			rows, err := s.store.ListReplicas(app.ID)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("read interrupted growth: rows=%d err=%v", len(rows), err)
+			}
+			s.proxy.SetPoolSize(app.Slug, 2)
+			if err := s.proxy.RegisterReplica(app.Slug, 1, rows[1].EndpointURL, nil, *rows[1].DeploymentID); err != nil {
+				t.Fatal(err)
+			}
+			if path == "autoscale" {
+				if n, err := s.ScaleUp(app); err != nil || n != 2 {
+					t.Fatalf("retry: size=%d err=%v", n, err)
+				}
+			} else {
+				patchResizeSettings(t, s, app.Slug, map[string]any{"placement": map[string]int{"burst": 2}})
+				waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+			}
+			got := autoscaleSnapshot(t, s, app.ID)
+			rows, err = s.store.ListReplicas(app.ID)
+			worker, ok := s.manager.GetReplica(app.Slug, 1)
+			if err != nil || got.Replicas != 2 || got.PlacementMap()["burst"] != 2 || len(rows) != 2 ||
+				rows[1].Status != "running" || rows[1].DesiredState != "running" ||
+				!ok || rows[1].PID == nil || *rows[1].PID != worker.PID {
+				t.Fatalf("retry: size=%d placement=%s rows=%d worker=%+v err=%v", got.Replicas, got.ReplicaPlacement, len(rows), worker, err)
+			}
+		})
+	}
+}
+
+func TestScaleUpFailedHealthCheckCanRetry(t *testing.T) {
+	for _, mode := range []string{"autoscale", "manual", "placement"} {
+		t.Run(mode, func(t *testing.T) {
+			s, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{
+				MaxReplicas: 8, Tiers: []config.TierConfig{{Name: "local", Runtime: "native"}},
+			})
+			defer s.Close()
+			defer mgr.StopAll()
+			rt.serveTraffic = true
+			app := createGenerationTestApp(t, store, "grow-health", 1, 16)
+			if rec := deployBareGeneration(t, s, token, app.Slug, "print('v1')", false); rec.Code != http.StatusOK {
+				t.Fatalf("deploy: %d %s", rec.Code, rec.Body.String())
+			}
+			app = enablePoolAutoscale(t, s, app.ID)
+			healthErr := errors.New("not ready")
+			s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+				p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return healthErr }
+				return deploy.RunReplica(p, index)
+			}
+			grow := func() {
+				t.Helper()
+				if mode == "autoscale" {
+					n, err := s.ScaleUp(app)
+					if healthErr != nil && (n != 0 || !errors.Is(err, healthErr)) || healthErr == nil && (n != 2 || err != nil) {
+						t.Fatalf("scale up: size=%d err=%v health=%v", n, err, healthErr)
+					}
+					return
+				}
+				settings := map[string]any{"replicas": 2}
+				if mode == "placement" {
+					settings = map[string]any{"placement": map[string]int{"local": 2}}
+				}
+				patchResizeSettings(t, s, app.Slug, settings)
+				waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+				got := liveSettingsApp(t, s, app.Slug).App
+				if healthErr != nil && got.ResizeRetrySeq == 0 {
+					t.Errorf("missing manual retry after readiness failure: %+v", got.LastRedeploy)
+				}
+			}
+			grow()
+			rows, err := store.ListReplicas(app.ID)
+			if _, alive := mgr.GetReplica(app.Slug, 1); err != nil || len(rows) != 1 || alive {
+				t.Errorf("failed worker still present: rows=%d managed=%v err=%v", len(rows), alive, err)
+			}
+			healthErr = nil
+			grow()
+			if worker, ok := mgr.GetReplica(app.Slug, 1); !ok || worker.Status != process.StatusRunning {
+				t.Fatalf("missing live worker after retry: %+v", worker)
+			}
+		})
 	}
 }
 
@@ -314,7 +473,7 @@ func TestScaleUp_TierPlaced_KeepsPlacementInSync(t *testing.T) {
 	srv.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
 		bootedIndex = index
 		gotPlacement = p.Placement
-		return &deploy.Result{Index: index, PID: 1, Port: 9100 + index, Provider: "native", Tier: "burst", EndpointURL: "http://127.0.0.1:9100"}, nil
+		return recordTestReplicaStart(p, deploy.Result{Index: index, PID: 1, Port: 9100 + index, Provider: "native", Tier: "burst", EndpointURL: "http://127.0.0.1:9100"})
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 
@@ -1059,14 +1218,14 @@ func TestScaleUp_NoWarmRowsAddsNewIndex(t *testing.T) {
 	var bootedIndex = -1
 	srv.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
 		bootedIndex = index
-		return &deploy.Result{
+		return recordTestReplicaStart(p, deploy.Result{
 			Index:       index,
 			PID:         4242,
 			Port:        9100 + index,
 			Provider:    "native",
 			Tier:        "default",
 			EndpointURL: "http://127.0.0.1:9100",
-		}, nil
+		})
 	}
 	srv.proxy.SetPoolSize("demo", 2)
 

@@ -131,3 +131,54 @@ func TestRecoveryCleanupPreservesReplacementWrittenDuringStop(t *testing.T) {
 		t.Fatalf("old cleanup removed the replacement route: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestInterruptedScaleUpPreservesReplacementDuringCleanup(t *testing.T) {
+	store := mustOpenStore(t)
+	app := mustCreateApp(t, store, "interrupted-growth")
+	dep, err := store.BeginDeployment(app.ID, "v1", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := db.UpsertReplicaParams{
+		AppID: app.ID, Index: 1, DeploymentID: &dep.ID, Provider: "docker",
+		Status: "starting", DesiredState: db.ReplicaDesiredGrowing, WorkerID: "original",
+	}
+	if err := store.UpsertReplica(started); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("read staged worker: rows=%d err=%v", len(rows), err)
+	}
+	labels := map[string]string{process.LabelSlug: app.Slug, process.LabelReplicaIndex: "1", process.LabelDeploymentID: strconv.FormatInt(dep.ID, 10)}
+	rt := &cleanupIdentityRuntime{
+		fakeDockerRuntime: &fakeDockerRuntime{containers: []process.ContainerInfo{
+			{ID: "original", State: "running", Labels: labels},
+			{ID: "replacement", State: "running", Labels: labels},
+		}},
+		done: make(chan struct{}), signals: make(chan process.RunHandle, 10),
+	}
+	rt.onSignal = func() {
+		started.WorkerID = "replacement"
+		if err := store.UpsertReplica(started); err != nil {
+			t.Error(err)
+		}
+	}
+	mgr := process.NewManager(t.TempDir(), rt)
+	t.Cleanup(func() { _ = mgr.StopAll() })
+	if err := lifecycle.DiscardInterruptedScaleUp(store, mgr, app, rows[0]); err == nil {
+		t.Error("slot reported free while replacement occupies it")
+	}
+	select {
+	case h := <-rt.signals:
+		if h.ContainerID != "original" {
+			t.Fatalf("cleanup stopped %q", h.ContainerID)
+		}
+	default:
+		t.Fatal("original worker was not stopped")
+	}
+	rows, err = store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 1 || rows[0].WorkerID != "replacement" {
+		t.Fatalf("lost replacement: rows=%+v err=%v", rows, err)
+	}
+}

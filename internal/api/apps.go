@@ -2330,6 +2330,10 @@ func (s *Server) restoreAfterFailedDeploy(r *http.Request, slug string, app *db.
 }
 
 func (s *Server) persistStartingDeploymentReplica(app *db.App, deployment *db.Deployment, result deploy.Result) error {
+	return s.persistStartingReplica(app, deployment, result, "running")
+}
+
+func (s *Server) persistStartingReplica(app *db.App, deployment *db.Deployment, result deploy.Result, desired string) error {
 	rows, err := s.store.ListReplicas(app.ID)
 	if err != nil {
 		return fmt.Errorf("check prior replica identity: %w", err)
@@ -2356,7 +2360,7 @@ func (s *Server) persistStartingDeploymentReplica(app *db.App, deployment *db.De
 		AppID: app.ID, Index: result.Index, PID: &pid, Port: &port, Status: "starting",
 		Provider: result.Provider, Tier: result.Tier, EndpointURL: result.EndpointURL,
 		WorkerID: result.WorkerID, AppVersion: deployment.Version,
-		DesiredState: "running", DeploymentID: &deploymentID, ConsumerBooted: true,
+		DesiredState: desired, DeploymentID: &deploymentID, ConsumerBooted: true,
 	})
 }
 

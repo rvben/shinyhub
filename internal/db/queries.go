@@ -4833,6 +4833,10 @@ const (
 // warm expansion (not the crash watchdog) boots them back.
 const ReplicaDesiredWarm = "warm"
 
+// ReplicaDesiredGrowing identifies a resize worker awaiting publication.
+// Recovery needs its identity to stop it if readiness never commits.
+const ReplicaDesiredGrowing = "growing"
+
 // FleetReplicaCount is one (tier, provider, status) bucket of the replicas
 // table, used by the fleet-health overview to break replica counts down per
 // backend without an N+1 per-app scan.
@@ -5480,6 +5484,82 @@ func (s *Store) DeleteReplica(appID int64, index int) error {
 	return nil
 }
 
+// ErrScaleUpUncertain means a worker may have joined the pool. Preserve its
+// identity and process until the committed state can be checked.
+var ErrScaleUpUncertain = errors.New("scale-up commit outcome unknown")
+
+// CommitScaleUp publishes the staged worker. Autoscale supplies placement to
+// commit the larger pool in the same transaction. A manual resize passes nil
+// because its target is already durable and can span several worker starts.
+func (s *Store) CommitScaleUp(slot *Replica, placement *string) error {
+	tx, err := s.d.beginWrite(context.Background(), s.rawDB(), 0)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE replicas SET status = 'running', desired_state = 'running',
+		startup_peak_rss_bytes = ?, updated_at = `+s.d.nowEpoch()+`
+		WHERE `+scaleSlot+` AND activation_id IS NULL AND status = 'starting' AND desired_state = ?`,
+		slot.StartupPeakRSSBytes, slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID, ReplicaDesiredGrowing)
+	if err != nil {
+		return fmt.Errorf("publish replica: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("check replica publication: %w", err)
+	} else if n != 1 {
+		return errors.New("scale-up replica changed")
+	}
+	if placement != nil {
+		res, err = tx.Exec(`UPDATE apps SET replicas = ?, replica_placement = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND replicas = ?`, slot.Index+1, *placement, slot.AppID, slot.Index)
+		if err != nil {
+			return fmt.Errorf("persist scale-up: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return fmt.Errorf("check pool resize: %w", err)
+		} else if n != 1 {
+			return errors.New("scale-up pool size changed")
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		// A lost acknowledgement can follow a successful commit. Only roll
+		// back a worker whose original start record is still pending.
+		var desired string
+		query := `SELECT desired_state FROM replicas WHERE ` + scaleSlot
+		if s.IsPostgres() {
+			// Wait for an in-flight commit rather than reading the older row.
+			query += " FOR UPDATE"
+		}
+		readErr := s.db.QueryRow(query,
+			slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID).Scan(&desired)
+		switch desired {
+		case "running":
+			return nil
+		case ReplicaDesiredGrowing:
+			return err
+		default:
+			return errors.Join(ErrScaleUpUncertain, err, readErr)
+		}
+	}
+	return nil
+}
+
+// DiscardScaleUp forgets a confirmed stop only if the uncommitted worker
+// still owns the slot. A published or replaced worker must survive cleanup.
+func (s *Store) DiscardScaleUp(slot *Replica) error {
+	res, err := s.db.Exec(`DELETE FROM replicas WHERE `+scaleSlot+` AND activation_id IS NULL AND desired_state = ?`,
+		slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID, ReplicaDesiredGrowing)
+	if err != nil {
+		return fmt.Errorf("discard scale-up: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("check scale-up cleanup: %w", err)
+	} else if n != 1 {
+		return errors.New("scale-up replica changed during cleanup")
+	}
+	return nil
+}
+
 // CommitScaleDown removes a stopped trailing slot and shrinks its configured
 // pool together. The caller holds the app operation lock through the stop.
 func (s *Store) CommitScaleDown(slot *Replica, placement string) error {
@@ -5488,7 +5568,7 @@ func (s *Store) CommitScaleDown(slot *Replica, placement string) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`DELETE FROM replicas WHERE `+scaleDownSlot,
+	res, err := tx.Exec(`DELETE FROM replicas WHERE `+scaleSlot,
 		slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID)
 	if err != nil {
 		return fmt.Errorf("delete replica: %w", err)
@@ -5513,7 +5593,7 @@ func (s *Store) CommitScaleDown(slot *Replica, placement string) error {
 
 // A slot index can be reused. Neither cleanup nor recovery may touch a
 // replacement that acquired a different deployment or runtime identity.
-const scaleDownSlot = `app_id = ? AND idx = ? AND deployment_id IS NOT DISTINCT FROM ?
+const scaleSlot = `app_id = ? AND idx = ? AND deployment_id IS NOT DISTINCT FROM ?
 	AND pid IS NOT DISTINCT FROM ? AND port IS NOT DISTINCT FROM ?
 	AND endpoint_url = ? AND worker_id = ?`
 
@@ -5523,7 +5603,7 @@ const scaleDownSlot = `app_id = ? AND idx = ? AND deployment_id IS NOT DISTINCT 
 func (s *Store) RecordFailedScaleDown(ctx context.Context, slot *Replica, desired string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE replicas SET status = 'stopped', desired_state = ?,
 		pid = NULL, port = NULL, endpoint_url = '', worker_id = '', updated_at = `+s.d.nowEpoch()+`
-		WHERE `+scaleDownSlot+` AND status = ? AND desired_state IN ('draining', ?)`,
+		WHERE `+scaleSlot+` AND status = ? AND desired_state IN ('draining', ?)`,
 		desired, slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port,
 		slot.EndpointURL, slot.WorkerID, slot.Status, slot.DesiredState)
 	return err

@@ -12,6 +12,7 @@ import (
 	"github.com/rvben/shinyhub/internal/autoscale"
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
+	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/proxy"
 	"github.com/rvben/shinyhub/internal/safego"
@@ -80,6 +81,29 @@ func (s *Server) ScaleUp(observed *db.App) (int, error) {
 	return s.scaleUpLocked(app, true)
 }
 
+// resizeRows runs under the app operation lock. An unfinished resize
+// worker must be retired before its slot can count toward a new target.
+func (s *Server) resizeRows(app *db.App) ([]*db.Replica, error) {
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil {
+		return nil, err
+	}
+	kept := rows[:0]
+	for _, row := range rows {
+		if row.DesiredState != db.ReplicaDesiredGrowing {
+			kept = append(kept, row)
+			continue
+		}
+		if s.proxy != nil && row.DeploymentID != nil {
+			s.proxy.DeregisterReplicaIfIdentity(app.Slug, row.Index, row.EndpointURL, *row.DeploymentID)
+		}
+		if err := lifecycle.DiscardInterruptedScaleUp(s.store, s.manager, app, row); err != nil {
+			return nil, err
+		}
+	}
+	return kept, nil
+}
+
 // scaleUpLocked adds one trailing slot with the app operation lock held.
 // Manual reconciliation supplies the actual pool size in app.Replicas and
 // leaves the already-persisted requested size untouched.
@@ -97,7 +121,7 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (int, error) {
 	// Restore parked rows before adding: thaw frozen slots and cold-boot stopped
 	// ones. Autoscaling returns after restoration; a manual resize also adds the
 	// requested trailing slot. This keeps the serving pool contiguous.
-	reps, err := s.store.ListReplicas(app.ID)
+	reps, err := s.resizeRows(app)
 	if err != nil {
 		return 0, fmt.Errorf("scale up %s: list replicas: %w", slug, err)
 	}
@@ -177,6 +201,11 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (int, error) {
 		app.ReplicaPlacement = string(b)
 	}
 
+	releaseConsumerBoot, gateErr := s.acquireConsumerBootGate(app.ID)
+	if gateErr != nil {
+		return 0, fmt.Errorf("scale up %s: acquire startup-data compatibility fence: %w", slug, gateErr)
+	}
+	defer releaseConsumerBoot()
 	sessionCap := deploy.ResolveMaxSessionsPerReplica(app.MaxSessionsPerReplica, s.cfg.Runtime.DefaultMaxSessionsPerReplica)
 	identityEnabled := deploy.ResolveIdentityHeaders(app.IdentityHeaders, s.cfg.Auth.IdentityHeadersEnabled())
 	if s.proxy != nil {
@@ -202,82 +231,66 @@ func (s *Server) scaleUpLocked(app *db.App, persistSize bool) (int, error) {
 		DeploymentID:          current.ID,
 		AppVersion:            current.Version,
 	}, app)
-	p = s.guardDeploymentConsumerStart(app, current, p)
-
-	releaseConsumerBoot, gateErr := s.acquireConsumerBootGate(app.ID)
-	if gateErr != nil {
-		return 0, fmt.Errorf("scale up %s: acquire startup-data compatibility fence: %w", slug, gateErr)
-	}
-	defer releaseConsumerBoot()
-	p = s.traceDeploy(context.Background(), p)
-	r, err := s.bootReplicaWithStartupMemory(p, newIndex)
-	if err != nil {
-		// Roll back the optimistic pool growth so a failed boot does not leave a
-		// permanently nil trailing slot that the saturation signal would read as
-		// a degraded pool.
-		if s.proxy != nil {
+	if err := s.startResizeReplica(app, current, p, newIndex, persistSize, s.bootReplicaWithStartupMemory); err != nil {
+		if s.proxy != nil && !errors.Is(err, db.ErrScaleUpUncertain) {
 			s.proxy.SetPoolSize(slug, newIndex)
 		}
-		return 0, fmt.Errorf("scale up %s: boot replica %d: %w", slug, newIndex, err)
-	}
-
-	// rollbackStarted undoes a successful boot when a durable write afterwards
-	// fails, so a persistence error never leaves the started replica running and
-	// routable while the app row still advertises the old size (an orphaned,
-	// unmanaged backend that future autoscale decisions would misread). It stops
-	// the process and shrinks the proxy pool back to the pre-grow size; when the
-	// replica row was already written it is deleted too so no dangling row
-	// survives. Every step is best-effort and logged rather than masking the
-	// original persistence error returned to the caller.
-	rollbackStarted := func(deleteRow bool) {
-		if s.manager != nil {
-			if err := s.manager.StopReplicaConfirmed(slug, newIndex); err != nil && !errors.Is(err, process.ErrReplicaNotFound) {
-				slog.Error("scale up: rollback stop replica", "slug", slug, "index", newIndex, "err", err)
-			}
-		}
-		if s.proxy != nil {
-			s.proxy.SetPoolSize(slug, newIndex)
-		}
-		if deleteRow {
-			if err := s.store.DeleteReplica(app.ID, newIndex); err != nil {
-				slog.Error("scale up: rollback delete replica row", "slug", slug, "index", newIndex, "err", err)
-			}
-		}
-	}
-
-	depID := current.ID
-	pid, port := r.PID, r.Port
-	if err := s.store.UpsertReplica(db.UpsertReplicaParams{
-		AppID:               app.ID,
-		Index:               r.Index,
-		PID:                 &pid,
-		Port:                &port,
-		Status:              "running",
-		Provider:            r.Provider,
-		Tier:                r.Tier,
-		EndpointURL:         r.EndpointURL,
-		WorkerID:            r.WorkerID,
-		AppVersion:          current.Version,
-		DesiredState:        "running",
-		DeploymentID:        &depID,
-		StartupPeakRSSBytes: r.StartupPeakRSSBytes,
-		ConsumerBooted:      true,
-	}); err != nil {
-		rollbackStarted(false)
-		return 0, fmt.Errorf("scale up %s: upsert replica %d: %w", slug, r.Index, err)
-	}
-	if tierPlaced && persistSize {
-		if err := s.store.SetAppPlacement(app.ID, app.ReplicaPlacement, total); err != nil {
-			rollbackStarted(true)
-			return 0, fmt.Errorf("scale up %s: persist placement: %w", slug, err)
-		}
-	} else if persistSize {
-		if err := s.store.UpdateAppReplicas(app.ID, total); err != nil {
-			rollbackStarted(true)
-			return 0, fmt.Errorf("scale up %s: update replica count: %w", slug, err)
-		}
+		return 0, fmt.Errorf("scale up %s: %w", slug, err)
 	}
 	return total, nil
+}
+
+// The guarded start records identity before the worker can serve. A failed
+// start must never satisfy the next resize just because it has a replica row.
+func (s *Server) startResizeReplica(app *db.App, current *db.Deployment, p deploy.Params, index int,
+	persistSize bool, boot func(deploy.Params, int) (*deploy.Result, error),
+) error {
+	var staged *db.Replica
+	p.GuardUntilAcknowledged = true
+	p.ReplicaStarted = func(start deploy.Result) error {
+		if err := s.persistStartingReplica(app, current, start, db.ReplicaDesiredGrowing); err != nil {
+			return err
+		}
+		staged = &db.Replica{AppID: app.ID, Index: start.Index, DeploymentID: &current.ID,
+			PID: &start.PID, Port: &start.Port, EndpointURL: start.EndpointURL, WorkerID: start.WorkerID}
+		return nil
+	}
+	r, err := boot(s.traceDeploy(context.Background(), p), index)
+	if err != nil {
+		var startErr *deploy.ReplicaStartError
+		if staged != nil && errors.As(err, &startErr) && startErr.CleanupConfirmed {
+			err = errors.Join(err, s.store.DiscardScaleUp(staged))
+		}
+		return fmt.Errorf("boot replica %d: %w", index, err)
+	}
+
+	if staged == nil {
+		err = errors.New("missing scale-up start record")
+	} else {
+		var placement *string
+		if persistSize {
+			placement = &app.ReplicaPlacement
+		}
+		staged.StartupPeakRSSBytes = r.StartupPeakRSSBytes
+		err = s.store.CommitScaleUp(staged, placement)
+	}
+	if err == nil || errors.Is(err, db.ErrScaleUpUncertain) {
+		return err
+	}
+
+	if s.proxy != nil {
+		s.proxy.DeregisterReplicaIfIdentity(app.Slug, index, r.EndpointURL, current.ID)
+	}
+	if s.manager != nil {
+		stopErr := s.manager.StopReplicaConfirmed(app.Slug, index)
+		if stopErr != nil && !errors.Is(stopErr, process.ErrReplicaNotFound) {
+			return errors.Join(err, fmt.Errorf("rollback stop replica %d: %w", index, stopErr))
+		}
+	}
+	if staged != nil {
+		err = errors.Join(err, s.store.DiscardScaleUp(staged))
+	}
+	return fmt.Errorf("persist replica %d: %w", index, err)
 }
 
 func (s *Server) bootReplicaWithStartupMemory(p deploy.Params, index int) (*deploy.Result, error) {
@@ -330,7 +343,7 @@ func (s *Server) scaleDown(observed *db.App, grace time.Duration, warmOnly bool)
 	if app.Replicas <= floor {
 		return false, nil
 	}
-	rows, err := s.store.ListReplicas(app.ID)
+	rows, err := s.resizeRows(app)
 	if err != nil {
 		return false, err
 	}
@@ -547,7 +560,7 @@ func (s *Server) resizeRetrySeq(app *db.App, rows []*db.Replica, serving string)
 		return last.Seq
 	}
 	for _, row := range rows {
-		if row.PendingRemoval() {
+		if row.PendingRemoval() || row.DesiredState == db.ReplicaDesiredGrowing {
 			return last.Seq
 		}
 	}
@@ -619,7 +632,7 @@ func (s *Server) resizeAppLocked(slug string) (outcome, reason string, err error
 	if err := s.finishManualStop(context.Background(), app.ID); err != nil {
 		return "", "", err
 	}
-	rows, err := s.store.ListReplicas(app.ID)
+	rows, err := s.resizeRows(app)
 	if err != nil {
 		return "", "", err
 	}

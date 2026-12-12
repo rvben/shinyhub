@@ -536,6 +536,13 @@ func newWarmExpandServer(t *testing.T, slug string, total int, warmIndices, stop
 		if err != nil {
 			return nil, err
 		}
+		result, err := recordTestReplicaStart(p, deploy.Result{
+			Index: index, PID: ep.Handle.PID, Port: 9000 + index,
+			Provider: ep.Provider, Tier: "default", EndpointURL: ep.URL, WorkerID: ep.WorkerID,
+		})
+		if err != nil {
+			return nil, err
+		}
 		// Register with the real DeploymentID so tests can assert the proxy slot
 		// was not overwritten by a second nil/0 registration.
 		if srv.proxy != nil {
@@ -543,15 +550,7 @@ func newWarmExpandServer(t *testing.T, slug string, total int, warmIndices, stop
 				return nil, fmt.Errorf("fake deployReplica: register: %w", regErr)
 			}
 		}
-		return &deploy.Result{
-			Index:       index,
-			PID:         ep.Handle.PID,
-			Port:        9000 + index,
-			Provider:    ep.Provider,
-			Tier:        "default",
-			EndpointURL: ep.URL,
-			WorkerID:    ep.WorkerID,
-		}, nil
+		return result, nil
 	}
 
 	return srv, app, rt

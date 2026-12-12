@@ -137,7 +137,7 @@ func TestPatchReplicaGrowthAndCapPreserveLiveSession(t *testing.T) {
 			return nil, fmt.Errorf("requested size overwritten: app=%v err=%v", stored, err)
 		}
 		booted <- index
-		return &deploy.Result{Index: index, PID: 4242 + index, Port: 19300 + index}, nil
+		return recordTestReplicaStart(p, deploy.Result{Index: index, PID: 4242 + index, Port: 19300 + index})
 	}
 	patchResizeSettings(t, s, slug, map[string]any{"replicas": 3, "max_sessions_per_replica": 20})
 	waitResize(t, func() bool { return !s.isRedeployInFlight(slug) })
@@ -393,11 +393,11 @@ func TestPatchReplicaFailedGrowthKeepsCapacityAndRetries(t *testing.T) {
 	})
 	s.proxy.SetPoolSize(slug, 1)
 	_, check := resizeSession(t, s, slug, 0)
-	s.deployReplica = func(_ deploy.Params, index int) (*deploy.Result, error) {
+	s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
 		if index == 2 {
 			return nil, fmt.Errorf("startup failed")
 		}
-		return &deploy.Result{Index: index, PID: 4242 + index, Port: 19400 + index}, nil
+		return recordTestReplicaStart(p, deploy.Result{Index: index, PID: 4242 + index, Port: 19400 + index})
 	}
 	patchResizeSettings(t, s, slug, map[string]any{"replicas": 3})
 	waitResize(t, func() bool { return !s.isRedeployInFlight(slug) })
@@ -415,8 +415,8 @@ func TestPatchReplicaFailedGrowthKeepsCapacityAndRetries(t *testing.T) {
 		t.Fatal("partial growth did not retain existing capacity")
 	}
 	check()
-	s.deployReplica = func(_ deploy.Params, index int) (*deploy.Result, error) {
-		return &deploy.Result{Index: index, PID: 4242 + index, Port: 19400 + index}, nil
+	s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+		return recordTestReplicaStart(p, deploy.Result{Index: index, PID: 4242 + index, Port: 19400 + index})
 	}
 	patchResizeSettings(t, s, slug, map[string]any{"replicas": 3})
 	waitResize(t, func() bool { return !s.isRedeployInFlight(slug) })
@@ -535,8 +535,8 @@ func TestRedeployResizeSeqDoesNotCyclePool(t *testing.T) {
 		t.Error("a replica-only seq cycled the whole pool")
 		return nil, fmt.Errorf("unexpected cycle")
 	}
-	s.deployReplica = func(_ deploy.Params, index int) (*deploy.Result, error) {
-		return &deploy.Result{Index: index, PID: 4242 + index, Port: 19700 + index, Provider: "native", Tier: "default"}, nil
+	s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+		return recordTestReplicaStart(p, deploy.Result{Index: index, PID: 4242 + index, Port: 19700 + index, Provider: "native", Tier: "default"})
 	}
 	if err := s.store.DeleteReplica(app.ID, 1); err != nil {
 		t.Fatal(err)
@@ -605,8 +605,8 @@ func TestRedeployFailedFullSeqCyclesOnNextSeq(t *testing.T) {
 		}
 		return &deploy.PoolResult{Replicas: []deploy.Result{{Index: 0, PID: 4242, Port: 19600}}}, nil
 	}
-	s.deployReplica = func(_ deploy.Params, index int) (*deploy.Result, error) {
-		return &deploy.Result{Index: index, PID: 4300 + index, Port: 19650 + index, Provider: "native", Tier: "default"}, nil
+	s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+		return recordTestReplicaStart(p, deploy.Result{Index: index, PID: 4300 + index, Port: 19650 + index, Provider: "native", Tier: "default"})
 	}
 	full := armRedeploySeq(t, s.store, app.Slug)
 	s.markRedeployInFlight(app.Slug)
@@ -645,8 +645,8 @@ func TestRelaunchServesOwedResizeSeq(t *testing.T) {
 		t.Error("an owed replica-only seq cycled the whole pool")
 		return nil, fmt.Errorf("unexpected cycle")
 	}
-	s.deployReplica = func(_ deploy.Params, index int) (*deploy.Result, error) {
-		return &deploy.Result{Index: index, PID: 4242 + index, Port: 19700 + index, Provider: "native", Tier: "default"}, nil
+	s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+		return recordTestReplicaStart(p, deploy.Result{Index: index, PID: 4242 + index, Port: 19700 + index, Provider: "native", Tier: "default"})
 	}
 	if err := s.store.DeleteReplica(app.ID, 1); err != nil {
 		t.Fatal(err)
