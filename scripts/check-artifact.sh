@@ -9,7 +9,7 @@
 # Budgets come from the environment, so a deliberate change raises one in the
 # commit that justifies it:
 #   ARTIFACT_SIZE_BUDGET_BYTES  stripped size of cmd/shinyhub for linux/amd64
-#                               (default 58310000)
+#                               (default 58437000)
 #   ARTIFACT_INIT_BUDGET_MS     package init time before main (default 50)
 #   ARTIFACT_INIT_RUNS          runs whose minimum is held to the budget (default 5)
 #   ARTIFACT_OUT_DIR            where the builds are written (default tmp/check-artifact)
@@ -30,15 +30,10 @@ export GOTOOLCHAIN
 go version
 
 out_dir=${ARTIFACT_OUT_DIR:-tmp/check-artifact}
-# The initial MCP SDK build measured 57,888,930 bytes on linux/amd64.
-# With the first-run guide and the elastic wake diagnostics the build measured
-# 58,106,018 bytes. With the data-refresh quarantine guidance it measured
-# 58,163,362 bytes, and v0.26.7 58,200,226. With the safeguards that keep a
-# request from outliving its app's deletion it measured 58,253,474 bytes with
-# Go 1.26.11. With the dashboard's 40 KB link-preview card and Go 1.26.12 with
-# golang.org/x/net v0.64.0 it measures 58,319,010 bytes, leaving 56,990 bytes
-# for build variation.
-size_budget=${ARTIFACT_SIZE_BUDGET_BYTES:-58376000}
+# With the dashboard's resize recovery controls and the server-side retry
+# handling, Go 1.26.12 builds a 58,380,450-byte linux/amd64 binary. Leave
+# 56,550 bytes for build variation.
+size_budget=${ARTIFACT_SIZE_BUDGET_BYTES:-58437000}
 init_budget_ms=${ARTIFACT_INIT_BUDGET_MS:-50}
 init_runs=${ARTIFACT_INIT_RUNS:-5}
 
