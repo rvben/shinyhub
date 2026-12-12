@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -80,8 +81,9 @@ func TestAutoscalePartialWarmRecovery(t *testing.T) {
 	}
 	ev, found, err := s.store.LatestAutoscaleEvent(app.Slug)
 	if err != nil || !found || ev.Action != autoscale.ActionScaleUp {
-		t.Errorf("missing scale-up event after partial recovery: found=%v err=%v", found, err)
+		t.Fatalf("missing scale-up event after partial recovery: found=%v err=%v", found, err)
 	}
+	assertAutoscaleReplicaCounts(t, ev, 3, 5, 3)
 }
 
 func newAutoscaleScanPool(t *testing.T, replicas int) (*Server, *db.App) {
@@ -287,15 +289,49 @@ func TestAutoscaleChangedInputs(t *testing.T) {
 	}
 }
 
+func assertAutoscaleReplicaCounts(t *testing.T, event db.AuditEvent, before, desired, after int) {
+	t.Helper()
+	var detail struct {
+		From          int `json:"from"`
+		To            int `json:"to"`
+		ReplicasAfter int `json:"replicas_after"`
+	}
+	if err := json.Unmarshal([]byte(event.Detail), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.From != before || detail.To != desired || detail.ReplicasAfter != after {
+		t.Fatalf("audit detail %s, want from=%d to=%d replicas_after=%d", event.Detail, before, desired, after)
+	}
+}
+
+func TestAutoscaleAuditAfterOneDrain(t *testing.T) {
+	s, app := newAutoscaleScanPool(t, 5)
+	if err := s.store.SetAppAutoscale(db.SetAppAutoscaleParams{
+		AppID: app.ID, Enabled: true, MinReplicas: 1, MaxReplicas: 8, Target: 0.8,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runAutoscaleScan(t, s, nil)
+	if got := autoscaleSnapshot(t, s, app.ID); got.Replicas != 4 {
+		t.Fatalf("replicas after one drain = %d, want 4", got.Replicas)
+	}
+	event, found, err := s.store.LatestAutoscaleEvent(app.Slug)
+	if err != nil || !found || event.Action != autoscale.ActionScaleDown {
+		t.Fatalf("expected scale-down event: found=%v err=%v", found, err)
+	}
+	assertAutoscaleReplicaCounts(t, event, 5, 1, 4)
+}
+
 func TestAutoscaleGrowthSteps(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		patch map[string]any
-		want  int
+		name       string
+		patch      map[string]any
+		want       int
+		autoscaled int
 	}{
-		{"uninterrupted", nil, 5},
-		{"lower minimum", map[string]any{"autoscale": map[string]any{"min_replicas": 1}}, 3},
-		{"manual resize", map[string]any{"replicas": 5}, 5},
+		{"uninterrupted", nil, 5, 5},
+		{"lower minimum", map[string]any{"autoscale": map[string]any{"min_replicas": 1}}, 3, 3},
+		{"manual resize", map[string]any{"replicas": 5}, 5, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, app := newAutoscaleScanPool(t, 2)
@@ -319,6 +355,7 @@ func TestAutoscaleGrowthSteps(t *testing.T) {
 			if err != nil || !found || event.Action != autoscale.ActionScaleUp {
 				t.Fatalf("expected scale-up event for committed step: found=%v err=%v", found, err)
 			}
+			assertAutoscaleReplicaCounts(t, event, 2, 5, tc.autoscaled)
 		})
 	}
 }

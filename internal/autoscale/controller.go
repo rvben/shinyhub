@@ -8,7 +8,6 @@ package autoscale
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -36,6 +35,7 @@ type Scaler interface {
 	// ScaleUp returns zero for no change or the resulting replica count.
 	// Restoring parked slots preserves that count, even on partial success.
 	ScaleUp(observed *db.App) (int, error)
+	// Both downscale operations return true only after removing one slot.
 	ScaleDown(observed *db.App, grace time.Duration) (bool, error)
 	// RetireWarmReplica also rechecks the count and parked state of the
 	// trailing slot so it cannot remove an expanded worker.
@@ -213,9 +213,13 @@ func (c *Controller) reconcileApp(a *db.App, now time.Time) {
 		return
 	}
 
-	var acted bool
+	var replicasAfter int
+	action, direction := ActionScaleUp, "up"
 	if desired > a.Replicas {
-		acted = c.scaleUp(a, desired)
+		replicasAfter = c.scaleUp(a, desired)
+		if replicasAfter == 0 {
+			return
+		}
 	} else {
 		// Never remove capacity from a degraded pool: defer to the self-healer,
 		// which is restoring the missing slot, and let autoscale resume scaling
@@ -237,40 +241,31 @@ func (c *Controller) reconcileApp(a *db.App, now time.Time) {
 			c.log.Error("autoscale: scale down", "slug", a.Slug, "err", err)
 			return
 		}
-		if ok {
-			c.armCooldown(a)
-			c.log.Info("autoscale: scaled down", "slug", a.Slug, "from", a.Replicas, "toward", desired)
+		if !ok {
+			return
 		}
-		acted = ok
+		replicasAfter = a.Replicas - 1
+		action, direction = ActionScaleDown, "down"
+		c.armCooldown(a)
+		c.log.Info("autoscale: scaled down", "slug", a.Slug, "from", a.Replicas, "to", replicasAfter, "toward", desired)
 	}
-	if acted {
-		action := ActionScaleUp
-		if desired < a.Replicas {
-			action = ActionScaleDown
-		}
-		// "to" is the convergence target (desired replica count). For scale-down
-		// the controller removes one replica per tick, so "to" may not be reached
-		// in a single action; the log message above uses "toward" for the same reason.
-		detail, _ := json.Marshal(map[string]any{
-			"from":     a.Replicas,
-			"to":       desired,
-			"reason":   reason,
-			"sessions": total,
-			"target":   target,
-		})
-		c.recorder.LogAuditEvent(db.AuditEventParams{
-			Action:       action,
-			ResourceType: "app",
-			ResourceID:   a.Slug,
-			Detail:       string(detail),
-		})
-		if c.metrics != nil {
-			dir := "up"
-			if desired < a.Replicas {
-				dir = "down"
-			}
-			c.metrics.RecordAutoscaleScale(dir)
-		}
+	// "to" is the scan's target. Record the last committed step separately
+	// because another resize can win the lock before the audit write.
+	c.recorder.LogAuditEvent(db.AuditEventParams{
+		Action:       action,
+		ResourceType: "app",
+		ResourceID:   a.Slug,
+		Detail: db.AuditDetail(map[string]any{
+			"from":           a.Replicas,
+			"to":             desired,
+			"replicas_after": replicasAfter,
+			"reason":         reason,
+			"sessions":       total,
+			"target":         target,
+		}),
+	})
+	if c.metrics != nil {
+		c.metrics.RecordAutoscaleScale(direction)
 	}
 }
 
@@ -316,8 +311,8 @@ func (c *Controller) armCooldown(a *db.App) {
 	}
 }
 
-// scaleUp adds capacity in one scan until the target, a refusal or an error.
-func (c *Controller) scaleUp(a *db.App, desired int) bool {
+// scaleUp returns the last committed replica count, or zero if no step succeeded.
+func (c *Controller) scaleUp(a *db.App, desired int) int {
 	slug := a.Slug
 	// Keep the scan's original count for the audit event. Only our own
 	// committed steps may advance the expected size between lock acquisitions.
@@ -345,8 +340,9 @@ func (c *Controller) scaleUp(a *db.App, desired int) bool {
 			break
 		}
 	}
-	if steps > 0 {
-		c.log.Info("autoscale: scaled up", "slug", slug, "steps", steps, "from", a.Replicas, "to", expected.Replicas)
+	if steps == 0 {
+		return 0
 	}
-	return steps > 0
+	c.log.Info("autoscale: scaled up", "slug", slug, "steps", steps, "from", a.Replicas, "to", expected.Replicas)
+	return expected.Replicas
 }

@@ -429,6 +429,13 @@ while a step is waiting, the controller discards the queued work. The next
 eligible scan uses the new settings and current load. Any steps already
 completed keep their cooldown.
 
+In the audit log, **Desired replicas** (`to`) is the goal for the scan.
+**Replicas after** (`replicas_after`) is the configured count after the
+autoscaler's last successful step. For example, a scan that starts with
+five replicas and aims for one records four after draining one replica.
+Restoring parked workers can increase serving capacity without changing
+the configured count. Older events may lack `replicas_after`.
+
 Autoscale is **opt-in at two levels**, and both must be true for it to run:
 
 1. **Globally**, via `runtime.autoscale.enabled: true` in `shinyhub.yaml`. Off,

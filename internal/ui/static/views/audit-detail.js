@@ -59,6 +59,17 @@ export function auditDetailEntries(event) {
 
   // Other actions use a flat JSON object or a plain key=value string.
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    if (event.action === 'autoscale_scale_up' || event.action === 'autoscale_scale_down') {
+      return recordedFields([
+        ['Replicas before', parsed.from],
+        ['Desired replicas', parsed.to],
+        ['Replicas after', parsed.replicas_after ?? 'Not recorded'],
+        ['Sessions', parsed.sessions],
+        ['Target session load', Number.isFinite(parsed.target)
+          ? parsed.target.toLocaleString('en', {style: 'percent', maximumSignificantDigits: 16}) : parsed.target],
+        ['Reason', parsed.reason],
+      ]);
+    }
     return Object.entries(parsed)
       .filter(([, value]) => value !== null && value !== undefined && !(typeof value === 'string' && value.trim() === ''))
       .map(([key, value]) => ({label: humanizeDetailKey(key), value: formatDetailField(value, key),
@@ -111,6 +122,10 @@ function structuredAuditDetailEntries(event, detail) {
 		['Last phase', detail.phase],
 		['Error', detail.error],
 	];
+	return recordedFields(fields);
+}
+
+function recordedFields(fields) {
 	return fields
 		.filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value) && String(value).trim() !== '')
 		.map(([label, value]) => ({label, value: String(value)}));

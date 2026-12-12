@@ -2,6 +2,33 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { auditDetailEntries } from '../static/views/audit-detail.js';
 
+test('autoscale distinguishes the desired size from the last committed step', () => {
+  const entries = auditDetailEntries({
+    action: 'autoscale_scale_down',
+    detail: '{"from":5,"reason":"session_load","replicas_after":4,"sessions":0,"target":0.8,"to":1}',
+  });
+  assert.deepEqual(entries, [
+    {label: 'Replicas before', value: '5'},
+    {label: 'Desired replicas', value: '1'},
+    {label: 'Replicas after', value: '4'},
+    {label: 'Sessions', value: '0'},
+    {label: 'Target session load', value: '80%'},
+    {label: 'Reason', value: 'session_load'},
+  ]);
+});
+
+test('older autoscale events leave the outcome unknown even when a target is present', () => {
+  const entries = auditDetailEntries({
+    action: 'autoscale_scale_up',
+    detail: '{"from":2,"to":5}',
+  });
+  assert.deepEqual(entries, [
+    {label: 'Replicas before', value: '2'},
+    {label: 'Desired replicas', value: '5'},
+    {label: 'Replicas after', value: 'Not recorded'},
+  ]);
+});
+
 test('activation outcome audit exposes its causal fields in a stable order', () => {
 	assert.deepEqual(auditDetailEntries({
 		action: 'schedule_activation_outcome',
