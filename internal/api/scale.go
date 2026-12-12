@@ -97,7 +97,7 @@ func (s *Server) resizeRows(app *db.App) ([]*db.Replica, error) {
 		if s.proxy != nil && row.DeploymentID != nil {
 			s.proxy.DeregisterReplicaIfIdentity(app.Slug, row.Index, row.EndpointURL, *row.DeploymentID)
 		}
-		if err := lifecycle.DiscardInterruptedScaleUp(s.store, s.manager, app, row); err != nil {
+		if err := lifecycle.DiscardInterruptedResize(s.store, s.manager, app, row); err != nil {
 			return nil, err
 		}
 	}
@@ -545,6 +545,13 @@ func (s *Server) finishManualStop(ctx context.Context, appID int64) error {
 	return nil
 }
 
+// Reversing a shrink can put an unresolved drain inside the new target.
+// A stored running status without a recovered route is not usable capacity.
+func (s *Server) unfinishedDrain(app *db.App, row *db.Replica) bool {
+	return row.PendingRemoval() || (row.DesiredState == "draining" &&
+		s.proxy != nil && s.proxy.ReplicaTargetURL(app.Slug, row.Index) == "")
+}
+
 // resizeRetrySeq distinguishes unfinished pool changes from runtime health.
 // Retrying must never start a full replacement or replay an older request.
 func (s *Server) resizeRetrySeq(app *db.App, rows []*db.Replica, serving string) int64 {
@@ -560,7 +567,7 @@ func (s *Server) resizeRetrySeq(app *db.App, rows []*db.Replica, serving string)
 		return last.Seq
 	}
 	for _, row := range rows {
-		if row.PendingRemoval() || row.DesiredState == db.ReplicaDesiredGrowing {
+		if s.unfinishedDrain(app, row) || row.DesiredState == db.ReplicaDesiredGrowing {
 			return last.Seq
 		}
 	}
@@ -636,15 +643,15 @@ func (s *Server) resizeAppLocked(slug string) (outcome, reason string, err error
 	if err != nil {
 		return "", "", err
 	}
-	// A stopped slot awaiting deletion contributes no capacity. A tier
-	// change can also leave a hole inside the pool, which placement fills.
+	// Skip only drains without a serving worker. A routed worker carrying
+	// old drain intent still gets the full session grace period below.
 	kept := rows[:0]
 	for _, row := range rows {
-		if !row.PendingRemoval() {
+		if !s.unfinishedDrain(app, row) {
 			kept = append(kept, row)
 			continue
 		}
-		if err := s.store.DeleteReplica(app.ID, row.Index); err != nil {
+		if err := lifecycle.DiscardInterruptedResize(s.store, s.manager, app, row); err != nil {
 			return "", "", err
 		}
 	}

@@ -5547,15 +5547,27 @@ func (s *Store) CommitScaleUp(slot *Replica, placement *string) error {
 // DiscardScaleUp forgets a confirmed stop only if the uncommitted worker
 // still owns the slot. A published or replaced worker must survive cleanup.
 func (s *Store) DiscardScaleUp(slot *Replica) error {
-	res, err := s.db.Exec(`DELETE FROM replicas WHERE `+scaleSlot+` AND activation_id IS NULL AND desired_state = ?`,
-		slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID, ReplicaDesiredGrowing)
+	return checkResizeCleanup(s.db.Exec(`DELETE FROM replicas WHERE `+scaleSlot+` AND activation_id IS NULL AND desired_state = ?`,
+		slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID, ReplicaDesiredGrowing))
+}
+
+// DiscardDrain checks the saved target as well as the worker identity. A
+// reversal can require a replacement at this index once the old worker exits.
+func (s *Store) DiscardDrain(slot *Replica, target int) error {
+	return checkResizeCleanup(s.db.Exec(`DELETE FROM replicas WHERE `+scaleSlot+`
+		AND desired_state = 'draining' AND activation_id IS NOT DISTINCT FROM ?
+		AND EXISTS (SELECT 1 FROM apps WHERE id = replicas.app_id AND replicas = ?)`,
+		slot.AppID, slot.Index, slot.DeploymentID, slot.PID, slot.Port, slot.EndpointURL, slot.WorkerID, slot.ActivationID, target))
+}
+
+func checkResizeCleanup(res sql.Result, err error) error {
 	if err != nil {
-		return fmt.Errorf("discard scale-up: %w", err)
+		return fmt.Errorf("discard resize replica: %w", err)
 	}
 	if n, err := res.RowsAffected(); err != nil {
-		return fmt.Errorf("check scale-up cleanup: %w", err)
+		return fmt.Errorf("check resize cleanup: %w", err)
 	} else if n != 1 {
-		return errors.New("scale-up replica changed during cleanup")
+		return errors.New("resize replica or target changed during cleanup")
 	}
 	return nil
 }

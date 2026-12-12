@@ -486,12 +486,14 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 		healable := false
 		for _, r := range reps {
 			logRunID := logRunByReplica[r.Index]
-			if r.DesiredState == db.ReplicaDesiredGrowing && r.ActivationID == nil {
-				// The worker never finished joining the pool. Retain its identity until
-				// the worker is confirmed gone, without publishing its route.
-				if err := DiscardInterruptedScaleUp(store, mgr, app, r); err != nil {
+			// Manual shrink saves the smaller count before draining. An
+			// autoscale drain inside the saved pool still needs its worker.
+			retired := r.Index >= app.Replicas && r.DesiredState == "draining" && !recoverableSurges[r.Index]
+			if retired || (r.DesiredState == db.ReplicaDesiredGrowing && r.ActivationID == nil) {
+				discardRecoveredRoute(prx, app, r)
+				if err := DiscardInterruptedResize(store, mgr, app, r); err != nil {
 					indeterminate = true
-					slog.Warn("recovery: discard interrupted scale-up", "slug", app.Slug, "idx", r.Index, "err", err)
+					slog.Warn("recovery: finish interrupted resize", "slug", app.Slug, "idx", r.Index, "err", err)
 				}
 				continue
 			}
@@ -509,14 +511,6 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 				}
 				if err := store.DeleteReplica(app.ID, r.Index); err != nil && !errors.Is(err, db.ErrNotFound) {
 					slog.Warn("recovery: delete terminal activation surge", "slug", app.Slug, "idx", r.Index, "err", err)
-				}
-				continue
-			}
-			// A confirmed manual removal outside the requested pool has no
-			// process to recover. Never report it as a new crash.
-			if r.Index >= app.Replicas && r.ActivationID == nil && r.PendingRemoval() {
-				if err := store.DeleteReplica(app.ID, r.Index); err != nil {
-					slog.Warn("recovery: delete retired replica", "slug", app.Slug, "idx", r.Index, "err", err)
 				}
 				continue
 			}
@@ -2037,21 +2031,37 @@ func stopQuarantinedReplica(store *db.Store, mgr *process.Manager, app *db.App, 
 	return true
 }
 
-// DiscardInterruptedScaleUp runs at startup or under the app operation lock.
-// A new worker can reuse the index before a failed cleanup is retried.
-func DiscardInterruptedScaleUp(store *db.Store, mgr *process.Manager, app *db.App, r *db.Replica) error {
-	if r.AppID != app.ID || r.DesiredState != db.ReplicaDesiredGrowing || r.ActivationID != nil {
-		return errors.New("not an interrupted scale-up")
+// DiscardInterruptedResize runs at startup or under the app operation lock.
+// A completed roll can leave its activation ID on a canonical worker.
+// Callers fence live activations before retiring a draining worker.
+func DiscardInterruptedResize(store *db.Store, mgr *process.Manager, app *db.App, r *db.Replica) error {
+	growing := r.DesiredState == db.ReplicaDesiredGrowing && r.ActivationID == nil
+	if r.AppID != app.ID || (!growing && r.DesiredState != "draining") {
+		return errors.New("not an interrupted resize")
 	}
 	if live, ok := mgr.GetReplica(app.Slug, r.Index); ok &&
 		(live.PID != derefInt(r.PID) || live.WorkerID != r.WorkerID || live.EndpointURL != r.EndpointURL ||
 			live.DeploymentID != derefInt64(r.DeploymentID)) {
-		return fmt.Errorf("scale-up worker %d changed", r.Index)
+		return fmt.Errorf("resize worker %d changed", r.Index)
 	}
-	if !stopRecordedReplica(store, mgr, app, r) {
-		return fmt.Errorf("cannot confirm stop of scale-up worker %d", r.Index)
+	if !r.PendingRemoval() && !stopRecordedReplica(store, mgr, app, r) {
+		return fmt.Errorf("cannot confirm stop of resize worker %d", r.Index)
+	}
+	if r.DesiredState == "draining" {
+		return store.DiscardDrain(r, app.Replicas)
 	}
 	return store.DiscardScaleUp(r)
+}
+
+// A worker tier can report a successful inventory while the owner is down.
+// Managed services without per-worker inventories enumerate the whole tier.
+func recordedInventory(ctx context.Context, inv process.ReplicaInventory, workerID string) ([]process.InventoryItem, error) {
+	if scoped, ok := inv.(interface {
+		InventoryForWorker(context.Context, string) ([]process.InventoryItem, error)
+	}); ok {
+		return scoped.InventoryForWorker(ctx, workerID)
+	}
+	return inv.Inventory(ctx)
 }
 
 func stopRecordedReplica(store *db.Store, mgr *process.Manager, app *db.App, r *db.Replica) bool {
@@ -2061,7 +2071,7 @@ func stopRecordedReplica(store *db.Store, mgr *process.Manager, app *db.App, r *
 		found := false
 		if inv, ok := rt.(process.ReplicaInventory); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), inventoryRecoveryTimeout)
-			items, err := inv.Inventory(ctx)
+			items, err := recordedInventory(ctx, inv, r.WorkerID)
 			cancel()
 			var partial *process.PartialInventoryError
 			if errors.As(err, &partial) {

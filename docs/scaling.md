@@ -50,6 +50,11 @@ When the pool still differs from the saved target, app managers can open
 Save or discard any edits first. The retry uses the saved target and keeps
 unaffected workers running.
 
+If ShinyHub restarts during a shrink, it checks workers marked for draining
+outside the saved replica count before removing their records. If the host
+that owns a worker is unreachable, ShinyHub keeps the record. Retry the
+resize when the host is reachable again.
+
 API clients can read `GET /api/apps/<slug>`. If `app.resize_retry_seq` is
 positive, send that number as the only field `retry_resize_seq` in a
 `PATCH /api/apps/<slug>` request. Set `X-Shinyhub-If-Resource-Revision` to

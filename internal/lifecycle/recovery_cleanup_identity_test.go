@@ -8,11 +8,13 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/proxy"
+	"github.com/rvben/shinyhub/internal/worker"
 )
 
 type cleanupIdentityRuntime struct {
@@ -166,7 +168,7 @@ func TestInterruptedScaleUpPreservesReplacementDuringCleanup(t *testing.T) {
 	}
 	mgr := process.NewManager(t.TempDir(), rt)
 	t.Cleanup(func() { _ = mgr.StopAll() })
-	if err := lifecycle.DiscardInterruptedScaleUp(store, mgr, app, rows[0]); err == nil {
+	if err := lifecycle.DiscardInterruptedResize(store, mgr, app, rows[0]); err == nil {
 		t.Error("slot reported free while replacement occupies it")
 	}
 	select {
@@ -180,5 +182,117 @@ func TestInterruptedScaleUpPreservesReplacementDuringCleanup(t *testing.T) {
 	rows, err = store.ListReplicas(app.ID)
 	if err != nil || len(rows) != 1 || rows[0].WorkerID != "replacement" {
 		t.Fatalf("lost replacement: rows=%+v err=%v", rows, err)
+	}
+}
+
+type inventoryDialer struct{ *httptest.Server }
+
+func (d inventoryDialer) DialWorker(db.Worker) (*http.Client, string, error) {
+	return d.Client(), d.URL, nil
+}
+func (d inventoryDialer) Transport(db.Worker) (http.RoundTripper, error) {
+	return d.Client().Transport, nil
+}
+
+func TestInterruptedShrinkNeedsInventoryFromOwner(t *testing.T) {
+	store := mustOpenStore(t)
+	app := mustCreateApp(t, store, "remote-shrink")
+	reg, err := worker.NewRegistry(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	join := func(addr string) db.Worker {
+		t.Helper()
+		node, err := reg.Register(worker.RegisterParams{AdvertiseAddr: addr, Tier: "remote"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := reg.Heartbeat(node.NodeID, node.Fingerprint, node.Incarnation); err != nil {
+			t.Fatal(err)
+		}
+		return node
+	}
+	owner := join("owner:8443")
+	sibling := join("sibling:8443")
+	if err := reg.MarkDown(owner.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	if up := reg.WorkersForTier("remote"); len(up) != 1 || up[0].NodeID != sibling.NodeID {
+		t.Fatalf("expected only sibling up: %+v", up)
+	}
+	if err := store.UpsertReplica(db.UpsertReplicaParams{
+		AppID: app.ID, Index: 1, Status: "running", DesiredState: "draining", WorkerID: owner.NodeID, Provider: "remote_docker", Tier: "remote",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/inventory" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer agent.Close()
+	mgr := process.NewManager(t.TempDir(), worker.NewRemoteRuntime(reg, "remote", inventoryDialer{agent}))
+	rows, err := store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("initial rows=%d err=%v", len(rows), err)
+	}
+	if err := lifecycle.DiscardInterruptedResize(store, mgr, app, rows[0]); err == nil {
+		t.Error("an empty inventory from a sibling cannot prove the stopped worker is gone")
+	}
+	rows, err = store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 1 || rows[0].WorkerID != owner.NodeID {
+		t.Fatalf("lost runtime identity: rows=%d err=%v", len(rows), err)
+	}
+	if _, _, err := reg.Heartbeat(owner.NodeID, owner.Fingerprint, owner.Incarnation); err != nil {
+		t.Fatal(err)
+	}
+	if err := lifecycle.DiscardInterruptedResize(store, mgr, app, rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err = store.ListReplicas(app.ID); err != nil || len(rows) != 0 {
+		t.Fatalf("cleanup after owner returned: rows=%d err=%v", len(rows), err)
+	}
+}
+
+func TestInterruptedShrinkStopsOnlyTrailingNativeWorker(t *testing.T) {
+	store := mustOpenStore(t)
+	app := mustCreateApp(t, store, "native-shrink")
+	dep, err := store.BeginDeployment(app.ID, "v1", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromoteDeployment(dep.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: app.Slug, Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	survivor, _ := startNativeProcess(t, dep.BundleDir)
+	victim, done := startNativeProcess(t, dep.BundleDir)
+	for i, pid := range []int{survivor, victim} {
+		port := liveListener(t)
+		if err := store.UpsertReplica(db.UpsertReplicaParams{
+			AppID: app.ID, Index: i, PID: &pid, Port: &port, DeploymentID: &dep.ID,
+			Status: "running", DesiredState: "draining", Provider: "native", WorkerID: strconv.Itoa(pid),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mgr := process.NewManager(t.TempDir(), process.NewNativeRuntime())
+	px := proxy.New()
+	lifecycle.RecoverProcesses(store, mgr, px, 32, false, "multiplex", nil, mustPrepareRecovery(t, store))
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Error("out-of-pool worker still alive")
+	}
+	if w, ok := mgr.GetReplica(app.Slug, 0); !ok || w.PID != survivor || px.ReplicaTargetURL(app.Slug, 0) == "" {
+		t.Fatal("in-pool worker lost on restart")
+	}
+	rows, err := store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 1 || rows[0].Index != 0 {
+		t.Fatalf("recovered rows=%d err=%v", len(rows), err)
 	}
 }

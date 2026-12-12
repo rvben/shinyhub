@@ -3,12 +3,14 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -197,7 +199,33 @@ func TestPatchReplicaShrinkDrainsOnlyRemovedSessions(t *testing.T) {
 	}
 }
 
-func failedManualShrink(t *testing.T, blockRepair bool) (*Server, *db.App, *process.ProcessInfo) {
+func TestPatchReplicaShrinkRespectsExistingDrainSessions(t *testing.T) {
+	s, store, token, mgr, _, _ := buildManifestE2EServer(t, config.RuntimeConfig{MaxReplicas: 8})
+	app := createGenerationTestApp(t, store, "live-drain", 2, 16)
+	t.Cleanup(func() { s.Close(); _ = mgr.Stop(app.Slug) })
+	if rec := deployBareGeneration(t, s, token, app.Slug, "print('v1')", false); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body.String())
+	}
+	// An interrupted autoscale drain can leave a routable worker inside the
+	// old target. A new manual shrink must still honor its active sessions.
+	if err := store.SetReplicaDesiredState(app.ID, 1, "draining"); err != nil {
+		t.Fatal(err)
+	}
+	victim, check := resizeSession(t, s, app.Slug, 1)
+	patchResizeSettings(t, s, app.Slug, map[string]any{"replicas": 1})
+	waitResize(t, func() bool { return s.proxy.IsDraining(app.Slug, 1) || !s.isRedeployInFlight(app.Slug) })
+	if !s.proxy.IsDraining(app.Slug, 1) {
+		t.Fatal("resize skipped the drain deadline for a routed worker")
+	}
+	check()
+	_ = victim.Close()
+	waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+	if _, ok := mgr.GetReplica(app.Slug, 1); ok || len(s.proxy.ReplicaSessionCounts(app.Slug)) != 1 {
+		t.Fatal("worker remained after its session finished")
+	}
+}
+
+func failedManualShrink(t *testing.T, blockRepair bool) (*Server, *db.App, *process.ProcessInfo, func()) {
 	t.Helper()
 	s, store, token, mgr, _, rt := buildManifestE2EServer(t, config.RuntimeConfig{MaxReplicas: 8})
 	rt.serveTraffic = true
@@ -213,11 +241,11 @@ func failedManualShrink(t *testing.T, blockRepair bool) (*Server, *db.App, *proc
 	removeFault := installDBFailureTrigger(t, store, dbFailureTrigger{
 		name: "reject_shrink", table: "replicas", event: "DELETE", condition: "OLD.idx = 1",
 	})
+	var allowRepair func()
 	if blockRepair {
-		allowRepair := installDBFailureTrigger(t, store, dbFailureTrigger{
+		allowRepair = installDBFailureTrigger(t, store, dbFailureTrigger{
 			name: "reject_repair", table: "replicas", event: "UPDATE", condition: "OLD.idx = 1 AND NEW.pid IS NULL",
 		})
-		defer allowRepair()
 	}
 	patchResizeSettings(t, s, app.Slug, map[string]any{"replicas": 1})
 	waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
@@ -236,7 +264,7 @@ func failedManualShrink(t *testing.T, blockRepair bool) (*Server, *db.App, *proc
 		if !strings.Contains(failed.LastError, "record stopped replica") {
 			t.Fatalf("expected rejected stop record: %s", failed.LastError)
 		}
-		return s, failed, survivor
+		return s, failed, survivor, allowRepair
 	}
 	rows, err := store.ListReplicas(app.ID)
 	if err != nil || len(rows) != 2 {
@@ -245,11 +273,11 @@ func failedManualShrink(t *testing.T, blockRepair bool) (*Server, *db.App, *proc
 	if r := rows[1]; r.Status != "stopped" || r.DesiredState != "draining" || r.PID != nil || r.Port != nil || r.EndpointURL != "" || r.WorkerID != "" {
 		t.Errorf("stopped replica still advertises a runtime: %+v", r)
 	}
-	return s, failed, survivor
+	return s, failed, survivor, allowRepair
 }
 
 func TestPatchReplicaShrinkRetriesAfterWatcherPass(t *testing.T) {
-	s, failed, survivor := failedManualShrink(t, false)
+	s, failed, survivor, _ := failedManualShrink(t, false)
 	watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 5}, s.manager, s.proxy, s.store, nil)
 	watcher.SetTryAppOperation(s.TryAcquireAppOperation)
 	watcher.RunOnce()
@@ -273,7 +301,7 @@ func TestPatchReplicaShrinkRetriesAfterWatcherPass(t *testing.T) {
 }
 
 func TestRetryResizeOnlyReconcilesCurrentFailedTarget(t *testing.T) {
-	s, app, survivor := failedManualShrink(t, false)
+	s, app, survivor, _ := failedManualShrink(t, false)
 	token, err := auth.IssueJWT(1, "admin", "admin", s.cfg.Auth.Secret)
 	if err != nil {
 		t.Fatal(err)
@@ -343,12 +371,13 @@ func TestRetryResizeOnlyReconcilesCurrentFailedTarget(t *testing.T) {
 }
 
 func TestPatchReplicaShrinkReversedAfterDeleteFailure(t *testing.T) {
-	s, app, survivor := failedManualShrink(t, false)
+	s, app, survivor, _ := failedManualShrink(t, false)
 	reverseFailedShrink(t, s, app, survivor)
 }
 
 func TestPatchReplicaShrinkReversedBeforeRepair(t *testing.T) {
-	s, app, survivor := failedManualShrink(t, true)
+	s, app, survivor, allowRepair := failedManualShrink(t, true)
+	allowRepair()
 	reverseFailedShrink(t, s, app, survivor)
 }
 
@@ -366,8 +395,128 @@ func reverseFailedShrink(t *testing.T, s *Server, app *db.App, survivor *process
 	wantOutcome(t, state.App.LastRedeploy, app.RedeploySeqLaunched+1, db.RedeployCompleted, "")
 }
 
+func TestPatchReplicaShrinkRetryAfterCompletedRoll(t *testing.T) {
+	s, app := newAutoscaleScanPool(t, 2)
+	defer s.Close()
+	dep, err := s.store.GetServingDeployment(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := seedClaimedActivation(t, s.store, app)
+	if err := s.persistActivationReplica(app, dep, &deploy.Result{Index: 1, PID: 1001, Port: 9001, Provider: "native", Tier: "default"}, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.FinishScheduleActivation(a.ID, "succeeded", "", time.Now(), true); err != nil {
+		t.Fatal(err)
+	}
+	allowDelete := installDBFailureTrigger(t, s.store, dbFailureTrigger{name: "reject_shrink", table: "replicas", event: "DELETE", condition: "OLD.idx=1"})
+	shrink := func() {
+		patchResizeSettings(t, s, app.Slug, map[string]any{"replicas": 1})
+		waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+	}
+	shrink()
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 || !rows[1].PendingRemoval() || rows[1].ActivationID == nil {
+		t.Fatalf("expected a stopped slot from the roll: rows=%v err=%v", rows, err)
+	}
+	allowDelete()
+	shrink()
+	state := liveSettingsApp(t, s, app.Slug).App
+	rows, err = s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 1 || state.LastRedeploy.Outcome != db.RedeployCompleted {
+		t.Fatalf("retired roll slot not removed: rows=%d err=%v outcome=%+v", len(rows), err, state.LastRedeploy)
+	}
+}
+
+type shrinkInventory struct {
+	process.Runtime
+	survivor process.InventoryItem
+	err      error
+	done     chan struct{}
+}
+
+func (rt *shrinkInventory) Inventory(context.Context) ([]process.InventoryItem, error) {
+	return []process.InventoryItem{rt.survivor}, rt.err
+}
+
+func (rt *shrinkInventory) Wait(ctx context.Context, h process.RunHandle) error {
+	if h.PID != 0 {
+		return rt.Runtime.Wait(ctx, h)
+	}
+	<-rt.done
+	return nil
+}
+
+func restartInterruptedShrink(t *testing.T, unreachable bool) (*Server, *db.App, *shrinkInventory) {
+	t.Helper()
+	s, app, survivor, allowRepair := failedManualShrink(t, true)
+	s.Close()
+	allowRepair()
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 2 || rows[1].Status != "running" || rows[1].DesiredState != "draining" || rows[1].WorkerID == "" {
+		t.Fatalf("expected a stale worker identity after shutdown: rows=%v err=%v", rows, err)
+	}
+	// The restarted manager learns which workers survived from inventory.
+	rt := &shrinkInventory{Runtime: s.manager.RuntimeForTier(survivor.Tier), done: make(chan struct{}), survivor: process.InventoryItem{
+		Running: true, WorkerID: survivor.WorkerID, URL: survivor.EndpointURL, ContainerID: "survivor",
+		Labels: map[string]string{process.LabelSlug: app.Slug, process.LabelReplicaIndex: "0", process.LabelDeploymentID: strconv.FormatInt(survivor.DeploymentID, 10)},
+	}}
+	t.Cleanup(func() { close(rt.done) })
+	if unreachable {
+		rt.err = &process.PartialInventoryError{Workers: []string{rows[1].WorkerID}}
+	}
+	mgr := process.NewManager(t.TempDir(), rt)
+	px := proxy.New()
+	inputs, err := lifecycle.PrepareRecovery(s.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle.RecoverProcesses(s.store, mgr, px, 32, false, "multiplex", nil, inputs)
+	if worker, ok := mgr.GetReplica(app.Slug, 0); !ok || worker.WorkerID != survivor.WorkerID ||
+		px.ReplicaTargetURL(app.Slug, 0) != survivor.EndpointURL || len(px.ReplicaSessionCounts(app.Slug)) != 1 {
+		t.Fatal("surviving worker lost its route")
+	}
+	restarted := NewStandalone(s.cfg, s.store, mgr, px)
+	t.Cleanup(restarted.Close)
+	return restarted, app, rt
+}
+
+func TestPatchReplicaShrinkRestartBeforeRepair(t *testing.T) {
+	s, app, rt := restartInterruptedShrink(t, false)
+	rows, err := s.store.ListReplicas(app.ID)
+	if err != nil || len(rows) != 1 || rows[0].WorkerID != rt.survivor.WorkerID {
+		t.Fatalf("startup retained a retired replica: rows=%d err=%v", len(rows), err)
+	}
+}
+
+func TestPatchReplicaShrinkReverseAfterInterruptedRecovery(t *testing.T) {
+	s, app, rt := restartInterruptedShrink(t, true)
+	patchResizeSettings(t, s, app.Slug, map[string]any{"replicas": 2})
+	waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+	failed := liveSettingsApp(t, s, app.Slug).App
+	if failed.LastRedeploy.Outcome != db.RedeployFailed || failed.ResizeRetrySeq == 0 {
+		t.Fatalf("unreachable slot counted as capacity: outcome=%s retry=%d", failed.LastRedeploy.Outcome, failed.ResizeRetrySeq)
+	}
+	rt.err = nil
+	t.Cleanup(func() { _ = s.manager.StopReplica(app.Slug, 1) })
+	s.deployReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+		if index != 1 {
+			return nil, fmt.Errorf("unexpected boot of slot %d", index)
+		}
+		p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
+		return deploy.RunReplica(p, index)
+	}
+	patchResizeSettings(t, s, app.Slug, map[string]any{"replicas": 2})
+	waitResize(t, func() bool { return !s.isRedeployInFlight(app.Slug) })
+	state := liveSettingsApp(t, s, app.Slug).App
+	if w, ok := s.manager.GetReplica(app.Slug, 1); !ok || s.proxy.ReplicaTargetURL(app.Slug, 1) == "" ||
+		s.proxy.ReplicaTargetURL(app.Slug, 0) != rt.survivor.URL || state.LastRedeploy.Outcome != db.RedeployCompleted {
+		t.Fatalf("reverse did not replace missing slot: worker=%+v outcome=%+v", w, state.LastRedeploy)
+	}
+}
+
 func TestPatchReplicaShrinkRecoveryAfterDeleteFailure(t *testing.T) {
-	s, app, _ := failedManualShrink(t, false)
+	s, app, _, _ := failedManualShrink(t, false)
 	// No process survives the restart. Keep simulated PIDs out of native recovery.
 	if err := s.manager.Stop(app.Slug); err != nil {
 		t.Fatal(err)

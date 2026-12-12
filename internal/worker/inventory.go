@@ -113,6 +113,16 @@ func (r *remoteRuntime) Inventory(ctx context.Context) ([]process.InventoryItem,
 	return items, nil
 }
 
+// InventoryForWorker checks the recorded owner directly. A successful
+// tier inventory can omit a down worker whose containers are still running.
+func (r *remoteRuntime) InventoryForWorker(ctx context.Context, nodeID string) ([]process.InventoryItem, error) {
+	w, ok := r.lookup.Worker(nodeID)
+	if !ok || w.Status != "up" || w.Tier != r.tier {
+		return nil, fmt.Errorf("inventory for worker %q: %w", nodeID, process.ErrNoLiveWorker)
+	}
+	return r.inventoryFromWorker(ctx, w)
+}
+
 // inventoryFromWorker queries one worker's managed-container inventory.
 func (r *remoteRuntime) inventoryFromWorker(ctx context.Context, w db.Worker) ([]process.InventoryItem, error) {
 	client, base, err := r.dialer.DialWorker(w)
