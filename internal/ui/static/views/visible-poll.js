@@ -9,8 +9,9 @@
 // it the instant the tab is hidden, and - because whatever the visitor left on
 // screen can be arbitrarily stale by the time they return - runs one immediate
 // tick the moment the document becomes visible again rather than waiting out a
-// full interval. It never ticks on its own on construction or on stop; the
-// caller keeps doing its own initial load exactly as before.
+// full interval. Only that immediate tick receives { resumed: true } so a
+// caller can refresh stale data even if an earlier load is still pending.
+// The caller handles the initial load.
 //
 // doc may be omitted (or given as a stub with no addEventListener/hidden,
 // which is what a plain Node test environment with no DOM looks like): with
@@ -45,7 +46,7 @@ export function startVisiblePoll(doc, intervalMs, tick, timers = globalThis) {
     if (hidden()) {
       disarm();
     } else {
-      tick();
+      tick({ resumed: true });
       arm();
     }
   }

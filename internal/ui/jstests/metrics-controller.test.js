@@ -257,3 +257,104 @@ test('onBatch does not fire when the request fails', async () => {
   metrics.stop();
   assert.equal(batches, 0);
 });
+
+function pendingPoll(t, stage) {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const requests = [], seen = [], errors = [], batches = [];
+  t.mock.method(globalThis, 'fetch', (_url, { signal }) => {
+    const body = deferred();
+    const response = { ok: true, json: () => body.promise };
+    const headers = deferred();
+    if (stage === 'body') headers.resolve(response);
+    requests.push({ signal, finish(value) {
+      headers.resolve(response);
+      body.resolve({ metrics: { demo: { cpu_cores: value } } });
+    } });
+    return headers.promise;
+  });
+  const metrics = createMetricsController({
+    intervalMs: 10000,
+    onMetrics: (_slug, m) => seen.push(m.cpu_cores),
+    onError: (slug) => errors.push(slug),
+    onBatch: (slugs) => batches.push(slugs),
+  });
+  t.after(() => metrics.stop());
+  metrics.setTargets(['demo']);
+  return { metrics, requests, seen, errors, batches };
+}
+
+for (const stage of ['connection', 'body']) {
+  test(`a slow ${stage} survives the next scheduled tick and polling continues`, async (t) => {
+    const { requests, seen, errors, batches } = pendingPoll(t, stage);
+    await flush();
+    t.mock.timers.tick(10001);
+    assert.equal(requests.length, 1, 'a scheduled tick must leave an active poll alone');
+    assert.equal(requests[0].signal.aborted, false);
+    requests[0].finish(1);
+    await flush();
+    assert.deepEqual(seen, [1]);
+    assert.deepEqual(batches, [['demo']]);
+
+    t.mock.timers.tick(9999);
+    assert.equal(requests.length, 2, 'the next idle tick must start a new poll');
+    requests[1].finish(2);
+    await flush();
+    assert.deepEqual(seen, [1, 2]);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`a stalled ${stage} reports one error and cannot overwrite a later poll`, async (t) => {
+    const { requests, seen, errors, batches } = pendingPoll(t, stage);
+    await flush();
+    t.mock.timers.tick(14999);
+    await flush();
+    assert.deepEqual(errors, []);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.deepEqual(errors, ['demo']);
+    assert.equal(requests[0].signal.aborted, true);
+    assert.deepEqual(batches, []);
+
+    t.mock.timers.tick(5000);
+    assert.equal(requests.length, 2);
+    requests[1].finish(2);
+    await flush();
+    requests[0].finish(1);
+    await flush();
+    assert.deepEqual(seen, [2]);
+    assert.deepEqual(batches, [['demo']]);
+    assert.deepEqual(errors, ['demo']);
+  });
+}
+
+test('returning to a visible tab still replaces a pending poll immediately', async (t) => {
+  const doc = new EventTarget();
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  const { requests, seen, errors } = pendingPoll(t, 'body');
+  await flush();
+  doc.hidden = true;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  t.mock.timers.tick(10000);
+  assert.equal(requests.length, 1);
+  doc.hidden = false;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].signal.aborted, true);
+  requests[0].finish(1);
+  requests[1].finish(2);
+  await flush();
+  assert.deepEqual(seen, [2]);
+  assert.deepEqual(errors, []);
+});
+
+test('a 401 is reported without waiting for the error body', async (t) => {
+  const body = deferred();
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: false, status: 401, json: () => body.promise }));
+  const errors = [];
+  const metrics = createMetricsController({ onError: (_slug, err) => errors.push(err.message) });
+  t.after(() => metrics.stop());
+  metrics.setTargets(['demo']);
+  await flush();
+  assert.deepEqual(errors, ['status 401']);
+});

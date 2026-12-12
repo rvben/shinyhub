@@ -12,7 +12,16 @@
 //   metrics.setTargets(['demo', 'replica-smoke']); // grid view
 //   metrics.setTargets(['replica-smoke']);         // detail view
 //   metrics.setTargets([]);                        // login view / logged out
+import { requestJSON } from './views/json-request.js';
 import { startVisiblePoll } from './views/visible-poll.js';
+
+// Report an expired session as soon as the headers arrive. Metrics never
+// need the error body, which can stall independently of the status.
+async function fetchMetrics(path, options) {
+  const response = await fetch(path, options);
+  if (!response.ok) throw new Error(`status ${response.status}`);
+  return response;
+}
 
 export function createMetricsController({ intervalMs = 10000, onMetrics, onError, onBatch }) {
   // Guarded rather than a bare reference: this controller is also exercised in
@@ -21,11 +30,9 @@ export function createMetricsController({ intervalMs = 10000, onMetrics, onError
   const doc = typeof document !== 'undefined' ? document : null;
   let targets = [];
   let stopPoll = null;
-  let requestVersion = 0;
   let activeRequest = null;
 
   function cancelRequest() {
-    requestVersion++;
     activeRequest?.abort();
     activeRequest = null;
   }
@@ -34,13 +41,10 @@ export function createMetricsController({ intervalMs = 10000, onMetrics, onError
     const snapshot = targets.slice();
     if (snapshot.length === 0) return;
     // A retry, visibility refresh, or target change supersedes the old poll.
-    // The version also protects against fetch/json implementations that finish
-    // despite cancellation, so an older answer cannot repaint newer values.
     cancelRequest();
-    const version = requestVersion;
     const request = new AbortController();
     activeRequest = request;
-    const isCurrent = () => version === requestVersion;
+    const isCurrent = () => activeRequest === request;
     // One batch request for every card on screen (GET /api/apps/metrics?slugs=...)
     // instead of one round-trip per app, so the dashboard fills in together rather
     // than one card at a time.
@@ -50,12 +54,9 @@ export function createMetricsController({ intervalMs = 10000, onMetrics, onError
       // signal for its autoscale proximity view. Grid polls stay batched and
       // avoid a per-card fleet-load query.
       const scaleLoad = snapshot.length === 1 ? '&autoscale_load=1' : '';
-      const resp = await fetch(`/api/apps/metrics?slugs=${qs}${scaleLoad}`, { credentials: 'include', signal: request.signal });
-      if (!isCurrent()) return;
-      if (!resp.ok) {
-        if (onError) for (const slug of snapshot) onError(slug, new Error(`status ${resp.status}`));
-        return;
-      }
+      const resp = await requestJSON(fetchMetrics, `/api/apps/metrics?slugs=${qs}${scaleLoad}`, {
+        credentials: 'include', signal: request.signal,
+      });
       const body = await resp.json();
       if (!isCurrent()) return;
       const metrics = (body && body.metrics) || {};
@@ -68,7 +69,10 @@ export function createMetricsController({ intervalMs = 10000, onMetrics, onError
       // response, so callers refresh them here once rather than once per slug.
       if (isCurrent() && onBatch) onBatch(snapshot);
     } catch (e) {
-      if (isCurrent() && onError) for (const slug of snapshot) onError(slug, e);
+      if (onError) for (const slug of snapshot) {
+        if (!isCurrent()) return;
+        onError(slug, e);
+      }
     } finally {
       if (activeRequest === request) activeRequest = null;
     }
@@ -83,7 +87,11 @@ export function createMetricsController({ intervalMs = 10000, onMetrics, onError
       return;
     }
     if (!stopPoll) {
-      stopPoll = startVisiblePoll(doc, intervalMs, tick);
+      stopPoll = startVisiblePoll(doc, intervalMs, ({ resumed } = {}) => {
+        // The JSON request deadline bounds a stalled poll. Replacing it at
+        // every interval would discard every reply on a slow connection.
+        if (resumed || !activeRequest) void tick();
+      });
     }
     // Initial loads and a changed app both fetch immediately. An unchanged
     // set above preserves the current poll and its measurements on tab changes.
