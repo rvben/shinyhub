@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 const require = createRequire(new URL('../loadtest/render/driver/package.json', import.meta.url));
 const { chromium } = require('playwright');
+const axe = createRequire(new URL('../package.json', import.meta.url))('axe-core');
 const binary = resolve(process.env.SHINYHUB_E2E_BINARY || 'bin/shinyhub');
 const screenshots = process.env.SHINYHUB_E2E_SCREENSHOTS;
 const audit = process.env.SHINYHUB_E2E_AUDIT === '1';
@@ -275,7 +276,19 @@ try {
     if (width <= 390) {
       const card = await page.locator('#app-grid .app-card').boundingBox();
       const heading = await page.locator('#app-grid .app-card-heading').boundingBox();
-      assert.ok(heading.width > card.width * 0.75, 'narrow cards give names space instead of squeezing them beside status');
+      assert.ok(heading.width > card.width * 0.75, 'narrow cards give names space above the primary action');
+      await page.locator('#app-grid .app-card-title').click({ trial: true });
+      const deploy = page.getByRole('button', { name: /^Deploy code for Research 999/ });
+      await deploy.click({ trial: true });
+      await deploy.hover();
+      const action = await deploy.boundingBox();
+      assert.ok(action.y >= heading.y + heading.height && action.height >= 44, 'deploy stays below the name with a full tap target');
+      await deploy.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+      const contrast = await page.evaluate(axe.source + `\naxe.run('#app-grid .app-actions .btn-primary', {
+        runOnly: { type: 'rule', values: ['color-contrast'] }
+      })`);
+      assert.equal(contrast.passes.length, 1, `${theme} deploy hover: ` +
+        [...contrast.violations, ...contrast.incomplete].flatMap(issue => issue.nodes.map(n => n.failureSummary)).join('\n'));
     }
     await screenshot(`search-${theme}-${width}`);
     await page.locator('#apps-search').fill('nothing-matches-this-query');

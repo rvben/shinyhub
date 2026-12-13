@@ -3082,7 +3082,7 @@ fieldset.settings-block { min-width: 0; }
   box-shadow: none;
 }
 
-.app-actions .btn-primary:hover {
+.app-actions .btn-primary:hover:not(:disabled) {
   background: rgba(var(--cyan-rgb), 0.13);
   color: var(--cyan-bright);
   border-color: rgba(var(--cyan-rgb), 0.48);
@@ -8589,6 +8589,12 @@ a.lp-tile:hover .lp-tile-go { color: var(--cyan-bright); transform: translateX(3
   .app-card .app-actions > :is(a, button) { min-height: 44px; padding: 8px 10px; }
   .app-card .app-actions > [hidden] { display: none; }
   .app-card-body { grid-row: 3; }
+}
+
+@media (max-width: 440px) {
+  .app-card .app-header { grid-column: 1 / -1; }
+  .app-card-body { grid-row: 2; }
+  .app-card .app-header-badges, .app-card .app-actions { grid-row: 3; }
 }
 
 .app-detail-identity > .status-pill[hidden] { display: none; }
