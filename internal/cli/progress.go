@@ -60,9 +60,9 @@ func (p *progress) draw() {
 	f := p.frames()
 	elapsed := humanElapsed(time.Since(p.started))
 	width := planOutputWidth(p.w) - 1
-	label := fleetClip(p.label, max(0, width-len(elapsed)-3), p.s.glyphEllipsis())
+	label := clipToCells(p.label, max(0, width-len(elapsed)-3), p.s.glyphEllipsis())
 	line := fmt.Sprintf("%s %s %s", p.s.yellow(f[p.frame%len(f)]), label, p.s.dim(elapsed))
-	fmt.Fprint(p.w, eraseLine+fleetClip(line, width, p.s.glyphEllipsis()))
+	fmt.Fprint(p.w, eraseLine+clipToCells(line, width, p.s.glyphEllipsis()))
 	p.frame++
 }
 

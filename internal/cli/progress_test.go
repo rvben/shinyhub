@@ -183,7 +183,7 @@ func TestProgressLongReasonStaysOnOneTerminalLine(t *testing.T) {
 	p := redrawProgress(&out, "demo: "+strings.Repeat("❤️", 100))
 	p.draw()
 	frame := strings.TrimPrefix(out.String(), eraseLine)
-	if fleetVisibleWidth(frame) >= defaultPlanWidth || !strings.Contains(frame, "…") || !strings.Contains(frame, "0s") {
+	if visibleWidth(frame) >= defaultPlanWidth || !strings.Contains(frame, "…") || !strings.Contains(frame, "0s") {
 		t.Fatalf("reason wraps the spinner line: %q", frame)
 	}
 }

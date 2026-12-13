@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/rivo/uniseg"
 	"golang.org/x/term"
 )
 
@@ -67,7 +70,12 @@ func renderDeploymentPlanWith(out io.Writer, plan deploymentPlan, opts planRende
 	}
 	if !opts.Details {
 		if plan.SavedPlan != nil {
-			lines = append(lines, wrapPlanValue("  Details: ", "shinyhub plan show --details "+shellQuote(plan.SavedPlan.Path), opts.Width)...)
+			command := "shinyhub plan show --details " + shellQuote(plan.SavedPlan.Path)
+			if line := "  Details: " + command; visibleWidth(line) <= opts.Width {
+				lines = append(lines, line)
+			} else {
+				lines = append(lines, "  Details:", "    "+command)
+			}
 		} else {
 			lines = append(lines, wrapPlanValue("  Details: ", "rerun with --details (or use --output json)", opts.Width)...)
 		}
@@ -424,28 +432,22 @@ func planCountsLines(s styler, c planCounts, width int) []string {
 	return lines
 }
 
-func planSavedLine(s styler, saved *savedPlanSummary, remaining time.Duration) string {
-	mark := s.glyphOK()
-	if !s.tty {
-		mark = "+"
-	}
-	return planPaint(s, planSeverityInfo, mark+" Saved exact plan") +
-		fmt.Sprintf("  %s%s%s remaining", saved.Path, planSeparator(s), remaining)
-}
-
 func planSavedLines(s styler, saved *savedPlanSummary, remaining time.Duration, width int) []string {
-	if width >= 60 {
-		return []string{planSavedLine(s, saved, remaining)}
-	}
 	mark := s.glyphOK()
 	if !s.tty {
 		mark = "+"
 	}
-	return []string{
-		planPaint(s, planSeverityInfo, mark+" Saved exact plan"),
-		"  " + saved.Path,
-		fmt.Sprintf("  %s remaining", remaining),
+	label := planPaint(s, planSeverityInfo, mark+" Saved exact plan")
+	path := wrapPlanPath("  ", saved.Path, width)
+	expiry := remaining.String() + " remaining"
+	if width >= 60 && len(path) == 1 {
+		line := label + path[0] + planSeparator(s) + expiry
+		if visibleWidth(line) <= width {
+			return []string{line}
+		}
 	}
+	lines := append([]string{label}, path...)
+	return append(lines, wrapPlanValue("  ", expiry, width)...)
 }
 
 func paintPlanLines(s styler, severity planSeverity, lines []string) []string {
@@ -458,10 +460,10 @@ func paintPlanLines(s styler, severity planSeverity, lines []string) []string {
 
 func singlePlanDetailLines(s styler, plan deploymentPlan, width int) []string {
 	lines := []string{"Details"}
-	lines = append(lines, wrapPlanValue("  Source      ", plan.Source, width)...)
+	lines = append(lines, wrapPlanPath("  Source      ", plan.Source, width)...)
 	lines = append(lines, wrapPlanValue("  Bundle      ", plan.Bundle.Digest, width)...)
 	for _, path := range plan.Bundle.Files {
-		lines = append(lines, wrapPlanValue("    ", path, width)...)
+		lines = append(lines, wrapPlanPath("    ", path, width)...)
 	}
 	if plan.Bundle.IgnoreFile != "" {
 		lines = append(lines, wrapPlanValue("  Ignored     ", fmt.Sprintf("%d paths via %s", len(plan.Bundle.IgnoredPaths), plan.Bundle.IgnoreFile), width)...)
@@ -542,67 +544,78 @@ func planPaint(s styler, severity planSeverity, text string) string {
 }
 
 func wrapPlanValue(prefix, value string, width int) []string {
-	if width <= 0 || visibleWidth(prefix)+visibleWidth(value) <= width {
+	return wrapPlanText(prefix, value, width, false)
+}
+
+func wrapPlanPath(prefix, path string, width int) []string {
+	if strings.IndexFunc(path, unicode.IsControl) >= 0 {
+		path = strconv.Quote(path)
+	}
+	// Spaces are part of the filename, even at a line break.
+	return wrapPlanText(prefix, path, width, true)
+}
+
+func wrapPlanText(prefix, value string, width int, literal bool) []string {
+	prefixWidth := visibleWidth(prefix)
+	if width <= 0 || prefixWidth+visibleWidth(value) <= width {
 		return []string{prefix + value}
 	}
-	available := width - visibleWidth(prefix)
-	if available < 16 {
-		available = 16
+	words := []string{value}
+	if !literal {
+		words = strings.Fields(value)
 	}
-	words := strings.Fields(value)
-	if len(words) == 0 {
-		return []string{prefix}
+	var lines []string
+	// Leave room for a four-cell grapheme. When the label takes too much
+	// space, the value starts on the next line at full width.
+	if width-prefixWidth < 4 {
+		if label := strings.TrimRight(prefix, " "); label != "" {
+			lines = append(lines, label)
+		}
+		prefix, prefixWidth = "", 0
 	}
-	indent := strings.Repeat(" ", visibleWidth(prefix))
-	lines, current := []string{}, prefix
+	available := width - prefixWidth
+	indent := strings.Repeat(" ", prefixWidth)
+	current := prefix
 	used := 0
 	for _, word := range words {
-		if visibleWidth(word) > available {
-			if used > 0 {
-				lines = append(lines, current)
-			}
-			chunks := splitPlanToken(word, available)
-			for _, chunk := range chunks[:len(chunks)-1] {
-				lines = append(lines, indent+chunk)
-			}
-			current = indent + chunks[len(chunks)-1]
-			used = visibleWidth(chunks[len(chunks)-1])
-			continue
-		}
-		needed := visibleWidth(word)
-		if used > 0 {
-			needed++
-		}
-		if used > 0 && used+needed > available {
+		wordWidth := visibleWidth(word)
+		if used > 0 && used+1+wordWidth > available {
 			lines = append(lines, current)
-			current, used = indent+word, visibleWidth(word)
-			continue
+			current, used = indent, 0
 		}
 		if used > 0 {
 			current += " "
 			used++
 		}
+		if wordWidth > available {
+			// A long first word still belongs beside the field label.
+			chunks := splitPlanToken(word, available)
+			for _, chunk := range chunks[:len(chunks)-1] {
+				lines = append(lines, current+chunk)
+				current = indent
+			}
+			word = chunks[len(chunks)-1]
+			wordWidth = visibleWidth(word)
+		}
 		current += word
-		used += visibleWidth(word)
+		used += wordWidth
 	}
 	return append(lines, current)
 }
 
 func splitPlanToken(token string, width int) []string {
-	if width <= 0 || visibleWidth(token) <= width {
-		return []string{token}
-	}
-	runes := []rune(token)
-	chunks := make([]string, 0, (len(runes)+width-1)/width)
-	for len(runes) > 0 {
-		n := width
-		if n > len(runes) {
-			n = len(runes)
+	var chunks []string
+	start, used := 0, 0
+	g := uniseg.NewGraphemes(token)
+	for g.Next() {
+		if used > 0 && used+g.Width() > width {
+			pos, _ := g.Positions()
+			chunks = append(chunks, token[start:pos])
+			start, used = pos, 0
 		}
-		chunks = append(chunks, string(runes[:n]))
-		runes = runes[n:]
+		used += g.Width()
 	}
-	return chunks
+	return append(chunks, token[start:])
 }
 
 func writePlanLines(out io.Writer, s styler, width int, lines []string) {

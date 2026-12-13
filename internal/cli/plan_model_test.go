@@ -80,6 +80,89 @@ func TestRenderDeploymentPlanGoldenASCII(t *testing.T) {
 	}
 }
 
+func TestPlanDetailsKeepLabelsWhenFirstValueWraps(t *testing.T) {
+	plan := singlePlanModelFixture()
+	plan.Bundle.Digest = "sha256:" + strings.Repeat("0123456789abcdef", 4)
+	for _, width := range []int{16, 24, 40, 80, 120} {
+		var out bytes.Buffer
+		renderDeploymentPlanWith(&out, plan, planRenderOptions{Width: width, Details: true})
+		_, details, _ := strings.Cut(out.String(), "\nDetails\n")
+		_, value, ok := strings.Cut(details, "\n  Bundle")
+		if !ok {
+			t.Errorf("width %d lost the Bundle label:\n%s", width, details)
+			continue
+		}
+		digest, _, _ := strings.Cut(value, "\n    app.py")
+		if got := strings.Join(strings.Fields(digest), ""); got != plan.Bundle.Digest {
+			t.Errorf("width %d lost digest content: %q", width, digest)
+		}
+	}
+}
+
+func TestPlanDetailsWrapPathsAtCellBoundaries(t *testing.T) {
+	plan := singlePlanModelFixture()
+	// The first 25 cells leave one free. The next glyph needs two.
+	start := "/work/" + strings.Repeat("決", 9) + "x"
+	plan.Source = start + "👩‍💻/sales"
+	var out bytes.Buffer
+	renderDeploymentPlanWith(&out, plan, planRenderOptions{Width: 40, Details: true})
+	for _, want := range []string{
+		"  Source      " + start + "\n              👩‍💻/sales\n",
+		"  URL         https://hub.example.com/ap\n              p/sales-dashboard/\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in plan:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestPlanDetailsPreserveSpacesInWrappedPaths(t *testing.T) {
+	plan := singlePlanModelFixture()
+	plan.Source = "/work/long  folder name"
+	plan.Bundle.Files = []string{"reports/quarterly  sales.csv"}
+	var out bytes.Buffer
+	renderDeploymentPlanWith(&out, plan, planRenderOptions{Width: 24, Details: true})
+	for _, want := range []string{
+		"  Source      /work/long\n                folder n\n              ame\n",
+		"    reports/quarterly  s\n    ales.csv\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in plan:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestPlanDetailsQuoteControlCharactersInPaths(t *testing.T) {
+	plan := singlePlanModelFixture()
+	plan.Source = "/work/sales\treport"
+	plan.Bundle.Files = []string{"two\nlines.csv"}
+	var out bytes.Buffer
+	renderDeploymentPlanWith(&out, plan, planRenderOptions{Width: 40, Details: true})
+	for _, want := range []string{`  Source      "/work/sales\treport"`, `    "two\nlines.csv"`} {
+		if !strings.Contains(out.String(), want+"\n") {
+			t.Errorf("missing %q in plan:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestRenderDeploymentPlanSavedCommandAndExpiry(t *testing.T) {
+	plan := singlePlanModelFixture()
+	path := "/work/" + strings.Repeat("reports/", 8) + "sales  report.plan"
+	plan.SavedPlan = &savedPlanSummary{Path: path}
+	for _, width := range []int{24, 40, 80, 160} {
+		var out bytes.Buffer
+		renderDeploymentPlanWith(&out, plan, planRenderOptions{Width: width})
+		if !strings.Contains(out.String(), "shinyhub plan show --details '"+path+"'\n") {
+			t.Errorf("width %d broke the details command:\n%s", width, out.String())
+		}
+		_, saved, _ := strings.Cut(out.String(), "Saved exact plan")
+		status, _, _ := strings.Cut(saved, "\n\n")
+		if !strings.Contains(status, "0s remaining") {
+			t.Errorf("width %d lost expiry: %q", width, status)
+		}
+	}
+}
+
 func TestRenderDeploymentPlanProgressiveDetails(t *testing.T) {
 	plan := singlePlanModelFixture()
 	plan.Plan = deploymentPlanDocument(plan)

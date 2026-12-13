@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/rivo/uniseg"
 	"github.com/rvben/shinyhub/internal/fleet"
 	"golang.org/x/term"
 )
@@ -199,19 +198,19 @@ func (d *fleetLiveDisplay) lines(now time.Time) []string {
 		} else if row.warning {
 			phase = s.yellow(phase)
 		}
-		name := fleetClip(liveText(row.slug), nameWidth, s.glyphEllipsis())
-		name += strings.Repeat(" ", max(0, nameWidth-fleetVisibleWidth(name)))
+		name := clipToCells(liveText(row.slug), nameWidth, s.glyphEllipsis())
+		name += strings.Repeat(" ", max(0, nameWidth-visibleWidth(name)))
 		line := "  " + mark + " " + name + "  " + phase
 		room := min(100, d.width-1)
 		if elapsed != "" {
-			line = fleetClip(line, room-len(elapsed)-2, s.glyphEllipsis())
-			line += strings.Repeat(" ", max(2, room-fleetVisibleWidth(line)-len(elapsed))) + s.dim(elapsed)
+			line = clipToCells(line, room-len(elapsed)-2, s.glyphEllipsis())
+			line += strings.Repeat(" ", max(2, room-visibleWidth(line)-len(elapsed))) + s.dim(elapsed)
 		}
 		detail := liveText(row.detail)
 		if !row.deadline.IsZero() && row.finished.IsZero() {
 			timeout := "timeout in " + humanElapsed(max(time.Duration(0), row.deadline.Sub(now)))
 			if detail != "" {
-				detail = fleetClip(detail, room-4-3-fleetVisibleWidth(timeout), s.glyphEllipsis()) + " · "
+				detail = clipToCells(detail, room-4-3-visibleWidth(timeout), s.glyphEllipsis()) + " · "
 			}
 			detail += timeout
 		}
@@ -221,7 +220,7 @@ func (d *fleetLiveDisplay) lines(now time.Time) []string {
 		lines = append(lines, line, "    "+s.dim(detail))
 	}
 	for i := range lines {
-		lines[i] = fleetClip(lines[i], d.width-1, s.glyphEllipsis())
+		lines[i] = clipToCells(lines[i], d.width-1, s.glyphEllipsis())
 	}
 	return lines
 }
@@ -336,76 +335,4 @@ func updateFleetProgress(out io.Writer, phase, detail string, deadline time.Time
 	default:
 		return false
 	}
-}
-
-// Measure grapheme clusters, including emoji presentation selectors and joined
-// sequences. Code-point widths can underestimate a row and break cursor tracking.
-func fleetVisibleWidth(text string) int {
-	if !strings.Contains(text, "\x1b") {
-		return uniseg.StringWidth(text)
-	}
-	// Strip colors before measuring so a style change inside a grapheme
-	// doesn't split it into multiple cells.
-	var plain strings.Builder
-	plain.Grow(len(text))
-	escape := false
-	for _, r := range text {
-		if escape {
-			if isANSIFinal(r) {
-				escape = false
-			}
-			continue
-		}
-		if r == '\x1b' {
-			escape = true
-			continue
-		}
-		plain.WriteRune(r)
-	}
-	return uniseg.StringWidth(plain.String())
-}
-
-func fleetClip(text string, cells int, ellipsis string) string {
-	if cells <= 0 {
-		return ""
-	}
-	if fleetVisibleWidth(text) <= cells {
-		return text
-	}
-	limit := max(0, cells-uniseg.StringWidth(ellipsis))
-	var out strings.Builder
-	out.Grow(min(cells, len(text)))
-	used, painted := 0, strings.Contains(text, "\x1b")
-	for len(text) > 0 {
-		if text[0] == '\x1b' {
-			end := 1
-			for end < len(text) && !isANSIFinal(rune(text[end])) {
-				end++
-			}
-			if end < len(text) {
-				end++
-			}
-			out.WriteString(text[:end])
-			text = text[end:]
-			continue
-		}
-		end := strings.IndexByte(text, '\x1b')
-		if end < 0 {
-			end = len(text)
-		}
-		graphemes := uniseg.NewGraphemes(text[:end])
-		for graphemes.Next() {
-			if used+graphemes.Width() > limit {
-				out.WriteString(ellipsis)
-				if painted {
-					out.WriteString(ansiReset)
-				}
-				return out.String()
-			}
-			used += graphemes.Width()
-			out.WriteString(graphemes.Str())
-		}
-		text = text[end:]
-	}
-	return out.String()
 }

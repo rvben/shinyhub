@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 // topSort names the column a top view is ordered by.
@@ -642,12 +641,12 @@ func topFloat(v *float64) float64 {
 // truncating it away.
 func topTUIPair(left, right string, width int) []string {
 	const split = 46
-	if (width > 0 && width < 96) || visibleWidth(left) >= split-2 {
+	if width > 0 && width < 96 {
 		return []string{left, right}
 	}
 	padding := split - visibleWidth(left)
-	if padding < 2 {
-		padding = 2
+	if padding <= 2 {
+		return []string{left, right}
 	}
 	return []string{left + strings.Repeat(" ", padding) + right}
 }
@@ -1038,79 +1037,6 @@ func topHelpBody(s styler) []string {
 		"  ?                 close this help",
 		"  q                 quit",
 	}
-}
-
-// truncateVisible cuts line to at most width printed columns, replacing the
-// last one with an ellipsis so a clipped slug is visibly clipped rather than
-// reading as a shorter name that exists.
-//
-// Escape sequences are copied through and never counted: they occupy no columns,
-// and measuring them would clip a line that fits. A reset is appended whenever
-// the line was painted, because the cut can land inside a colored run and the
-// color would otherwise bleed across the rest of the frame.
-func truncateVisible(line string, width int, ellipsis string) string {
-	if width <= 0 || visibleWidth(line) <= width {
-		return line
-	}
-	limit := width - utf8.RuneCountInString(ellipsis)
-	if limit < 0 {
-		limit = 0
-	}
-
-	var b strings.Builder
-	kept, painted, inEscape := 0, false, false
-	for _, r := range line {
-		switch {
-		case inEscape:
-			b.WriteRune(r)
-			if isANSIFinal(r) {
-				inEscape = false
-			}
-		case r == 0x1b:
-			painted, inEscape = true, true
-			b.WriteRune(r)
-		default:
-			if kept == limit {
-				b.WriteString(ellipsis)
-				if painted {
-					b.WriteString(ansiReset)
-				}
-				return b.String()
-			}
-			b.WriteRune(r)
-			kept++
-		}
-	}
-	b.WriteString(ellipsis)
-	if painted {
-		b.WriteString(ansiReset)
-	}
-	return b.String()
-}
-
-// visibleWidth counts the columns a rendered line occupies, skipping ANSI
-// escape sequences.
-func visibleWidth(line string) int {
-	n, inEscape := 0, false
-	for _, r := range line {
-		switch {
-		case inEscape:
-			if isANSIFinal(r) {
-				inEscape = false
-			}
-		case r == 0x1b:
-			inEscape = true
-		default:
-			n++
-		}
-	}
-	return n
-}
-
-// isANSIFinal reports whether r ends an escape sequence. Every sequence this
-// package emits is a CSI ending in a letter.
-func isANSIFinal(r rune) bool {
-	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
 }
 
 // topItems is the machine-readable form of the same rows. Absent figures stay

@@ -56,11 +56,11 @@ func TestFleetDisplayClipsNarrowAndWideText(t *testing.T) {
 	d.rows[0].phase = "Waiting for healthy status"
 	d.rows[0].detail = strings.Repeat("数据", 40)
 	for _, line := range d.lines(d.started.Add(time.Minute)) {
-		if fleetVisibleWidth(line) >= d.width {
-			t.Fatalf("row wraps (%d): %q", fleetVisibleWidth(line), line)
+		if visibleWidth(line) >= d.width {
+			t.Fatalf("row wraps (%d): %q", visibleWidth(line), line)
 		}
 	}
-	if got := stripANSI(fleetClip(ansiRed+"数据数据"+ansiReset, 5, "…")); got != "数据…" {
+	if got := stripANSI(clipToCells(ansiRed+"数据数据"+ansiReset, 5, "…")); got != "数据…" {
 		t.Fatalf("wide clipping = %q", got)
 	}
 	d.style.ascii = true
@@ -189,11 +189,11 @@ func TestFleetDisplayRunWaitKeepsIdentityWithoutLogSpam(t *testing.T) {
 
 func TestFleetDisplayClipsWholeEmojiClusters(t *testing.T) {
 	for _, cluster := range []string{"❤️", "🏳️‍🌈", "🇳🇱", "👨‍👩‍👧‍👦", "👍🏽"} {
-		if got := fleetVisibleWidth(cluster); got != 2 {
+		if got := visibleWidth(cluster); got != 2 {
 			t.Fatalf("width(%q)=%d, want 2", cluster, got)
 		}
 		text := strings.Repeat(cluster, 30)
-		if got, want := stripANSI(fleetClip(ansiRed+text+ansiReset, 5, "…")), cluster+cluster+"…"; got != want {
+		if got, want := stripANSI(clipToCells(ansiRed+text+ansiReset, 5, "…")), cluster+cluster+"…"; got != want {
 			t.Fatalf("clip(%q)=%q, want %q", cluster, got, want)
 		}
 		d := testFleetDisplay(io.Discard, "demo")
@@ -204,7 +204,7 @@ func TestFleetDisplayClipsWholeEmojiClusters(t *testing.T) {
 			t.Fatalf("detail wraps or splits emoji: %q, want %q", got, want)
 		}
 	}
-	if got := fleetClip("e\u0301e\u0301e\u0301", 2, "…"); got != "e\u0301…" {
+	if got := clipToCells("e\u0301e\u0301e\u0301", 2, "…"); got != "e\u0301…" {
 		t.Fatalf("split combining sequence: %q", got)
 	}
 }
@@ -303,7 +303,7 @@ func TestFleetClipFittingLabelAllocations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var got string
 			allocs := testing.AllocsPerRun(100, func() {
-				got = fleetClip(tc.text, 20, "…")
+				got = clipToCells(tc.text, 20, "…")
 			})
 			if got != tc.text {
 				t.Fatalf("fitting label changed: %q", got)

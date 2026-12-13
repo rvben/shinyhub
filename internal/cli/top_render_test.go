@@ -747,6 +747,17 @@ func TestTopBody_NoClipNoNotice(t *testing.T) {
 	}
 }
 
+func TestRenderTopWideHost(t *testing.T) {
+	out := renderToString(topView{
+		Host: "https://例子例子例子.example", Width: 32, Live: true, Keys: true,
+		At: time.Unix(0, 0).UTC(), Sort: topSortCPU,
+	})
+	first, _, _ := strings.Cut(out, "\n")
+	if want := "shinyhub top  https://例子例子…"; first != want {
+		t.Fatalf("first row = %q, want %q", first, want)
+	}
+}
+
 // Every line is clipped to the terminal width. An over-long line wraps, and a
 // wrapped line pushes the whole frame down by one row every repaint, which
 // scrolls the table off the screen.
