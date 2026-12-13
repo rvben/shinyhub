@@ -218,7 +218,9 @@ func fetchTopRows(cfg *cliConfig) ([]topRow, error) {
 // and configured capacity, so a monitor can distinguish "zero running" from
 // "metrics unavailable" without inventing CPU/RSS/session readings.
 func fetchTopRowsFromAppList(cfg *cliConfig) ([]topRow, error) {
-	req, err := http.NewRequest("GET", cfg.Host+"/api/apps?limit=10000", nil)
+	// Explicit limits are capped by the server. Sorting, filtering and totals
+	// need the full visible catalog before the local display window is applied.
+	req, err := http.NewRequest("GET", cfg.Host+"/api/apps", nil)
 	if err != nil {
 		return nil, fmt.Errorf("build app-list fallback request: %w", err)
 	}

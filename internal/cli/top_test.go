@@ -179,31 +179,35 @@ func TestTop_JSONKeepsAbsentAndPartialApart(t *testing.T) {
 }
 
 func TestTop_MetricsFailureFallsBackToExplicitPartialAppRows(t *testing.T) {
+	// The last app in the catalog sorts first. It must survive the server's
+	// 500-row page cap even when the caller only wants the first sorted row.
+	var apps []map[string]any
+	for i := range 500 {
+		apps = append(apps, map[string]any{"slug": fmt.Sprintf("other-%03d", i), "status": "stopped"})
+	}
+	apps = append(apps, map[string]any{
+		"slug": "idle-app", "status": "idle", "replicas": 1,
+		"replicas_running": 0, "workers_running": 0, "sessions_ceiling": 240,
+	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/apps/metrics":
 			http.Error(w, "metrics backend unavailable", http.StatusBadGateway)
 		case "/api/apps":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"items": []map[string]any{{
-					"slug": "idle-app", "status": "idle", "replicas": 1,
-					"replicas_running": 0, "workers_running": 0,
-					"sessions_ceiling": 240,
-				}},
-				"total": 1, "limit": 10000, "offset": 0,
-			})
+			writeMigrationEnvelope(w, r, apps, nil)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 
-	out, err := runTopCLI(t, srv, "--output", "json")
+	out, err := runTopCLI(t, srv, "--output", "json", "--sort", "name", "--limit", "1")
 	if err != nil {
 		t.Fatalf("top should degrade to app-list rows: %v\n%s", err, out)
 	}
 	var env struct {
 		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
 	}
 	if err := json.Unmarshal([]byte(out), &env); err != nil {
 		t.Fatal(err)
@@ -212,6 +216,9 @@ func TestTop_MetricsFailureFallsBackToExplicitPartialAppRows(t *testing.T) {
 		t.Fatalf("items = %d, want 1: %s", len(env.Items), out)
 	}
 	item := env.Items[0]
+	if env.Total != len(apps) || item["slug"] != "idle-app" {
+		t.Errorf("fallback sorted %d of %d apps, first row = %v", env.Total, len(apps), item["slug"])
+	}
 	if item["metrics_unavailable"] != true || item["replicas_running"] != float64(0) {
 		t.Errorf("fallback row does not distinguish unavailable from zero: %v", item)
 	}

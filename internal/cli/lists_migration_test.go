@@ -16,6 +16,7 @@ import (
 // the list-migration mock servers so they behave like production.
 func writeMigrationEnvelope(w http.ResponseWriter, r *http.Request, all []map[string]any, extra map[string]any) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	limit = min(limit, 500) // Match the explicit limit cap in api.parsePagination.
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	total := len(all)
 	start := offset
