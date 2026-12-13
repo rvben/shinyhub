@@ -483,7 +483,9 @@ func TestPatchReplicaShrinkRetryAfterCompletedRoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := seedClaimedActivation(t, s.store, app)
-	if err := s.persistActivationReplica(app, dep, &deploy.Result{Index: 1, PID: 1001, Port: 9001, Provider: "native", Tier: "default"}, a); err != nil {
+	// With no managed process, shrink checks the recorded PID and process
+	// group on the host. Keep the synthetic identity from newScaleTestServer.
+	if err := s.persistActivationReplica(app, dep, &deploy.Result{Index: 1, PID: scaleFixturePIDBase + 1, Port: 9001, Provider: "native", Tier: "default"}, a); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.store.FinishScheduleActivation(a.ID, "succeeded", "", time.Now(), true); err != nil {
@@ -496,8 +498,11 @@ func TestPatchReplicaShrinkRetryAfterCompletedRoll(t *testing.T) {
 	}
 	shrink()
 	rows, err := s.store.ListReplicas(app.ID)
-	if err != nil || len(rows) != 2 || !rows[1].PendingRemoval() || rows[1].ActivationID == nil {
-		t.Fatalf("expected a stopped slot from the roll: rows=%v err=%v", rows, err)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("expected both slots after the failed delete: rows=%d err=%v", len(rows), err)
+	}
+	if slot := rows[1]; !slot.PendingRemoval() || slot.ActivationID == nil || *slot.ActivationID != a.ID {
+		t.Fatalf("expected a stopped slot from activation %d: %+v", a.ID, *slot)
 	}
 	allowDelete()
 	shrink()
