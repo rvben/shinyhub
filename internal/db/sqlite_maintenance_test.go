@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/dbtest"
@@ -97,6 +98,55 @@ func TestCheckpointWAL_TruncatesWALFile(t *testing.T) {
 	// The frames moved into the database file, they were not dropped.
 	if _, err := store.GetUserByUsername("writer-63"); err != nil {
 		t.Fatalf("row committed through the WAL is unreadable after the checkpoint: %v", err)
+	}
+}
+
+func TestCheckpointWAL_YieldsToReaderAndRestoresWriterTimeout(t *testing.T) {
+	store, dsn := openFileStore(t)
+	growWAL(t, store, dsn)
+
+	// Keep the reader on an older snapshot. The second connection can
+	// still write, but TRUNCATE cannot finish until the reader closes.
+	reader, err := store.DB().Query("SELECT username FROM users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if !reader.Next() {
+		t.Fatalf("expected a live reader: %v", reader.Err())
+	}
+	if err := store.CreateUser(db.CreateUserParams{Username: "later", PasswordHash: "h", Role: "developer"}); err != nil {
+		t.Fatal(err)
+	}
+	// Only the writer connection is idle. Give it a distinct timeout so
+	// resetting to the pool default would also fail this check.
+	if _, err := store.DB().Exec("PRAGMA busy_timeout=3500"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	result, err := store.CheckpointWAL()
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Blocked || result.PendingFrames <= 0 {
+		t.Fatalf("expected frames held back by the reader, got %+v", result)
+	}
+	if elapsed >= 2*time.Second {
+		t.Errorf("checkpoint held up writers for %v waiting for a reader", elapsed)
+	}
+	var timeout int
+	if err := store.DB().QueryRow("PRAGMA busy_timeout").Scan(&timeout); err != nil {
+		t.Fatal(err)
+	}
+	if timeout != 3500 {
+		t.Errorf("writer busy_timeout = %d, want 3500", timeout)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if retry, err := store.CheckpointWAL(); err != nil || retry.Blocked || walSize(t, dsn) != 0 {
+		t.Fatalf("checkpoint after reader closed: %+v, %v", retry, err)
 	}
 }
 

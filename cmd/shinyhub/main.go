@@ -761,11 +761,10 @@ func reconcileLocalAppLogFiles(store *db.Store, manager *process.Manager, teleme
 
 // runSQLiteMaintenance keeps a file-backed SQLite database compact: promptly
 // and then on every interval it refreshes the planner's statistics, then
-// moves the write-ahead log into the database file and truncates the log.
-// Statistics come first so the rows they write are part of what gets
-// checkpointed and the pass ends with an empty log. The automatic checkpoint
-// never shrinks the log file, so without this pass an idle server keeps the
-// WAL of its busiest hour. Other backends return at once.
+// tries to truncate the write-ahead log without waiting for readers or writers.
+// Statistics come first so the checkpoint includes their writes when the
+// database is idle. Automatic checkpoints alone can leave a large log on
+// disk after a burst of writes. Other backends return at once.
 func runSQLiteMaintenance(ctx context.Context, store *db.Store, interval time.Duration) {
 	if !store.IsSQLiteFile() {
 		return

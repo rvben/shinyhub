@@ -218,7 +218,7 @@ const (
 // File-backed databases additionally run in WAL mode with a bounded log: the
 // automatic PASSIVE checkpoint every 1000 pages keeps the log short while the
 // server is busy, journal_size_limit lets the file shrink back to 64 MiB after
-// a burst, and CheckpointWAL truncates it to zero on the maintenance interval.
+// a burst, and CheckpointWAL truncates it to zero on idle maintenance passes.
 // Each connection gets a 16 MiB page cache and keeps temporary tables and
 // indices in memory. Memory databases support none of these settings.
 func withPragmas(dsn string, fileBacked bool) string {

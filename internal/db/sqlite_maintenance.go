@@ -1,15 +1,19 @@
 package db
 
-import "fmt"
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+)
 
 // WALCheckpoint reports the state of the write-ahead log after a checkpoint.
 // A completed TRUNCATE checkpoint leaves nothing behind, so SQLite reports it
 // as zero frames; the fields only carry information when the checkpoint was
 // held back.
 type WALCheckpoint struct {
-	// Blocked is set when a reader or writer kept the checkpoint from
-	// completing within busy_timeout. The log is left as it was and the next
-	// pass tries again.
+	// Blocked means a reader or writer prevented truncation. SQLite can
+	// still copy some frames, and the next maintenance pass tries again.
 	Blocked bool
 	// PendingFrames is the number of frames still waiting in the log to be
 	// copied into the database file; 0 unless Blocked.
@@ -24,17 +28,40 @@ func (s *Store) IsSQLiteFile() bool {
 }
 
 // CheckpointWAL copies the write-ahead log into the database file and
-// truncates the log to zero bytes. The automatic checkpoint only resets the
-// log's write position, so without this the file keeps the high-water mark
-// of its busiest hour forever. Stores without a WAL file (Postgres and
-// in-memory SQLite) return the zero result.
-func (s *Store) CheckpointWAL() (WALCheckpoint, error) {
+// truncates it when idle. Automatic checkpoints can leave space allocated
+// for reuse. Stores without a WAL file (Postgres and in-memory SQLite)
+// return the zero result.
+func (s *Store) CheckpointWAL() (result WALCheckpoint, err error) {
 	if !s.IsSQLiteFile() {
 		return WALCheckpoint{}, nil
 	}
 	defer s.timed("CheckpointWAL")()
+
+	// TRUNCATE can hold the writer lock while waiting for readers, starving
+	// startup writes for their entire busy timeout. Give only this checkpoint
+	// a zero timeout. The setting belongs to the physical connection.
+	ctx := context.Background()
+	conn, err := s.rawDB().Conn(ctx)
+	if err != nil {
+		return WALCheckpoint{}, fmt.Errorf("wal_checkpoint: acquire connection: %w", err)
+	}
+	defer conn.Close()
+	var timeout int
+	if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout); err != nil {
+		return WALCheckpoint{}, fmt.Errorf("wal_checkpoint: read busy_timeout: %w", err)
+	}
+	defer func() {
+		if _, restoreErr := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", timeout)); restoreErr != nil {
+			// Never return a connection with a disabled timeout to the pool.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			err = errors.Join(err, fmt.Errorf("wal_checkpoint: restore busy_timeout: %w", restoreErr))
+		}
+	}()
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+		return WALCheckpoint{}, fmt.Errorf("wal_checkpoint: disable busy_timeout: %w", err)
+	}
 	var busy, frames, copied int
-	if err := s.rawDB().QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &copied); err != nil {
+	if err := conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &copied); err != nil {
 		return WALCheckpoint{}, fmt.Errorf("wal_checkpoint: %w", err)
 	}
 	return WALCheckpoint{Blocked: busy != 0, PendingFrames: frames - copied}, nil
