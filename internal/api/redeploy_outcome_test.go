@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -641,16 +639,18 @@ func (b *blockingBody) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
-// A restart or rollback authorizes one app and then waits for the deploy
+var queuedActivationHandlers = []struct{ name, frame string }{
+	{"restart", "(*Server).handleRestartApp"},
+	{"rollback", "(*Server).handleRollbackApp"},
+}
+
+// A restart or rollback first authorizes one app and then waits for the deploy
 // lock. If that app is deleted and a different one created under the same
 // slug meanwhile, the handler's re-read under the lock returns the newcomer,
 // which the caller was never authorized to manage and did not ask to cycle.
 // The handler must refuse it rather than boot it.
 func TestLockedHandlers_RefuseAppReplacedWhileQueued(t *testing.T) {
-	for _, tc := range []struct{ name, path string }{
-		{"restart", "/restart"},
-		{"rollback", "/rollback"},
-	} {
+	for _, tc := range queuedActivationHandlers {
 		t.Run(tc.name, func(t *testing.T) {
 			slug := "swap" + tc.name
 			h := newOutcomeHarness(t, slug, false)
@@ -663,8 +663,9 @@ func TestLockedHandlers_RefuseAppReplacedWhileQueued(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			release := h.srv.acquireDeployLock(slug)
-			req := httptest.NewRequest("POST", "/api/apps/"+slug+tc.path, nil)
+			release := sync.OnceFunc(h.srv.acquireDeployLock(slug))
+			defer release()
+			req := httptest.NewRequest("POST", "/api/apps/"+slug+"/"+tc.name, nil)
 			req.Header.Set("Authorization", "Bearer "+h.token)
 			done := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
@@ -672,7 +673,7 @@ func TestLockedHandlers_RefuseAppReplacedWhileQueued(t *testing.T) {
 				h.srv.Router().ServeHTTP(rec, req)
 				done <- rec
 			}()
-			waitParkedOnDeployLock(t, done)
+			waitForGoroutineIn(t, done, tc.frame, "(*Server).acquireDeployLock")
 
 			if err := h.store.DeleteApp(slug); err != nil {
 				t.Fatal(err)
@@ -705,31 +706,6 @@ func TestLockedHandlers_RefuseAppReplacedWhileQueued(t *testing.T) {
 			}
 		})
 	}
-}
-
-// waitParkedOnDeployLock returns once a handler goroutine is blocked
-// acquiring the per-app operation lock, so everything it read before the
-// lock is already fixed.
-func waitParkedOnDeployLock(t *testing.T, done <-chan *httptest.ResponseRecorder) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	buf := make([]byte, 1<<20)
-	for time.Now().Before(deadline) {
-		select {
-		case rec := <-done:
-			t.Fatalf("handler returned before the lock: %d %s", rec.Code, rec.Body.String())
-		default:
-		}
-		n := runtime.Stack(buf, true)
-		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
-			if strings.Contains(g, ".acquireDeployLock(") &&
-				(strings.Contains(g, ".handleRestartApp(") || strings.Contains(g, ".handleRollbackApp(")) {
-				return
-			}
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("handler never parked on the deploy lock")
 }
 
 // The owed scan runs once per ownership span, and re-sending the same

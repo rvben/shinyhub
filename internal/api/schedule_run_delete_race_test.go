@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/db"
@@ -31,13 +32,8 @@ func TestRunSchedule_TombstonedWhileQueuedIsAConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	release := srv.acquireDeployLock("queued-run")
-	released := false
-	t.Cleanup(func() {
-		if !released {
-			release()
-		}
-	})
+	release := sync.OnceFunc(srv.acquireDeployLock("queued-run"))
+	defer release()
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/apps/queued-run/schedules/%d/run", schedID), nil)
@@ -48,12 +44,11 @@ func TestRunSchedule_TombstonedWhileQueuedIsAConflict(t *testing.T) {
 	}()
 	// The run reaches the lock only after authorization has read the app,
 	// so the tombstone lands after that read.
-	waitForGoroutineIn(t, "(*Server).handleRunSchedule", "(*Server).acquireDeployLock")
+	waitForGoroutineIn(t, done, "(*Server).handleRunSchedule", "(*Server).acquireDeployLock")
 	if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: "queued-run", Status: "deleting"}); err != nil {
 		t.Fatal(err)
 	}
 	release()
-	released = true
 
 	rr := <-done
 	if rr.Code != http.StatusConflict {

@@ -377,7 +377,8 @@ func TestAvailabilityPolicyUsesLockedCurrentState(t *testing.T) {
 }
 
 func TestAvailabilityQueuedActivationReadsCurrentStopIntent(t *testing.T) {
-	for _, action := range []string{"restart", "rollback"} {
+	for _, tc := range queuedActivationHandlers {
+		action := tc.name
 		t.Run(action, func(t *testing.T) {
 			srv, store, token := newManifestE2EServer(t)
 			owner, err := store.GetUserByUsername("admin")
@@ -392,15 +393,13 @@ func TestAvailabilityQueuedActivationReadsCurrentStopIntent(t *testing.T) {
 					t.Fatalf("deploy: %d %s", rec.Code, rec.Body)
 				}
 			}
-			unlock := srv.acquireDeployLock("demo")
-			var once sync.Once
-			release := func() { once.Do(unlock) }
+			release := sync.OnceFunc(srv.acquireDeployLock("demo"))
 			defer release()
 			req := httptest.NewRequest("POST", "/api/apps/demo/"+action, nil)
 			req.Header.Set("Authorization", "Bearer "+token)
 			done := make(chan *httptest.ResponseRecorder, 1)
 			go func() { rec := httptest.NewRecorder(); srv.Router().ServeHTTP(rec, req); done <- rec }()
-			waitParkedOnDeployLock(t, done)
+			waitForGoroutineIn(t, done, tc.frame, "(*Server).acquireDeployLock")
 			// Simulate a stop winning the operation fence after the authorization read.
 			if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: "demo", Status: "stopped", OperatorStopped: true}); err != nil {
 				t.Fatal(err)

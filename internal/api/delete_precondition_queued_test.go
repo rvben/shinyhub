@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +20,8 @@ func TestDeleteApp_PreconditionCheckedAfterQueuedDeploy(t *testing.T) {
 	app := createGenerationTestApp(t, store, "queued", 1, 16)
 	promoteDigest(t, store, app.ID, "v1", "sha256:old")
 
-	release := srv.acquireDeployLock("queued")
+	release := sync.OnceFunc(srv.acquireDeployLock("queued"))
+	defer release()
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		req := tombstoneRequest(t, http.MethodDelete, "/api/apps/queued", nil, token)
@@ -31,7 +33,7 @@ func TestDeleteApp_PreconditionCheckedAfterQueuedDeploy(t *testing.T) {
 	// Wait until the DELETE is queued on the lock, which it reaches only
 	// after authorization has read the app. The digest changes after that
 	// read, so the request holds a stale snapshot.
-	waitForGoroutineIn(t, "(*Server).handleDeleteApp", "(*Server).acquireDeployLock")
+	waitForGoroutineIn(t, done, "(*Server).handleDeleteApp", "(*Server).acquireDeployLock")
 
 	promoteDigest(t, store, app.ID, "v2", "sha256:new")
 	release()
@@ -62,12 +64,17 @@ func promoteDigest(t *testing.T, store *db.Store, appID int64, version, digest s
 }
 
 // waitForGoroutineIn blocks until some goroutine's stack contains every one of
-// frames, or fails the test after five seconds.
-func waitForGoroutineIn(t *testing.T, frames ...string) {
+// frames. An early handler response or a five-second timeout fails the test.
+func waitForGoroutineIn(t *testing.T, done <-chan *httptest.ResponseRecorder, frames ...string) {
 	t.Helper()
 	buf := make([]byte, 1<<20)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
+		select {
+		case rec := <-done:
+			t.Fatalf("handler returned before the lock: %d %s", rec.Code, rec.Body.String())
+		default:
+		}
 		// A dump that fills the buffer is cut short and may omit the very
 		// goroutine sought: a package run leaves a thousand behind.
 		n := runtime.Stack(buf, true)
@@ -106,5 +113,5 @@ func TestWaitForGoroutineIn_SeesPastALargeStackDump(t *testing.T) {
 		go func() { <-stop }()
 	}
 	go parkedGoroutineTarget(stop)
-	waitForGoroutineIn(t, "api.parkedGoroutineTarget")
+	waitForGoroutineIn(t, nil, "api.parkedGoroutineTarget")
 }
