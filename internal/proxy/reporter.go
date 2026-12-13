@@ -183,20 +183,13 @@ func (p *Proxy) snapshotSessions(slugFilter map[string]struct{}) []db.ReplicaSes
 
 	// Read per-replica state without the lock: activeConns is atomic, and
 	// lastSeen is per-slug under seenMu which LastSeen acquires briefly.
-	//
-	// LastActivityAgeSec is the seconds since this replica last saw activity,
-	// computed as a skew-independent duration on local time. The DB upsert
-	// subtracts this age from the DB-clock now so last_activity ends up on the
-	// shared database clock, making it safely comparable across instances.
 	now := time.Now()
 	rows := make([]db.ReplicaSessionRow, 0, len(snaps)*2)
 	for _, ps := range snaps {
-		lastSeen := p.LastSeen(ps.slug)
-		var ageSec int64
-		if !lastSeen.IsZero() {
-			if d := int64(now.Sub(lastSeen).Seconds()); d > 0 {
-				ageSec = d
-			}
+		var ageSec *int64
+		if lastSeen := p.LastSeen(ps.slug); !lastSeen.IsZero() {
+			// A request can arrive after the snapshot clock was sampled.
+			ageSec = new(max(int64(now.Sub(lastSeen)/time.Second), 0))
 		}
 		counts := make(map[int]int64)
 		for _, rep := range ps.replicas {

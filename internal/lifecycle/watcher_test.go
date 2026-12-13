@@ -457,8 +457,7 @@ type fakeStore struct {
 	fleetIdleSinceSec int64
 
 	// fleetLastActivity is the Unix epoch returned by AppFleetLastActivity.
-	// 0 means no fleet rows; a value > shrinkMoment.Unix() triggers expansion.
-	fleetLastActivity int64
+	fleetLastActivity *int64
 
 	activationInFlight    bool
 	activationInFlightErr error
@@ -960,8 +959,7 @@ func (f *fakeStore) AppFleetLoad(_ int64, _ int64, _ string) ([]int64, int64, er
 }
 
 // AppFleetLastActivity returns the pre-configured fleetLastActivity epoch.
-// 0 means no fleet rows; a value > shrinkMoment.Unix() triggers expansion.
-func (f *fakeStore) AppFleetLastActivity(_ int64, _ int64, _ string) (int64, error) {
+func (f *fakeStore) AppFleetLastActivity(_ int64, _ int64, _ string) (*int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.fleetLastActivity, nil
@@ -3620,7 +3618,7 @@ func TestHandleWarmExpand_ClusteredFleetActivityExpands(t *testing.T) {
 	w.cfg.InstanceID = "self"
 
 	// Fleet last_activity is 2 minutes after the shrink moment.
-	st.fleetLastActivity = shrinkTime.Add(2 * time.Minute).Unix()
+	st.fleetLastActivity = new(shrinkTime.Add(2 * time.Minute).Unix())
 
 	var expandCalls []string
 	var mu sync.Mutex
@@ -3653,7 +3651,7 @@ func TestHandleWarmExpand_ClusteredNoFleetActivityNoExpand(t *testing.T) {
 	w.cfg.InstanceID = "self"
 
 	// Fleet last_activity was 2 minutes BEFORE the shrink moment.
-	st.fleetLastActivity = shrinkTime.Add(-2 * time.Minute).Unix()
+	st.fleetLastActivity = new(shrinkTime.Add(-2 * time.Minute).Unix())
 
 	var expanded bool
 	w.SetWarmOps(

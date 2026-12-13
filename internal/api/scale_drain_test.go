@@ -124,7 +124,7 @@ func TestClusteredScaleDown_WaitsOnFleetCount(t *testing.T) {
 	// Seed a fleet session row for "other-instance" reporting 1 active session on
 	// replica index 1. Rows are stamped with the DB clock (always fresh).
 	if err := srv.store.UpsertReplicaSessions("other-instance", []db.ReplicaSessionRow{
-		{AppID: app.ID, Idx: 1, Active: 1, LastActivityAgeSec: 0},
+		{AppID: app.ID, Idx: 1, Active: 1, LastActivityAgeSec: new(int64(0))},
 	}); err != nil {
 		t.Fatalf("seed other-instance sessions: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestClusteredScaleDown_WaitsOnFleetCount(t *testing.T) {
 	go func() {
 		time.Sleep(120 * time.Millisecond)
 		_ = srv.store.UpsertReplicaSessions("other-instance", []db.ReplicaSessionRow{
-			{AppID: app.ID, Idx: 1, Active: 0, LastActivityAgeSec: 0},
+			{AppID: app.ID, Idx: 1, Active: 0, LastActivityAgeSec: new(int64(0))},
 		})
 		close(cleared)
 	}()
@@ -178,7 +178,7 @@ func TestClusteredScaleDown_ProceedsAfterGraceEvenWithFleetSessions(t *testing.T
 
 	// Seed a fleet session that will NEVER be cleared, to verify the deadline.
 	if err := srv.store.UpsertReplicaSessions("stubborn-instance", []db.ReplicaSessionRow{
-		{AppID: app.ID, Idx: 1, Active: 1, LastActivityAgeSec: 0},
+		{AppID: app.ID, Idx: 1, Active: 1, LastActivityAgeSec: new(int64(0))},
 	}); err != nil {
 		t.Fatalf("seed stubborn sessions: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestClusteredScaleDown_Race(t *testing.T) {
 	srv.proxy.SetPoolSize("race-drain", 2)
 
 	if err := srv.store.UpsertReplicaSessions("peer", []db.ReplicaSessionRow{
-		{AppID: app.ID, Idx: 1, Active: 1, LastActivityAgeSec: 0},
+		{AppID: app.ID, Idx: 1, Active: 1, LastActivityAgeSec: new(int64(0))},
 	}); err != nil {
 		t.Fatalf("seed sessions: %v", err)
 	}
@@ -370,7 +370,7 @@ func TestClusteredScaleDown_Race(t *testing.T) {
 		// Clear fleet sessions concurrently.
 		time.Sleep(30 * time.Millisecond)
 		_ = srv.store.UpsertReplicaSessions("peer", []db.ReplicaSessionRow{
-			{AppID: app.ID, Idx: 1, Active: 0, LastActivityAgeSec: 0},
+			{AppID: app.ID, Idx: 1, Active: 0, LastActivityAgeSec: new(int64(0))},
 		})
 	}()
 
@@ -406,7 +406,7 @@ func TestClusteredScaleDown_DoesNotStopWhileFleetNonZero(t *testing.T) {
 
 	// Seed a non-zero fleet session.
 	if err := srv.store.UpsertReplicaSessions("peer2", []db.ReplicaSessionRow{
-		{AppID: app.ID, Idx: 1, Active: 1, LastActivityAgeSec: 0},
+		{AppID: app.ID, Idx: 1, Active: 1, LastActivityAgeSec: new(int64(0))},
 	}); err != nil {
 		t.Fatalf("seed sessions: %v", err)
 	}
@@ -416,7 +416,7 @@ func TestClusteredScaleDown_DoesNotStopWhileFleetNonZero(t *testing.T) {
 	go func() {
 		time.Sleep(clearAt)
 		_ = srv.store.UpsertReplicaSessions("peer2", []db.ReplicaSessionRow{
-			{AppID: app.ID, Idx: 1, Active: 0, LastActivityAgeSec: 0},
+			{AppID: app.ID, Idx: 1, Active: 0, LastActivityAgeSec: new(int64(0))},
 		})
 	}()
 

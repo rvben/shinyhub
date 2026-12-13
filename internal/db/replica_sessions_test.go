@@ -34,16 +34,16 @@ func TestReplicaSessions(t *testing.T) {
 	// -- Upsert two instances for the same app (rows are fresh, db_now) --
 	// instA covers replica indexes 0 and 1.
 	rowsA := []db.ReplicaSessionRow{
-		{AppID: appID, Idx: 0, Active: 3, LastActivityAgeSec: 10},
-		{AppID: appID, Idx: 1, Active: 5, LastActivityAgeSec: 20},
+		{AppID: appID, Idx: 0, Active: 3, LastActivityAgeSec: new(int64(10))},
+		{AppID: appID, Idx: 1, Active: 5, LastActivityAgeSec: new(int64(20))},
 	}
 	if err := s.UpsertReplicaSessions(instA, rowsA); err != nil {
 		t.Fatalf("UpsertReplicaSessions instA: %v", err)
 	}
 	// instB covers replica indexes 0 and 2.
 	rowsB := []db.ReplicaSessionRow{
-		{AppID: appID, Idx: 0, Active: 2, LastActivityAgeSec: 5},
-		{AppID: appID, Idx: 2, Active: 7, LastActivityAgeSec: 1},
+		{AppID: appID, Idx: 0, Active: 2, LastActivityAgeSec: new(int64(5))},
+		{AppID: appID, Idx: 2, Active: 7, LastActivityAgeSec: new(int64(1))},
 	}
 	if err := s.UpsertReplicaSessions(instB, rowsB); err != nil {
 		t.Fatalf("UpsertReplicaSessions instB: %v", err)
@@ -100,7 +100,7 @@ func TestReplicaSessions(t *testing.T) {
 	// and must be excluded by AppFleetLoad.
 	const instC = "instance-C"
 	rowsC := []db.ReplicaSessionRow{
-		{AppID: appID, Idx: 0, Active: 99, LastActivityAgeSec: 0},
+		{AppID: appID, Idx: 0, Active: 99, LastActivityAgeSec: new(int64(0))},
 	}
 	if err := s.UpsertReplicaSessions(instC, rowsC); err != nil {
 		t.Fatalf("UpsertReplicaSessions instC: %v", err)
@@ -145,8 +145,8 @@ func TestReplicaSessions(t *testing.T) {
 	// -- Sparse idx gap: instD covers idx 0 and 4 (skip 1,2,3) --
 	const instD = "instance-D"
 	rowsD := []db.ReplicaSessionRow{
-		{AppID: appID, Idx: 0, Active: 1, LastActivityAgeSec: 0},
-		{AppID: appID, Idx: 4, Active: 9, LastActivityAgeSec: 0},
+		{AppID: appID, Idx: 0, Active: 1, LastActivityAgeSec: new(int64(0))},
+		{AppID: appID, Idx: 4, Active: 9, LastActivityAgeSec: new(int64(0))},
 	}
 	if err := s.UpsertReplicaSessions(instD, rowsD); err != nil {
 		t.Fatalf("UpsertReplicaSessions instD (sparse): %v", err)
@@ -169,7 +169,7 @@ func TestReplicaSessions(t *testing.T) {
 
 	// -- Upsert idempotency: re-upserting instA updates the values --
 	rowsA2 := []db.ReplicaSessionRow{
-		{AppID: appID, Idx: 0, Active: 10, LastActivityAgeSec: 0},
+		{AppID: appID, Idx: 0, Active: 10, LastActivityAgeSec: new(int64(0))},
 	}
 	if err := s.UpsertReplicaSessions(instA, rowsA2); err != nil {
 		t.Fatalf("UpsertReplicaSessions instA re-upsert: %v", err)
@@ -225,7 +225,7 @@ func TestAppFleetLoad_IdleSinceSec(t *testing.T) {
 
 	// Insert a row with LastActivityAgeSec=100 so last_activity = db_now - 100.
 	rows := []db.ReplicaSessionRow{
-		{AppID: app.ID, Idx: 0, Active: 0, LastActivityAgeSec: 100},
+		{AppID: app.ID, Idx: 0, Active: 0, LastActivityAgeSec: new(int64(100))},
 	}
 	if err := s.UpsertReplicaSessions("inst-A", rows); err != nil {
 		t.Fatalf("UpsertReplicaSessions: %v", err)
@@ -255,7 +255,7 @@ func TestReapStaleReplicaSessions_OnlyRemovesStale(t *testing.T) {
 
 	// Insert fresh rows for instA.
 	rowsA := []db.ReplicaSessionRow{
-		{AppID: app.ID, Idx: 0, Active: 1, LastActivityAgeSec: 0},
+		{AppID: app.ID, Idx: 0, Active: 1, LastActivityAgeSec: new(int64(0))},
 	}
 	if err := s.UpsertReplicaSessions("inst-fresh", rowsA); err != nil {
 		t.Fatalf("UpsertReplicaSessions fresh: %v", err)
@@ -263,7 +263,7 @@ func TestReapStaleReplicaSessions_OnlyRemovesStale(t *testing.T) {
 
 	// Insert rows for instStale and backdate them.
 	rowsStale := []db.ReplicaSessionRow{
-		{AppID: app.ID, Idx: 1, Active: 9, LastActivityAgeSec: 0},
+		{AppID: app.ID, Idx: 1, Active: 9, LastActivityAgeSec: new(int64(0))},
 	}
 	if err := s.UpsertReplicaSessions("inst-stale", rowsStale); err != nil {
 		t.Fatalf("UpsertReplicaSessions stale: %v", err)
@@ -324,7 +324,7 @@ func TestReplicaSessions_DBClockStamps(t *testing.T) {
 	app := mustCreateApp(t, s, "rs-clock-app", owner.ID)
 
 	row := []db.ReplicaSessionRow{
-		{AppID: app.ID, Idx: 0, Active: 1, LastActivityAgeSec: 0},
+		{AppID: app.ID, Idx: 0, Active: 1, LastActivityAgeSec: new(int64(0))},
 	}
 	if err := s.UpsertReplicaSessions("inst-clock", row); err != nil {
 		t.Fatalf("first upsert: %v", err)
@@ -357,7 +357,7 @@ func TestReplicaSessions_DBClockStamps(t *testing.T) {
 }
 
 // TestAppFleetLastActivity verifies that AppFleetLastActivity returns the
-// MAX(last_activity) epoch across non-stale, non-excluded rows, and 0 when no
+// MAX(last_activity) epoch across non-stale, non-excluded rows, and nil when no
 // fresh rows exist. The semantics mirror AppFleetLoad's staleness/exclusion.
 func TestAppFleetLastActivity(t *testing.T) {
 	s := dbtest.New(t)
@@ -366,24 +366,24 @@ func TestAppFleetLastActivity(t *testing.T) {
 	appID := app.ID
 	const staleWindowSec = int64(15)
 
-	// No rows yet: expect 0.
+	// No rows yet: expect no timestamp.
 	got, err := s.AppFleetLastActivity(appID, staleWindowSec, "")
 	if err != nil {
 		t.Fatalf("AppFleetLastActivity (empty): %v", err)
 	}
-	if got != 0 {
-		t.Errorf("expected 0 with no rows, got %d", got)
+	if got != nil {
+		t.Errorf("expected no activity with no rows, got %d", *got)
 	}
 
 	// Insert two instances: instA with older last_activity, instB with newer.
 	rowsA := []db.ReplicaSessionRow{
-		{AppID: appID, Idx: 0, Active: 1, LastActivityAgeSec: 20}, // older activity
+		{AppID: appID, Idx: 0, Active: 1, LastActivityAgeSec: new(int64(20))}, // older activity
 	}
 	if err := s.UpsertReplicaSessions("fla-instA", rowsA); err != nil {
 		t.Fatalf("upsert instA: %v", err)
 	}
 	rowsB := []db.ReplicaSessionRow{
-		{AppID: appID, Idx: 0, Active: 1, LastActivityAgeSec: 5}, // newer activity
+		{AppID: appID, Idx: 0, Active: 1, LastActivityAgeSec: new(int64(5))}, // newer activity
 	}
 	if err := s.UpsertReplicaSessions("fla-instB", rowsB); err != nil {
 		t.Fatalf("upsert instB: %v", err)
@@ -394,8 +394,8 @@ func TestAppFleetLastActivity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppFleetLastActivity (both): %v", err)
 	}
-	if got == 0 {
-		t.Error("expected non-zero epoch with fresh rows, got 0")
+	if got == nil {
+		t.Fatal("expected an epoch with fresh rows, got nil")
 	}
 
 	// Excluding instB must still return a non-zero epoch (instA remains).
@@ -403,12 +403,12 @@ func TestAppFleetLastActivity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppFleetLastActivity (exclude instB): %v", err)
 	}
-	if gotExcluded == 0 {
-		t.Error("expected non-zero epoch after excluding instB (instA still present), got 0")
+	if gotExcluded == nil {
+		t.Fatal("expected an epoch after excluding instB (instA still present), got nil")
 	}
 	// instA has older activity (LastActivityAgeSec=20 vs 5), so its epoch < instB's.
-	if gotExcluded >= got {
-		t.Errorf("excluded instB: expected epoch (%d) < full (%d) since instA's activity is older", gotExcluded, got)
+	if *gotExcluded >= *got {
+		t.Errorf("excluded instB: expected epoch (%d) < full (%d) since instA's activity is older", *gotExcluded, *got)
 	}
 
 	// Stale all rows by backdating updated_at.
@@ -421,7 +421,56 @@ func TestAppFleetLastActivity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppFleetLastActivity (stale): %v", err)
 	}
-	if got != 0 {
-		t.Errorf("expected 0 after all rows staled, got %d", got)
+	if got != nil {
+		t.Errorf("expected no activity after all rows staled, got %d", *got)
+	}
+}
+
+func TestFleetHeartbeatPreservesCountsWithoutDemand(t *testing.T) {
+	s := dbtest.New(t)
+	owner := mustCreateUser(t, s, "heartbeat-owner", "developer")
+	app := mustCreateApp(t, s, "heartbeat-app", owner.ID)
+	const window = 15
+	report := func(instance string, rows ...db.ReplicaSessionRow) {
+		t.Helper()
+		if err := s.UpsertReplicaSessions(instance, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A count can be observed independently of a request timestamp.
+	// Slot 1 is unreported, while slot 2 is known to be available.
+	report("quiet", db.ReplicaSessionRow{AppID: app.ID, Idx: 0, Active: 1},
+		db.ReplicaSessionRow{AppID: app.ID, Idx: 2, Active: 0})
+	counts, err := s.AppFleetSessionCounts(app.ID, window)
+	if err != nil || len(counts) != 3 || counts[0] != 1 || counts[1] != -1 || counts[2] != 0 {
+		t.Fatalf("heartbeat counts=%v err=%v", counts, err)
+	}
+	load := func(exclude string) int64 {
+		t.Helper()
+		_, idle, err := s.AppFleetLoad(app.ID, window, exclude)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return idle
+	}
+	if idle := load(""); idle != db.NoFleetActivity {
+		t.Errorf("no requests: idle=%d", idle)
+	}
+	if last, err := s.AppFleetLastActivity(app.ID, window, ""); err != nil || last != nil {
+		t.Fatalf("heartbeat only: last=%v err=%v", last, err)
+	}
+	report("visitor", db.ReplicaSessionRow{AppID: app.ID, Idx: 0, LastActivityAgeSec: new(int64(90))})
+	if idle := load(""); idle < 90 || idle >= 105 {
+		t.Errorf("heartbeat masked older traffic: idle=%d", idle)
+	}
+	if idle := load("visitor"); idle != db.NoFleetActivity {
+		t.Errorf("excluded only visitor: idle=%d", idle)
+	}
+	report("quiet", db.ReplicaSessionRow{AppID: app.ID, Idx: 2, LastActivityAgeSec: new(int64(0))})
+	if idle := load(""); idle < 0 || idle >= window {
+		t.Errorf("first request on previously quiet peer: idle=%d", idle)
+	}
+	if last, err := s.AppFleetLastActivity(app.ID, window, "visitor"); err != nil || last == nil || *last <= 0 {
+		t.Fatalf("first request: last=%v err=%v", last, err)
 	}
 }

@@ -50,16 +50,16 @@ func TestFleetSignal_ReturnsSumAcrossInstances(t *testing.T) {
 	// Seed two instances into replica_sessions.
 	// Instance A: replica 0 -> 3 sessions, replica 1 -> 5 sessions.
 	rowsA := []db.ReplicaSessionRow{
-		{AppID: appID, Idx: 0, Active: 3, LastActivityAgeSec: 0},
-		{AppID: appID, Idx: 1, Active: 5, LastActivityAgeSec: 0},
+		{AppID: appID, Idx: 0, Active: 3, LastActivityAgeSec: new(int64(0))},
+		{AppID: appID, Idx: 1, Active: 5, LastActivityAgeSec: new(int64(0))},
 	}
 	if err := s.UpsertReplicaSessions("instance-A", rowsA); err != nil {
 		t.Fatalf("UpsertReplicaSessions A: %v", err)
 	}
 	// Instance B: replica 0 -> 2 sessions (additional), replica 2 -> 7 sessions.
 	rowsB := []db.ReplicaSessionRow{
-		{AppID: appID, Idx: 0, Active: 2, LastActivityAgeSec: 0},
-		{AppID: appID, Idx: 2, Active: 7, LastActivityAgeSec: 0},
+		{AppID: appID, Idx: 0, Active: 2, LastActivityAgeSec: new(int64(0))},
+		{AppID: appID, Idx: 2, Active: 7, LastActivityAgeSec: new(int64(0))},
 	}
 	if err := s.UpsertReplicaSessions("instance-B", rowsB); err != nil {
 		t.Fatalf("UpsertReplicaSessions B: %v", err)
@@ -100,8 +100,8 @@ func TestFleetSignal_StaleRows(t *testing.T) {
 	// Insert fresh rows, then backdate updated_at by 1000 seconds so they fall
 	// outside the production stale window (ReplicaSessionStaleCutoff = 15 s).
 	rows := []db.ReplicaSessionRow{
-		{AppID: app.ID, Idx: 0, Active: 99, LastActivityAgeSec: 0},
-		{AppID: app.ID, Idx: 1, Active: 99, LastActivityAgeSec: 0},
+		{AppID: app.ID, Idx: 0, Active: 99, LastActivityAgeSec: new(int64(0))},
+		{AppID: app.ID, Idx: 1, Active: 99, LastActivityAgeSec: new(int64(0))},
 	}
 	if err := s.UpsertReplicaSessions("instance-A", rows); err != nil {
 		t.Fatalf("UpsertReplicaSessions: %v", err)

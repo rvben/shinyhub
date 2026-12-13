@@ -379,11 +379,8 @@ type appStore interface {
 	// both measured on the database clock. Used by the clustered hibernation
 	// path to confirm that no other instance is currently serving traffic.
 	AppFleetLoad(appID int64, staleWindowSec int64, excludeInstanceID string) (active []int64, idleSinceSec int64, err error)
-	// AppFleetLastActivity returns the MAX(last_activity) Unix epoch across
-	// non-stale, non-excluded replica_sessions rows. Returns 0 when no fresh
-	// rows exist. Used by the clustered warm-expand path to compare fleet
-	// activity against the shrink moment entirely on the database clock.
-	AppFleetLastActivity(appID int64, staleWindowSec int64, excludeInstanceID string) (int64, error)
+	// A heartbeat with no observed request contributes no timestamp.
+	AppFleetLastActivity(appID int64, staleWindowSec int64, excludeInstanceID string) (*int64, error)
 	// ListSuspendedReplicas returns all suspended replicas oldest-first, joined to
 	// the app slug. The warm-wake GC evicts the oldest over the configured cap.
 	ListSuspendedReplicas() ([]db.SuspendedReplica, error)
@@ -3087,7 +3084,7 @@ func (w *Watcher) handleWarmExpand(apps []*db.App, repMap map[int64][]*db.Replic
 				warnApp("watcher: fleet last activity check failed", app.Slug, err)
 				continue
 			}
-			shouldExpand = fleetLastActivity > shrinkMoment.Unix()
+			shouldExpand = fleetLastActivity != nil && *fleetLastActivity > shrinkMoment.Unix()
 		}
 
 		if !shouldExpand {

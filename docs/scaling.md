@@ -339,6 +339,10 @@ process is already listening.
   between parking workers and hibernating the whole app. Workers without a
   running process or an available route do not count toward the minimum.
   An open WebSocket keeps the app active even if no new requests arrive.
+  In a cluster, a router that has seen no requests still reports available
+  workers. Its heartbeats alone do not keep an app awake or restart parked
+  workers. During a rolling upgrade, older routers can still report those
+  heartbeats as traffic until they too are upgraded.
   Before suspending or stopping a worker, ShinyHub records the drain so other
   routers can stop sending new sessions to it. If that write fails, the worker
   stays in service. Existing sessions have until the drain deadline to finish.

@@ -4169,6 +4169,12 @@ routeLookup:
 	defer picked.activeConns.Add(-1)
 	defer p.connClosed(slug)
 
+	// Publish demand before signaling the reporter. A platform probe
+	// can occupy a slot but must never trigger warm expansion.
+	if !probe {
+		p.RecordActivity(slug)
+	}
+
 	// When this slug's local active count rises from 0 to 1, signal the session
 	// reporter for an immediate DB flush so other instances see the new session
 	// without waiting for the next periodic tick. The send is non-blocking: a
@@ -4187,11 +4193,6 @@ routeLookup:
 		}
 	}
 
-	// A platform probe only observes: counted as traffic it would wake a
-	// warm-parked replica and postpone hibernation.
-	if !probe {
-		p.RecordActivity(slug)
-	}
 	// Thread the recorder through the request context only while tracing is on
 	// so the transport's body wrapper can attribute a mid-stream read error to
 	// this span. When tracing is off the value is absent and the body is never

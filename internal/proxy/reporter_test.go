@@ -347,19 +347,16 @@ func TestImmediateFlush_ZeroToActive(t *testing.T) {
 	// Now wait for the reporter to drain the flush channel and upsert.
 	waitStore(t, store, before+1)
 
-	// Verify the flushed row carries appID=99 and active=1.
-	call, ok := store.lastCall()
-	if !ok {
-		t.Fatal("no upsert call recorded")
+	// The first flush must include the request that triggered it.
+	store.mu.Lock()
+	first := store.calls[0]
+	store.mu.Unlock()
+	if len(first.rows) != 1 {
+		t.Fatalf("first flush: expected one row, got %v", first.rows)
 	}
-	found := false
-	for _, row := range call.rows {
-		if row.AppID == 99 && row.Active == 1 {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("expected row with AppID=99, Active=1; got %+v", call.rows)
+	row := first.rows[0]
+	if row.AppID != 99 || row.Active != 1 || row.LastActivityAgeSec == nil {
+		t.Errorf("first flush: expected active request for app 99, got %+v", row)
 	}
 }
 

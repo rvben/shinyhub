@@ -1399,6 +1399,71 @@ func TestWarmShrinkCountsServingWorkers(t *testing.T) {
 	}
 }
 
+func TestWarmIdlePeerHeartbeat(t *testing.T) {
+	s, app := newAutoscaleScanPool(t, 2)
+	t.Cleanup(s.Close)
+	s.SetCluster("owner")
+	for i := range app.Replicas {
+		startIdleWorker(t, s, app, i)
+		if err := s.store.UpdateReplicaEndpoint(app.ID, i, s.proxy.ReplicaTargetURL(app.Slug, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.store.UpdateAppMinWarmReplicas(app.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	peer := proxy.New()
+	peer.SetPoolSize(app.Slug, app.Replicas)
+	peer.SetPoolAppID(app.Slug, app.ID)
+	syncer := proxy.NewPoolSyncer(peer, s.store, drainTransport{}, slog.Default(), false)
+	syncer.RunOnce(t.Context())
+	reporter := proxy.NewSessionReporter(peer, s.store, "peer", nil)
+	flush := func() {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		reporter.Run(ctx)
+	}
+	const timeout = time.Second
+	waitResize(t, func() bool { return time.Since(s.proxy.IdleSince(app.Slug)) >= timeout })
+	w := lifecycle.NewStandalone(lifecycle.Config{
+		Clustered: true, InstanceID: "owner", HibernateTimeout: timeout,
+	}, s.manager, s.proxy, s.store, nil)
+	w.SetTryAppOperation(s.TryAcquireAppOperation)
+	w.SetWarmOps(func(slug string, floor int) (bool, error) {
+		return s.WarmShrinkLocked(slug, floor, 30*time.Second)
+	}, s.WarmExpand)
+	w.SetWarmFloorReconciler(s.ReconcileWarmFloor)
+	checkSlot := func(want string) {
+		t.Helper()
+		flush()
+		w.RunOnce()
+		rows, err := s.store.ListReplicas(app.ID)
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("replica rows=%v err=%v", rows, err)
+		}
+		if rows[1].DesiredState != want {
+			t.Fatalf("slot 1 after peer report = %s, want %s", rows[1].DesiredState, want)
+		}
+	}
+	// A fresh heartbeat must neither prevent parking nor wake the pool
+	// on a later tick. Check that the peer actually reported its slot.
+	checkSlot(db.ReplicaDesiredWarm)
+	window := int64(proxy.ReplicaSessionStaleCutoff.Seconds())
+	counts, idle, err := s.store.AppFleetLoad(app.ID, window, "owner")
+	if err != nil || len(counts) == 0 || counts[0] != 0 || idle != db.NoFleetActivity {
+		t.Fatalf("idle peer: counts=%v idle=%d err=%v", counts, idle, err)
+	}
+	// Separate the park and the next heartbeat on the database clock.
+	if _, err := s.store.DB().Exec("UPDATE replicas SET updated_at=updated_at-60 WHERE app_id=? AND desired_state='warm'", app.ID); err != nil {
+		t.Fatal(err)
+	}
+	syncer.RunOnce(t.Context())
+	checkSlot(db.ReplicaDesiredWarm)
+	_, check := resizeSession(t, &Server{proxy: peer}, app.Slug, 0)
+	checkSlot("running")
+	check()
+}
+
 func TestWarmIdleKeepsOpenSession(t *testing.T) {
 	s, app := newAutoscaleScanPool(t, 2)
 	t.Cleanup(s.Close)
