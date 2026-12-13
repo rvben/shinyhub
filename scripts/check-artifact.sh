@@ -9,7 +9,7 @@
 # Budgets come from the environment, so a deliberate change raises one in the
 # commit that justifies it:
 #   ARTIFACT_SIZE_BUDGET_BYTES  stripped size of cmd/shinyhub for linux/amd64
-#                               (default 58437000)
+#                               (default 57250000)
 #   ARTIFACT_INIT_BUDGET_MS     package init time before main (default 50)
 #   ARTIFACT_INIT_RUNS          runs whose minimum is held to the budget (default 5)
 #   ARTIFACT_OUT_DIR            where the builds are written (default tmp/check-artifact)
@@ -30,10 +30,9 @@ export GOTOOLCHAIN
 go version
 
 out_dir=${ARTIFACT_OUT_DIR:-tmp/check-artifact}
-# With the dashboard's resize recovery controls and the server-side retry
-# handling, Go 1.26.12 builds a 58,380,450-byte linux/amd64 binary. Leave
-# 56,550 bytes for build variation.
-size_budget=${ARTIFACT_SIZE_BUDGET_BYTES:-58437000}
+# The packed dashboard keeps the Go 1.26.12 build near 57 MB. Leave room
+# for routine changes while catching an accidentally unpacked release.
+size_budget=${ARTIFACT_SIZE_BUDGET_BYTES:-57250000}
 init_budget_ms=${ARTIFACT_INIT_BUDGET_MS:-50}
 init_runs=${ARTIFACT_INIT_RUNS:-5}
 
@@ -54,7 +53,9 @@ report=$out_dir/report.md
 # linux/amd64, so a budget that passes on a workstation fails on a runner.
 # Package init has to be timed by running the binary, so it uses a native
 # build with the same flags.
-release_flags=(-trimpath)
+make pack-ui
+go test -tags=packedui ./internal/ui
+release_flags=(-trimpath -tags=packedui)
 version_flag="-X main.version=check-artifact"
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build "${release_flags[@]}" -ldflags "-s -w $version_flag" -o "$stripped" ./cmd/shinyhub
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build "${release_flags[@]}" -ldflags "-w $version_flag" -o "$symbols" ./cmd/shinyhub

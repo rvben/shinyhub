@@ -84,6 +84,13 @@ that no longer matches its source. The jsdom tests evaluate the readable source
 and then, as part of `make test-js`, the minified sibling, so a behaviour
 difference between the two fails the gate.
 
+Ordinary Go builds embed the dashboard directly from `internal/ui/static/`.
+Release builds run `make pack-ui` and use the `packedui` build tag to embed
+the same files in a compressed archive. The archive is generated under
+`internal/ui/tmp/` and stays out of Git. Run `make check-artifact` to rebuild
+it, test the packed dashboard against the source files and check the release
+binary's size and initialization time.
+
 For changes to packaging, remote connection, login, tokens, or first deploy,
 run the release-shaped onboarding gate too:
 

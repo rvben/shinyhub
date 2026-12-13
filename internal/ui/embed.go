@@ -2,7 +2,7 @@ package ui
 
 import (
 	"crypto/sha256"
-	"embed"
+	_ "embed"
 	"encoding/hex"
 	"fmt"
 	"github.com/rvben/shinyhub/internal/config"
@@ -14,9 +14,6 @@ import (
 	"strings"
 	"sync"
 )
-
-//go:embed static
-var embedded embed.FS
 
 // BrowserSessionController is also embedded into hosted pages. Both surfaces
 // execute the same renewal controller; its single ESM export is removed by the
@@ -43,7 +40,7 @@ func assetsETag() string {
 	assetsETagOnce.Do(func() {
 		h := sha256.New()
 		_, _ = io.WriteString(h, staticAssetRevision)
-		sub, err := fs.Sub(embedded, "static")
+		sub, err := fs.Sub(embeddedStatic(), "static")
 		if err != nil {
 			return
 		}
@@ -68,12 +65,12 @@ func assetsETag() string {
 // Static returns the filesystem serving UI assets. If SHINYHUB_DEV_STATIC is
 // set to a directory path, assets are served from disk so edits appear on
 // page refresh without rebuilding the binary. Otherwise the compiled-in
-// embed.FS is used.
+// dashboard assets are used.
 func Static() fs.FS {
 	if dir := os.Getenv("SHINYHUB_DEV_STATIC"); dir != "" {
 		return os.DirFS(dir)
 	}
-	sub, err := fs.Sub(embedded, "static")
+	sub, err := fs.Sub(embeddedStatic(), "static")
 	if err != nil {
 		panic("ui: embedded static directory missing: " + err.Error())
 	}

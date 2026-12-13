@@ -42,6 +42,12 @@ build:
 trusted-publishing-live: build
 	SHINYHUB_TEST_CLI="$(CURDIR)/bin/shinyhub" python3 scripts/trusted-publishing-live.py
 
+# Keep the archive out of source control. A plain go build embeds static/
+# directly so editing the dashboard never requires a generation step.
+.PHONY: pack-ui
+pack-ui:
+	cd internal/ui && GOTOOLCHAIN=go$(GO_MOD_VERSION) go run pack.go
+
 # check-artifact builds the server with the release flags and holds the result
 # to its budgets: stripped size, package init time before main, and the AWS
 # operations linked in. The script documents the budgets and how to raise one.
@@ -125,7 +131,7 @@ SCAN_DIR := $(CURDIR)/tmp/scan-image
 GO_MOD_VERSION = $(shell awk '$$1 == "go" { print $$2; exit }' go.mod)
 TRIVY_IMAGE ?= aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 
-scan-image:
+scan-image: pack-ui
 	@if ! command -v docker >/dev/null 2>&1; then \
 		echo "docker not found; skipping image scan"; exit 0; \
 	fi; \
@@ -133,7 +139,7 @@ scan-image:
 	arch="$$(docker version -f '{{.Server.Arch}}')"; \
 	rm -rf "$(SCAN_DIR)"; mkdir -p "$(SCAN_DIR)"; \
 	GOTOOLCHAIN="go$(GO_MOD_VERSION)" CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" \
-		go build -trimpath -ldflags "-s -w -X main.version=scan" \
+		go build -trimpath -tags=packedui -ldflags "-s -w -X main.version=scan" \
 		-o "$(SCAN_DIR)/shinyhub" ./cmd/shinyhub; \
 	cp Dockerfile.goreleaser shinyhub.yaml.example "$(SCAN_DIR)/"; \
 	docker build -f "$(SCAN_DIR)/Dockerfile.goreleaser" -t shinyhub-scan:latest "$(SCAN_DIR)"; \

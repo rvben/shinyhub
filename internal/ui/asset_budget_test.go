@@ -10,9 +10,8 @@ import (
 )
 
 // maxEmbeddedMediaBytes caps each image and font the dashboard embeds. Every
-// byte under static/ is linked into the server binary, whose stripped size
-// scripts/check-artifact.sh holds to a budget with about 56 KB of headroom, so
-// one unreduced image can fail that budget on its own. This test runs with the
+// asset under static/ ships in the server binary. Images and web fonts are
+// already compressed, so packing them saves little. This test runs with the
 // ordinary package tests and names the file, long before the release-shaped
 // artifact check does. The largest file today is the 40 KB link-preview card.
 const maxEmbeddedMediaBytes = 48 << 10
