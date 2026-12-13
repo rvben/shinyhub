@@ -699,8 +699,9 @@ test-cli-release-contract: test-cli-compatibility-e2e test-shell-completion-e2e
 # the local Docker daemon, deploys an app onto the remote tier with two
 # replicas, and asserts the full data path plus recovery behaviors (bundle
 # dedup, agent-tunnel routing, control-plane-restart re-adoption, worker-down
-# lost-replica handling). Requires a working Docker daemon.
+# lost-replica handling). Requires a local daemon without ShinyHub workloads.
 test-remote-e2e:
+	./scripts/test-remote-e2e-cleanup.sh
 	./scripts/remote-e2e.sh
 
 # test-handoff builds the binary and verifies a SIGHUP upgrade hands off both

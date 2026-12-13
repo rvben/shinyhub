@@ -12,8 +12,8 @@
 #   - a control-plane restart re-adopts the running replica via agent inventory,
 #   - killing the worker transitions its replica to lost and drops routing.
 #
-# Fully local and hermetic; CI runs it via `make test-remote-e2e`. Requires a
-# working Docker daemon (the remote tier launches real containers).
+# CI runs this via `make test-remote-e2e`. Use a local Docker daemon with no
+# other ShinyHub workloads for the duration of the test.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,14 +21,41 @@ WORKDIR="$(mktemp -d)"
 
 CP_PID=""
 WORKER_PID=""
+APP_SLUG=""
+
+app_containers() {
+  [ -n "${APP_SLUG}" ] || return 0
+  docker ps -aq --no-trunc --filter label=shinyhub.managed=true --filter "label=shinyhub.slug=${APP_SLUG}"
+}
 
 cleanup() {
-  [ -n "${WORKER_PID}" ] && kill "${WORKER_PID}" 2>/dev/null || true
-  [ -n "${CP_PID}" ] && kill "${CP_PID}" 2>/dev/null || true
-  docker ps -aq --filter label=shinyhub.managed=true | xargs -r docker rm -f >/dev/null 2>&1 || true
+  local status=0 ids cid pid
+  # Finish pending container starts and database writes before taking the
+  # final inventory and removing the work directory.
+  for pid in "${WORKER_PID}" "${CP_PID}"; do
+    [ -n "$pid" ] || continue
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  if ids="$(app_containers)"; then
+    while IFS= read -r cid; do
+      [ -n "$cid" ] || continue
+      if ! docker rm -f "$cid" >/dev/null; then
+        echo "E2E cleanup: cannot remove ${cid} for ${APP_SLUG}" >&2
+        status=1
+      fi
+    done <<< "$ids"
+  else
+    echo "E2E cleanup: cannot list containers for ${APP_SLUG}" >&2
+    status=1
+  fi
   # E2E_KEEP preserves the work directory (logs, config, db) for debugging.
-  [ -n "${E2E_KEEP:-}" ] && { echo "E2E_KEEP set; logs kept at ${WORKDIR}" >&2; return; }
-  rm -rf "${WORKDIR}"
+  if [ -n "${E2E_KEEP:-}" ]; then
+    echo "E2E_KEEP set; logs kept at ${WORKDIR}" >&2
+  else
+    rm -rf "${WORKDIR}"
+  fi
+  return "$status"
 }
 trap cleanup EXIT
 
@@ -48,11 +75,13 @@ fail() {
   # App container logs (the app's own stdout/stderr) reveal whether it started
   # and served, e.g. why a routing check saw a 404. The cleanup trap removes
   # these containers, but it runs only after this exit, so they still exist here.
-  if command -v docker >/dev/null 2>&1; then
-    for cid in $(docker ps -aq --filter label=shinyhub.managed=true 2>/dev/null); do
+  local ids cid
+  if ids="$(app_containers)"; then
+    while IFS= read -r cid; do
+      [ -n "$cid" ] || continue
       echo "----- container ${cid} logs (last 40 lines) -----" >&2
-      docker logs --tail 40 "${cid}" 2>&1 | sed 's/^/  /' >&2
-    done
+      docker logs --tail 40 "${cid}" 2>&1 | sed 's/^/  /' >&2 || true
+    done <<< "$ids"
   fi
   exit 1
 }
@@ -70,7 +99,24 @@ skip() {
 }
 
 command -v docker >/dev/null 2>&1 || skip "docker not installed; the remote tier needs a Docker daemon"
+# Pin the CLI and the worker to the same daemon, including during cleanup.
+DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}}')" || fail "cannot resolve Docker context"
+case "${DOCKER_HOST}" in
+  unix:///*) ;;
+  *) fail "the remote-worker E2E requires a local Docker Unix socket" ;;
+esac
+unset DOCKER_CONTEXT
+export DOCKER_HOST
 docker info >/dev/null 2>&1 || skip "docker daemon not reachable"
+
+# The worker inventories managed containers when it starts and can re-adopt
+# replicas. Refuse an occupied daemon even if the app slugs differ.
+check_daemon() {
+  local existing
+  existing="$(docker ps -aq --filter label=shinyhub.managed=true)" || fail "cannot list ShinyHub containers"
+  [ -z "${existing}" ] || fail "existing ShinyHub containers found, use a separate Docker daemon"
+}
+check_daemon
 
 # Ports for the three listeners: the user/API server, the control plane's
 # worker-facing mTLS API, and the worker's data-plane tunnel. Overrides let
@@ -86,7 +132,7 @@ DATA_PORT="${SHINYHUB_E2E_DATA_PORT:-9443}"
 # routable interface. The container port stays bound to 127.0.0.1 on the worker
 # either way, so the tunnel and the container publish path remain distinct.
 ADVERTISE_IP="$(ipconfig getifaddr en0 2>/dev/null || true)"
-[ -n "${ADVERTISE_IP}" ] || ADVERTISE_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+[ -n "${ADVERTISE_IP}" ] || ADVERTISE_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
 [ -n "${ADVERTISE_IP}" ] || ADVERTISE_IP="127.0.0.1"
 
 DEPLOY_TOKEN="e2e-deploy-token-0123456789abcdef"
@@ -148,7 +194,9 @@ start_cp
 # 4. Start the worker, trusting the control plane's CA and advertising its
 #    data-plane address. The worker connects to the control plane's worker-API
 #    listener over mTLS.
+check_daemon # Another workload may have started during the build.
 "${BIN}" worker \
+  --docker-socket "${DOCKER_HOST#unix://}" \
   --server "https://127.0.0.1:${WORKER_API_PORT}" \
   --token "$(cat "${WORKDIR}/join-token")" \
   --advertise-addr "${ADVERTISE_IP}:${DATA_PORT}" \
@@ -173,16 +221,20 @@ WORKER_PID=$!
 
 # 6. Create the app (public) and place two replicas on the remote tier before
 #    deploying, so the only deploy lands on the worker.
+# Docker replicas carry the app slug as a label. A unique slug scopes both
+# failure diagnostics and cleanup even if another workload appears mid-run.
+suffix="$(openssl rand -hex 8)" || fail "generate app slug"
+APP_SLUG="e2e-${suffix}"
 curl -fsS -X POST "${SHINYHUB_HOST}/api/apps" \
   -H "Authorization: Token ${DEPLOY_TOKEN}" -H "Content-Type: application/json" \
-  -d '{"slug":"e2eapp","name":"e2eapp","access":"public"}' >/dev/null || fail "create app"
-curl -fsS -X PATCH "${SHINYHUB_HOST}/api/apps/e2eapp" \
+  -d "{\"slug\":\"${APP_SLUG}\",\"name\":\"${APP_SLUG}\",\"access\":\"public\"}" >/dev/null || fail "create app"
+curl -fsS -X PATCH "${SHINYHUB_HOST}/api/apps/${APP_SLUG}" \
   -H "Authorization: Token ${DEPLOY_TOKEN}" -H "Content-Type: application/json" \
   -d '{"placement":{"remote":2}}' >/dev/null || fail "set placement"
 
 # 7. Deploy the app bundle. --wait blocks until both replicas are healthy
 #    (first-run dependency installs in the container can take minutes).
-"${BIN}" deploy "${ROOT}/testdata/e2e-app" --slug e2eapp --wait --wait-timeout 300 \
+"${BIN}" deploy "${ROOT}/testdata/e2e-app" --slug "${APP_SLUG}" --wait --wait-timeout 300 \
   >"${WORKDIR}/deploy.log" 2>&1 || fail "deploy"
 
 # 8. Assert: the bundle was pulled exactly once across both replicas (the cache
@@ -196,7 +248,7 @@ test "${pulls}" = "1" || fail "expected exactly one bundle pull, got ${pulls}"
 #    until it serves its body rather than asserting on a single request.
 body=""
 for _ in $(seq 1 60); do
-  body="$(curl -fsS "http://127.0.0.1:${CP_PORT}/app/e2eapp/" 2>/dev/null || true)"
+  body="$(curl -fsS "${SHINYHUB_HOST}/app/${APP_SLUG}/" 2>/dev/null || true)"
   echo "${body}" | grep -q "shinyhub remote-worker E2E" && break
   sleep 1
 done
@@ -208,7 +260,7 @@ kill "${CP_PID}"; wait "${CP_PID}" 2>/dev/null || true; CP_PID=""
 start_cp
 "${ROOT}/scripts/wait-log.sh" "${WORKDIR}/cp.log" "recovery: re-adopted remote replica" 30 \
   || fail "control plane did not re-adopt the replica after restart"
-"${ROOT}/scripts/wait-http.sh" "http://127.0.0.1:${CP_PORT}/app/e2eapp/" 30 \
+"${ROOT}/scripts/wait-http.sh" "${SHINYHUB_HOST}/app/${APP_SLUG}/" 30 \
   || fail "routing after control-plane restart"
 
 # 11. Assert: killing the worker transitions its replica to lost and drops it
@@ -219,9 +271,11 @@ start_cp
 kill "${WORKER_PID}"; wait "${WORKER_PID}" 2>/dev/null || true; WORKER_PID=""
 "${ROOT}/scripts/wait-log.sh" "${WORKDIR}/cp.log" "lose replica" 150 \
   || fail "replica was not marked lost after the worker died"
-lost_body="$(curl -fsS "http://127.0.0.1:${CP_PORT}/app/e2eapp/" || true)"
+lost_body="$(curl -fsS "${SHINYHUB_HOST}/app/${APP_SLUG}/" || true)"
 if echo "${lost_body}" | grep -q "shinyhub remote-worker E2E"; then
   fail "lost replica is still serving the app body"
 fi
 
+trap - EXIT
+cleanup
 echo "E2E PASS"

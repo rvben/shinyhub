@@ -126,9 +126,13 @@ Verify:
   lives on the same node as the app.
 - The worker's certificate is short-lived and renewed on heartbeat, so a worker
   that is offline past its certificate lifetime re-establishes trust on rejoin.
-- `make test-remote-e2e` runs this whole path hermetically on a single host with
-  a real Docker daemon: control plane plus worker, deploy, bundle-dedup,
-  tunnel routing, restart re-adoption, and worker-loss handling.
+- `make test-remote-e2e` tests deployment, bundle deduplication, tunnel routing,
+  restart recovery and worker loss on a single host. Use a local Docker Unix
+  socket and keep other ShinyHub workloads off that daemon for the entire run.
+  The worker can adopt existing replicas at startup, so the test refuses to
+  start if it finds any ShinyHub-managed containers, including stopped ones.
+  Diagnostics and cleanup select only managed containers with the test's
+  unique app slug.
 
 ## Troubleshooting
 
