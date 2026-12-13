@@ -126,13 +126,14 @@ func (d *fleetLiveDisplay) drawLocked(now time.Time) {
 	if !d.checkSizeLocked() {
 		return
 	}
-	prefix := ""
-	if d.drawn > 0 {
-		prefix = fmt.Sprintf("\x1b[%dA\r\x1b[J", d.drawn)
-	}
 	lines := d.lines(now)
 	// Erase and repaint in one write to avoid a visible blank frame.
-	fmt.Fprint(d.out, prefix+strings.Join(lines, "\n")+"\n")
+	body := strings.Join(lines, "\n")
+	if d.drawn > 0 {
+		fmt.Fprintf(d.out, "\x1b[%dA\r\x1b[J%s\n", d.drawn, body)
+	} else {
+		fmt.Fprintln(d.out, body)
+	}
 	d.drawn = len(lines)
 	d.frame++
 }
@@ -159,7 +160,8 @@ func (d *fleetLiveDisplay) lines(now time.Time) []string {
 	if s.ascii {
 		title = strings.ReplaceAll(title, "·", "|")
 	}
-	lines := []string{title, ""}
+	lines := make([]string, 2, 2+2*len(d.rows))
+	lines[0] = title
 	nameWidth := 0
 	for _, row := range d.rows {
 		if len(row.slug) > nameWidth {
@@ -339,7 +341,13 @@ func updateFleetProgress(out io.Writer, phase, detail string, deadline time.Time
 // Measure grapheme clusters, including emoji presentation selectors and joined
 // sequences. Code-point widths can underestimate a row and break cursor tracking.
 func fleetVisibleWidth(text string) int {
+	if !strings.Contains(text, "\x1b") {
+		return uniseg.StringWidth(text)
+	}
+	// Strip colors before measuring so a style change inside a grapheme
+	// doesn't split it into multiple cells.
 	var plain strings.Builder
+	plain.Grow(len(text))
 	escape := false
 	for _, r := range text {
 		if escape {
@@ -366,6 +374,7 @@ func fleetClip(text string, cells int, ellipsis string) string {
 	}
 	limit := max(0, cells-uniseg.StringWidth(ellipsis))
 	var out strings.Builder
+	out.Grow(min(cells, len(text)))
 	used, painted := 0, strings.Contains(text, "\x1b")
 	for len(text) > 0 {
 		if text[0] == '\x1b' {

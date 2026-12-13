@@ -253,3 +253,64 @@ func TestFleetDisplayParkedAndStoppedClearPreviousHealthState(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkFleetRepaint(b *testing.B) {
+	for _, tc := range []struct {
+		name        string
+		apps, width int
+		color       bool
+		detail      string
+	}{
+		{"single", 1, 100, false, "refresh-data run #449"},
+		{"fleet", 10, 100, true, "refresh-data · run #449"},
+		{"narrow", 10, 50, true, "数据更新 · e\u0301quipe 👩‍💻 · refresh-data run #449"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			slugs := make([]string, tc.apps)
+			for i := range slugs {
+				slugs[i] = fmt.Sprintf("dashboard-%d", i)
+			}
+			d := testFleetDisplay(io.Discard, slugs...)
+			d.width, d.style.color = tc.width, tc.color
+			for i := range d.rows {
+				w, _ := beginFleetApp(d, slugs[i])
+				if !updateFleetProgress(w, "Refreshing data", tc.detail, d.started.Add(15*time.Minute), false) {
+					b.Fatalf("no live progress for %s", slugs[i])
+				}
+				d.rows[i].started = d.started
+			}
+			now := d.started.Add(52 * time.Second)
+			d.drawLocked(now)
+			b.ReportAllocs()
+			for b.Loop() {
+				d.drawLocked(now)
+			}
+		})
+	}
+}
+
+func TestFleetClipFittingLabelAllocations(t *testing.T) {
+	// Both labels fit exactly in 20 cells. A color change inside the
+	// joined emoji must not make it count as two separate glyphs.
+	const prefix = "数据更新 · e\u0301quipe 👩"
+	for _, tc := range []struct {
+		name, text string
+		budget     float64
+	}{
+		{"plain", prefix + "\u200d💻", 0},
+		{"styled", prefix + ansiGreen + "\u200d💻" + ansiReset, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			allocs := testing.AllocsPerRun(100, func() {
+				got = fleetClip(tc.text, 20, "…")
+			})
+			if got != tc.text {
+				t.Fatalf("fitting label changed: %q", got)
+			}
+			if allocs > tc.budget {
+				t.Fatalf("fitting label allocated %.0f times, want at most %.0f", allocs, tc.budget)
+			}
+		})
+	}
+}
