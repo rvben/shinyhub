@@ -5,7 +5,7 @@
 // Usage:
 //   const metrics = createMetricsController({
 //     intervalMs: 10000,
-//     onMetrics: (slug, m) => { /* update UI */ },
+//     onMetrics: (slug, m, capturedAt) => { /* update UI */ },
 //     onError: (slug, err) => { /* optional */ },
 //     onBatch: (slugs) => { /* optional: once per completed poll */ },
 //   });
@@ -14,6 +14,22 @@
 //   metrics.setTargets([]);                        // login view / logged out
 import { requestJSON } from './views/json-request.js';
 import { startVisiblePoll } from './views/visible-poll.js';
+
+export const METRICS_MAX_AGE_MS = 60000;
+
+// Each app is stamped before sampling. The batch timestamp comes after all
+// samples, so a recently completed batch can still contain older readings.
+export function oldestMetricsCapture(batch, apps) {
+  let oldest = null;
+  const latest = Date.now() + METRICS_MAX_AGE_MS;
+  for (const { generated_at: stamp } of [batch, ...apps]) {
+    if (stamp == null) continue;
+    const time = typeof stamp === 'string' ? Date.parse(stamp) : NaN;
+    if (!Number.isFinite(time) || time > latest) throw new Error('invalid metrics capture time');
+    if (oldest == null || time < oldest) oldest = time;
+  }
+  return oldest;
+}
 
 // Report an expired session as soon as the headers arrive. Metrics never
 // need the error body, which can stall independently of the status.
@@ -31,6 +47,7 @@ export function createMetricsController({ intervalMs = 10000, onMetrics, onError
   let targets = [];
   let stopPoll = null;
   let activeRequest = null;
+  const captures = new Map();
 
   function cancelRequest() {
     activeRequest?.abort();
@@ -62,8 +79,24 @@ export function createMetricsController({ intervalMs = 10000, onMetrics, onError
       const metrics = (body && body.metrics) || {};
       for (const slug of snapshot) {
         if (!isCurrent()) return;
-        if (Object.prototype.hasOwnProperty.call(metrics, slug)) onMetrics(slug, metrics[slug]);
-        else if (onError) onError(slug, new Error('Metrics missing from response'));
+        const app = Object.hasOwn(metrics, slug) && metrics[slug];
+        if (!app || typeof app !== 'object' || Array.isArray(app)) {
+          onError?.(slug, new Error('Metrics missing from response'));
+          continue;
+        }
+        let captured;
+        try {
+          captured = oldestMetricsCapture(body, [app]);
+          if (captured != null && Date.now() - captured > METRICS_MAX_AGE_MS ||
+              captures.has(slug) && (captured == null || captured < captures.get(slug))) {
+            throw new Error('Stale metrics response');
+          }
+        } catch (error) {
+          onError?.(slug, error);
+          continue;
+        }
+        if (captured != null) captures.set(slug, captured);
+        onMetrics(slug, app, captured);
       }
       // Fleet-wide surfaces (attention rail, result counts) depend on the whole
       // response, so callers refresh them here once rather than once per slug.
@@ -81,6 +114,7 @@ export function createMetricsController({ intervalMs = 10000, onMetrics, onError
   function setTargets(next) {
     const requested = Array.isArray(next) ? [...new Set(next)] : [];
     if (requested.length === targets.length && requested.every(slug => targets.includes(slug))) return;
+    captures.clear();
     targets = requested;
     if (requested.length === 0) {
       stop();
@@ -101,6 +135,7 @@ export function createMetricsController({ intervalMs = 10000, onMetrics, onError
   function stop() {
     if (stopPoll) { stopPoll(); stopPoll = null; }
     targets = [];
+    captures.clear();
     cancelRequest();
   }
 

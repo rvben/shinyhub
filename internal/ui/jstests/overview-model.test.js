@@ -49,6 +49,26 @@ test('fully reporting mixed-limit apps with only optional gaps remain nominal', 
   assert.equal(model.resources.memory.gaps[0].reason, 'unlimited');
 });
 
+test('invalid live measurements cannot read as idle replicas', () => {
+  for (const value of ['', false, -1, null]) {
+    const sample = { ...replica(0), cpu_percent: value, rss_bytes: value };
+    const { resources } = buildOverviewModel([{ slug: 'a', status: 'running' }], ready({ a: { replicas: [sample] } }));
+    assert.equal(resources.cpu.usage.state, 'unavailable');
+    assert.equal(resources.memory.usage.state, 'unavailable');
+  }
+});
+
+test('a successful replica sample omits zero RSS, while a failed sample has no reading', () => {
+  const sample = replica(0);
+  delete sample.rss_bytes;
+  const memory = () => buildOverviewModel([{ slug: 'a', status: 'running' }],
+    ready({ a: { replicas: [sample] } })).resources.memory.usage;
+  assert.equal(memory().state, 'ready');
+  assert.equal(memory().used, 0);
+  sample.metrics_available = false;
+  assert.equal(memory().state, 'unavailable');
+});
+
 test('coverage identifies missing memory without turning null into zero usage', () => {
   const sample = replica(0);
   sample.rss_bytes = null;
@@ -493,6 +513,28 @@ test('three history samples compare disjoint endpoints on limits and host scales
     assert.equal(model.resources.memory.trend.state, 'rising');
     assert.equal(model.resources.cpu.trend.deltaFraction, limits ? 0.8 : 0.2);
   }
+});
+
+test('a higher live running count makes incomplete replica readings partial', () => {
+  const apps = [{ slug: 'a', status: 'running', replicas_running: 1 }];
+  for (const counts of [{ replicas_running: 2 }, { workers_running: 2 }]) {
+    const { resources } = buildOverviewModel(apps, ready({
+      a: { ...counts, replicas: [replica(0, { cpu: 20, rssMB: 100 })] },
+    }));
+    assert.equal(resources.runningReplicas, 2);
+    assert.equal(resources.cpu.usage.state, 'partial');
+    assert.equal(resources.memory.usage.state, 'partial');
+    assert.equal(resources.memory.usage.used, 100 * MIB);
+  }
+});
+
+test('a legacy app reading cannot replace an explicitly empty replica list', () => {
+  const apps = [{ slug: 'a', status: 'running', replicas_running: 1 }];
+  const mirrored = replica(0, { cpu: 20, rssMB: 100 });
+  const { resources } = buildOverviewModel(apps, ready({ a: { ...mirrored, replicas: [] } }));
+  assert.equal(resources.state, 'unavailable');
+  const legacy = buildOverviewModel(apps, ready({ a: mirrored }));
+  assert.equal(legacy.resources.memory.usage.used, 100 * MIB);
 });
 
 test('reported healthy survivors and absent replica rows remain part of measurement coverage', () => {

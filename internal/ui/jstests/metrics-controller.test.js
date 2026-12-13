@@ -358,3 +358,29 @@ test('a 401 is reported without waiting for the error body', async (t) => {
   await flush();
   assert.deepEqual(errors, ['status 401']);
 });
+
+test('invalid or stale samples cannot replace newer app readings, and other apps still refresh', async () => {
+  const now = Date.now();
+  const stamp = delta => new Date(now + delta).toISOString();
+  let sample = { generated_at: stamp(-5000), cpu_cores: 1 };
+  global.fetch = async () => ({ ok: true, json: async () => ({
+    generated_at: stamp(0), metrics: { demo: sample, live: { cpu_cores: 3 } },
+  }) });
+  const errors = [], seen = [];
+  const metrics = createMetricsController({
+    onMetrics: (slug, m, captured) => seen.push([slug, m?.cpu_cores, captured]),
+    onError: slug => errors.push(slug),
+  });
+  try {
+    metrics.setTargets(['demo', 'live']);
+    await flush();
+    for (sample of [null, { generated_at: stamp(-120000) }, { generated_at: stamp(-10000) }, { generated_at: stamp(120000) }]) {
+      await metrics.refresh();
+    }
+    sample = { generated_at: stamp(0), cpu_cores: 2 };
+    await metrics.refresh();
+    assert.deepEqual(seen.filter(([slug]) => slug === 'demo'), [['demo', 1, now - 5000], ['demo', 2, now]]);
+    assert.equal(seen.filter(([slug]) => slug === 'live').length, 6);
+    assert.deepEqual(errors, ['demo', 'demo', 'demo', 'demo']);
+  } finally { metrics.stop(); }
+});

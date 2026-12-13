@@ -6480,7 +6480,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const metrics = createMetricsController({
     intervalMs: 10000,
-    onMetrics: (slug, m) => {
+    onMetrics: (slug, m, capturedAt) => {
       // Keep the card live so one opened while an app was hibernating or
       // deploying reflects the transition (m.status is the live app-level status
       // from /metrics; m.deploying flags an executing deploy; m.replicas gives
@@ -6510,7 +6510,7 @@ document.addEventListener('DOMContentLoaded', () => {
           effective_worker_isolation: m.worker_isolation || detailApp.effective_worker_isolation,
         } : null;
         const autoscaleState = summariseAutoscale(liveApp, detailLastEnvelope);
-        renderDetailCapacity(document, m, detailApp?.replicas ?? 1, autoscaleState);
+        renderDetailCapacity(document, m, detailApp?.replicas ?? 1, autoscaleState, capturedAt);
         renderReplicasPanel(m);
         appDetailMount.onLiveMetrics?.(slug, m);
 

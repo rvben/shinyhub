@@ -4,6 +4,7 @@
 // is the renderer + the 10s liveness poll. All app/user-supplied text is set via
 // textContent / createElement, never innerHTML, so a malicious slug or crash
 // traceback can never inject markup.
+import { METRICS_MAX_AGE_MS, oldestMetricsCapture } from '../metrics-controller.js';
 import { buildOverviewWorkspace } from './overview-model.js';
 import { formatBytes, formatCoreCapacity, formatCoreCount } from './stat-format.js';
 import { updateCPUMeter } from './cpu-capacity.js';
@@ -18,6 +19,12 @@ const POLL_MS = 10000;
 const REQUEST_TIMEOUT_MS = 8000;
 // Keep navigation context only for this signed-in session, not across users.
 const overviewContexts = new WeakMap();
+
+function validMetrics(metrics) {
+  const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  return record(metrics) && Object.values(metrics).every((app) =>
+    record(app) && Array.isArray(app.replicas) && app.replicas.every(record));
+}
 
 export function mountOverview(ctx) {
   const view = document.getElementById('overview-view');
@@ -202,15 +209,19 @@ export function mountOverview(ctx) {
       // With no slug filter the endpoint resolves the caller's visible fleet.
       // This keeps large fleets out of request-line limits.
       const { response: resp, body: b } = await requestJSON('/api/apps/metrics');
-      if (!resp.ok) throw new Error('metrics request failed');
+      if (!resp.ok || !validMetrics(b?.metrics)) throw new Error('metrics request failed');
+      const captured = oldestMetricsCapture(b, Object.values(b.metrics));
+      if (lastMetricsSnapshot?.generatedAt && (captured == null || captured < Date.parse(lastMetricsSnapshot.generatedAt))) {
+        return { ...lastMetricsSnapshot, state: 'stale' };
+      }
       lastMetricsSnapshot = {
-        state: 'ready',
-        metrics: (b && b.metrics) || {},
-        generatedAt: (b && b.generated_at) || new Date().toISOString(),
+        state: captured != null && Date.now() - captured > METRICS_MAX_AGE_MS ? 'stale' : 'ready',
+        metrics: b.metrics,
+        generatedAt: captured == null ? null : new Date(captured).toISOString(),
         // The host block is the scale the fleet is measured against when no app
         // carries an enforced limit. Absent when the server could not size the
         // box, which the model reports as unknown rather than as a full one.
-        host: (b && b.host) || null,
+        host: b.host || null,
       };
       return lastMetricsSnapshot;
     } catch {
@@ -1441,7 +1452,7 @@ function hotspotLabel(item) {
 }
 
 function updatedText(res) {
-  if (!res.generatedAt) return res.state === 'unavailable' ? 'Not updated' : 'Waiting for data';
+  if (!res.generatedAt) return res.state === 'unavailable' || res.state === 'idle' ? 'Not updated' : 'Capture time unknown';
   const age = relativeAge(res.generatedAt);
   return res.state === 'stale' ? `Last updated ${age}` : `Updated ${age}`;
 }

@@ -104,3 +104,18 @@ test('sleeping and stopped apps do not claim the backend lacks resource monitori
     }
   } finally { dom.window.close(); }
 });
+
+test('undated readings stay distinct from both new captures and missing measurements', () => {
+  const doc = fixture().window.document;
+  seedDetailCapacity(doc, { replicas: 2 });
+  renderDetailCapacity(doc, metrics, 2, off, null);
+  const updated = doc.getElementById('app-detail-metrics-updated');
+  assert.equal(updated.textContent, 'Capture time unknown');
+  markDetailCapacityError(doc);
+  assert.equal(doc.querySelector('.app-detail-capacity').dataset.metricsState, 'stale');
+  const capture = 1720000000000;
+  renderDetailCapacity(doc, metrics, 2, off, capture);
+  assert.equal(updated.textContent, 'Updated ' + new Date(capture).toLocaleTimeString([], {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }));
+});

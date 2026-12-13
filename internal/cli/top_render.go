@@ -37,6 +37,7 @@ func parseTopSort(v string) (topSort, error) {
 // topMetrics is the subset of one app's GET /api/apps/metrics entry this view
 // reads.
 type topMetrics struct {
+	GeneratedAt      time.Time    `json:"generated_at"`
 	CPUCapacityCores *float64     `json:"cpu_capacity_cores"`
 	Status           string       `json:"status"`
 	DesiredStatus    string       `json:"desired_status"`
@@ -60,12 +61,12 @@ type topReplica struct {
 	Status                   string   `json:"status"`
 	PID                      *int     `json:"pid"`
 	CPUPercent               *float64 `json:"cpu_percent"`
-	RSSBytes                 int64    `json:"rss_bytes"`
+	RSSBytes                 *int64   `json:"rss_bytes"`
 	PSSBytes                 *int64   `json:"pss_bytes"`
 	USSBytes                 *int64   `json:"uss_bytes"`
 	SwapPSSBytes             *int64   `json:"swap_pss_bytes"`
 	MemoryAttributionPartial bool     `json:"memory_attribution_partial"`
-	Sessions                 int64    `json:"sessions"`
+	Sessions                 *int64   `json:"sessions"`
 	Tier                     string   `json:"tier"`
 	Provider                 string   `json:"provider"`
 	Reason                   string   `json:"reason"`
@@ -92,17 +93,18 @@ type topRow struct {
 	Replicas           int
 	MetricsUnavailable bool
 
-	CPUPercent     *float64
-	CPUPartial     bool
-	RSSBytes       *int64
-	RSSPartial     bool
-	PSSBytes       *int64
-	PSSPartial     bool
-	USSBytes       *int64
-	USSPartial     bool
-	SwapPSSBytes   *int64
-	SwapPSSPartial bool
-	Sessions       *int64
+	CPUPercent      *float64
+	CPUPartial      bool
+	RSSBytes        *int64
+	RSSPartial      bool
+	PSSBytes        *int64
+	PSSPartial      bool
+	USSBytes        *int64
+	USSPartial      bool
+	SwapPSSBytes    *int64
+	SwapPSSPartial  bool
+	Sessions        *int64
+	SessionsPartial bool
 	// Ceiling is the app's admission ceiling: how many sessions it will accept
 	// before rejecting with 503. 0 means uncapped.
 	Ceiling int
@@ -113,11 +115,8 @@ type topRow struct {
 
 // topRowFor folds one app's replicas into the single line the view shows.
 //
-// Only a running replica can contribute: a stopped one holds no memory and
-// burns no CPU, which is a measured zero rather than a gap. A running replica
-// that could not be sampled contributes nothing and sets the partial flag, so
-// the sum is reported as a floor. When no running replica reported at all the
-// figure is absent rather than zero.
+// Running replicas contribute CPU. Draining workers still hold memory
+// and serve sessions, so include them in those totals until they stop.
 func topRowFor(slug string, m topMetrics) topRow {
 	replicas := m.ReplicasDesired
 	if replicas <= 0 {
@@ -142,24 +141,35 @@ func topRowFor(slug string, m topMetrics) topRow {
 		pss, uss, swapPSS                int64
 		pssKnown, ussKnown, swapPSSKnown bool
 	)
-	for _, r := range m.Replicas {
-		// A negative session count is the proxy's "this slot is empty", not a
-		// reading of zero.
-		if r.Sessions >= 0 {
-			sessions += r.Sessions
+	for i := range row.ReplicaRows {
+		r := &row.ReplicaRows[i]
+		running := r.Status == "running"
+		live := running || r.Status == "draining"
+		// Keep the inspector and totals on the same set of valid readings.
+		// The proxy binds clients before a new or suspended worker is ready.
+		assigned := live || r.Status == "booting" || r.Status == "resuming"
+		if !assigned || r.Sessions != nil && *r.Sessions < 0 {
+			r.Sessions = nil
+		}
+		if !live || !r.MetricsAvailable {
+			r.CPUPercent = nil
+			r.RSSBytes, r.PSSBytes, r.USSBytes, r.SwapPSSBytes = nil, nil, nil, nil
+		}
+		if r.Sessions != nil {
+			sessions += *r.Sessions
 			sessKnown = true
+		} else if assigned {
+			row.SessionsPartial = true
 		}
-		if r.Status != "running" {
+		if !live {
 			continue
 		}
-		row.Running++
-		if !r.MetricsAvailable {
-			row.CPUPartial, row.RSSPartial = true, true
-			row.PSSPartial, row.USSPartial, row.SwapPSSPartial = true, true, true
-			continue
+		if r.RSSBytes != nil {
+			rss += *r.RSSBytes
+			rssKnown = true
+		} else {
+			row.RSSPartial = true
 		}
-		rss += r.RSSBytes
-		rssKnown = true
 		if r.PSSBytes != nil {
 			pss += *r.PSSBytes
 			pssKnown = true
@@ -181,6 +191,10 @@ func topRowFor(slug string, m topMetrics) topRow {
 		if r.MemoryAttributionPartial {
 			row.PSSPartial, row.USSPartial, row.SwapPSSPartial = true, true, true
 		}
+		if !running {
+			continue
+		}
+		row.Running++
 		if r.CPUPercent == nil {
 			row.CPUPartial = true
 			continue
@@ -188,8 +202,10 @@ func topRowFor(slug string, m topMetrics) topRow {
 		cpu += *r.CPUPercent
 		cpuKnown = true
 	}
-	if m.ReplicasRunning > row.Running {
-		row.Running = m.ReplicasRunning
+	if reported := max(m.ReplicasRunning, m.WorkersRunning); reported > row.Running {
+		row.Running = reported
+		row.CPUPartial, row.RSSPartial, row.SessionsPartial = true, true, true
+		row.PSSPartial, row.USSPartial, row.SwapPSSPartial = true, true, true
 	}
 
 	if cpuKnown {
@@ -229,16 +245,6 @@ func topCeiling(m topMetrics, replicas int) int {
 		return m.MaxWorkers * m.SessionsCap
 	}
 	return replicas * m.SessionsCap
-}
-
-// topRowsFrom builds one row per app. The result is in no particular order;
-// sortTopRows decides that.
-func topRowsFrom(metrics map[string]topMetrics) []topRow {
-	rows := make([]topRow, 0, len(metrics))
-	for slug, m := range metrics {
-		rows = append(rows, topRowFor(slug, m))
-	}
-	return rows
 }
 
 // sortTopRows orders rows by the chosen column, largest first for the measured
@@ -312,6 +318,7 @@ type topTotals struct {
 	SwapPSSBytes    *int64
 	SwapPSSPartial  bool
 	Sessions        *int64
+	SessionsPartial bool
 }
 
 func topTotalsFor(rows []topRow) topTotals {
@@ -358,6 +365,9 @@ func topTotalsFor(rows []topRow) topTotals {
 		}
 		// A running app that reported nothing is missing from the total just as
 		// surely as a half-reported one.
+		if r.SessionsPartial || (r.Running > 0 && r.Sessions == nil) {
+			t.SessionsPartial = true
+		}
 		if r.CPUPartial || (r.Running > 0 && r.CPUPercent == nil) {
 			t.CPUPartial = true
 		}
@@ -515,31 +525,31 @@ func topPercentText(s styler, v *float64, partial bool) string {
 	return topCPUText(s, v, partial) + "%"
 }
 
-// topSessionsSummary states the session count even when there is none to state.
-// Dropping the field would leave the summary silently shorter, which reads as a
-// server with nothing worth saying about sessions rather than one whose session
-// counts could not be read.
-func topSessionsSummary(t topTotals) string {
-	if t.Sessions == nil {
-		return "- sessions"
-	}
-	if *t.Sessions == 1 {
-		return "1 session"
-	}
-	return fmt.Sprintf("%d sessions", *t.Sessions)
-}
-
-// topSessionsText renders the live session count against the ceiling it is
-// heading for, so the number that predicts a 503 is on screen next to the one
-// that causes it.
-func topSessionsText(r topRow) string {
-	if r.Sessions == nil {
+func topSessionCount(s styler, count *int64, partial bool) string {
+	if count == nil {
 		return "-"
 	}
-	if r.Ceiling > 0 {
-		return fmt.Sprintf("%d/%d", *r.Sessions, r.Ceiling)
+	value := fmt.Sprint(*count)
+	if partial {
+		return topAtLeastMark(s) + value
 	}
-	return fmt.Sprintf("%d", *r.Sessions)
+	return value
+}
+
+func topSessionsSummary(s styler, t topTotals) string {
+	unit := " sessions"
+	if t.Sessions != nil && *t.Sessions == 1 {
+		unit = " session"
+	}
+	return topSessionCount(s, t.Sessions, t.SessionsPartial) + unit
+}
+
+func topSessionsText(s styler, r topRow) string {
+	count := topSessionCount(s, r.Sessions, r.SessionsPartial)
+	if r.Sessions != nil && r.Ceiling > 0 {
+		return fmt.Sprintf("%s/%d", count, r.Ceiling)
+	}
+	return count
 }
 
 // topSortLabel describes the order in the words the order is actually in, so
@@ -557,6 +567,13 @@ func topSortLabel(by topSort, reverse bool) string {
 	return string(by) + " high to low"
 }
 
+func (v topView) sampleTime() string {
+	if v.At.IsZero() {
+		return "sample time unavailable"
+	}
+	return "sampled " + v.At.Format("15:04:05")
+}
+
 // renderTop writes one complete frame. It emits plain lines terminated by "\n";
 // turning those into the escapes a repainting terminal needs is the live shell's
 // job, which keeps this function reproducible in a buffer.
@@ -564,7 +581,7 @@ func renderTop(w io.Writer, s styler, v topView) {
 	totals := topTotalsFor(v.Rows)
 
 	head := []string{
-		fmt.Sprintf("shinyhub top  %s  %s", s.dim(v.Host), s.dim("sampled "+v.At.Format("15:04:05"))),
+		fmt.Sprintf("shinyhub top  %s  %s", s.dim(v.Host), s.dim(v.sampleTime())),
 		s.dim(topSummary(s, totals, v)),
 		"",
 	}
@@ -577,9 +594,9 @@ func renderTop(w io.Writer, s styler, v topView) {
 	if line := topStatusLine(s, v); line != "" {
 		tail = append(tail, line)
 	}
-	if totals.CPUPartial || totals.RSSPartial || topAnyPartial(v.Rows) {
+	if totals.CPUPartial || totals.RSSPartial || (totals.SessionsPartial && totals.Sessions != nil) || topAnyPartial(v.Rows) {
 		tail = append(tail, s.dim(fmt.Sprintf(
-			"%s means at least: a running replica has not reported yet, so the real figure is higher",
+			"%s means at least: some readings are missing, so the total may be higher",
 			topAtLeastMark(s))))
 	}
 	tail = append(tail, s.dim(topFooter(v)))
@@ -599,9 +616,13 @@ func topTUIHeader(s styler, t topTotals, v topView) []string {
 	state := s.green("LIVE")
 	if v.Paused {
 		state = s.yellow("PAUSED")
+	} else if v.Age >= topStaleAfter(v) {
+		state = s.yellow("STALE")
+	} else if v.At.IsZero() {
+		state = s.yellow("UNKNOWN")
 	}
 	title := fmt.Sprintf("shinyhub top  %s", s.dim(v.Host))
-	clock := fmt.Sprintf("%s  sampled %s  every %s", state, v.At.Format("15:04:05"), v.Interval)
+	clock := fmt.Sprintf("%s  %s  every %s", state, v.sampleTime(), v.Interval)
 	lines := topTUIPair(title, clock, v.Width)
 
 	cpu := topMeter(s, "CPU", topFloat(t.CPUPercent), 100, topPercentText(s, t.CPUPercent, t.CPUPartial), 18, false)
@@ -616,7 +637,7 @@ func topTUIHeader(s styler, t topTotals, v topView) []string {
 
 	sessionValue := "-"
 	if t.Sessions != nil {
-		sessionValue = fmt.Sprintf("%d active", *t.Sessions)
+		sessionValue = topSessionCount(s, t.Sessions, t.SessionsPartial) + " active"
 	}
 	sessions := fmt.Sprintf("Sessions %-18s", sessionValue)
 	order := "Order    " + topSortLabel(v.Sort, v.Reverse)
@@ -699,7 +720,7 @@ func topSummary(s styler, t topTotals, v topView) string {
 		fmt.Sprintf("%d running", t.Running),
 		"cpu " + topPercentText(s, t.CPUPercent, t.CPUPartial),
 		"rss " + topRSSText(s, t.RSSBytes, t.RSSPartial),
-		topSessionsSummary(t),
+		topSessionsSummary(s, t),
 	}
 	if v.Live {
 		parts = append(parts, "every "+v.Interval.String())
@@ -740,6 +761,8 @@ func topStatusLine(s styler, v topView) string {
 		return s.failMark() + " " + s.red(v.Err+" · "+stale)
 	case v.Err != "":
 		return s.failMark() + " " + s.red(v.Err)
+	case stale != "" && !v.Live:
+		return s.dim(stale)
 	case stale != "":
 		return s.dim("waiting for a refresh · " + stale)
 	}
@@ -811,12 +834,12 @@ func topBody(s styler, v topView, overhead int) []string {
 	t := newTable("APP", "STATUS", "REPLICAS", "CPU%", "RSS", "SESSIONS").
 		alignRight(2, 3, 4, 5)
 	for _, r := range shown {
-		sessions := txt(topSessionsText(r))
+		sessions := txt(topSessionsText(s, r))
 		// At the ceiling the app is rejecting new sessions. The digits already
 		// say so (10/10); the color is emphasis on a fact that is legible
 		// without it.
 		if r.Sessions != nil && r.Ceiling > 0 && *r.Sessions >= int64(r.Ceiling) {
-			sessions = alertTxt(topSessionsText(r))
+			sessions = alertTxt(topSessionsText(s, r))
 		}
 		t.row(
 			txt(r.Slug),
@@ -962,13 +985,13 @@ func topTUIBody(s styler, v topView, overhead int) []string {
 			marker = ">"
 		}
 		status := statusTxt(r.Status)
-		sessions := txt(topSessionsText(r))
+		sessions := txt(topSessionsText(s, r))
 		if isSelected {
 			// An outer reverse-video run must not contain inner resets, or the
 			// selection would disappear halfway across the row.
 			status = txt(r.Status)
 		} else if r.Sessions != nil && r.Ceiling > 0 && *r.Sessions >= int64(r.Ceiling) {
-			sessions = alertTxt(topSessionsText(r))
+			sessions = alertTxt(topSessionsText(s, r))
 		}
 		markerCell := markTxt(marker)
 		if isSelected {
@@ -994,7 +1017,7 @@ func topTUIBody(s styler, v topView, overhead int) []string {
 
 func topInspector(s styler, r topRow) []string {
 	lines := []string{"", fmt.Sprintf("%s  %s · %d/%d replicas · sessions %s",
-		s.green(r.Slug), s.status(r.Status), r.Running, r.Replicas, topSessionsText(r))}
+		s.green(r.Slug), s.status(r.Status), r.Running, r.Replicas, topSessionsText(s, r))}
 	if len(r.ReplicaRows) == 0 {
 		return append(lines, s.dim("  No replicas reported."))
 	}
@@ -1011,9 +1034,9 @@ func topInspector(s styler, r topRow) []string {
 		}
 		placement := strings.Trim(replica.Tier+"/"+replica.Provider, "/")
 		t.row(txt(replica.Index), statusTxt(replica.Status), dimTxt(pid), txt(cpu),
-			txt(humanBytes(replica.RSSBytes)), txt(optionalBytes(replica.PSSBytes)),
+			txt(optionalBytes(replica.RSSBytes)), txt(optionalBytes(replica.PSSBytes)),
 			txt(optionalBytes(replica.USSBytes)), txt(optionalBytes(replica.SwapPSSBytes)),
-			txt(replica.Sessions), dimTxt(placement)).
+			txt(topSessionCount(s, replica.Sessions, false)), dimTxt(placement)).
 			note(replica.Reason)
 	}
 	var buf bytes.Buffer
@@ -1064,6 +1087,7 @@ func topItems(rows []topRow) []map[string]any {
 			"swap_pss_bytes":         r.SwapPSSBytes,
 			"swap_pss_bytes_partial": r.SwapPSSPartial,
 			"sessions":               r.Sessions,
+			"sessions_partial":       r.SessionsPartial,
 			"sessions_ceiling":       r.Ceiling,
 		})
 	}
@@ -1086,5 +1110,6 @@ func topTotalsMap(t topTotals) map[string]any {
 		"swap_pss_bytes":         t.SwapPSSBytes,
 		"swap_pss_bytes_partial": t.SwapPSSPartial,
 		"sessions":               t.Sessions,
+		"sessions_partial":       t.SessionsPartial,
 	}
 }

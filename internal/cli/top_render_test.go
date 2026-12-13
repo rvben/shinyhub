@@ -13,8 +13,8 @@ func f64(v float64) *float64 { return &v }
 // runningReplica is a replica that reported both figures successfully.
 func runningReplica(cpu float64, rss, sessions int64) topReplica {
 	return topReplica{
-		Status: "running", CPUPercent: f64(cpu), RSSBytes: rss,
-		Sessions: sessions, MetricsAvailable: true,
+		Status: "running", CPUPercent: f64(cpu), RSSBytes: i64(rss),
+		Sessions: i64(sessions), MetricsAvailable: true,
 	}
 }
 
@@ -32,7 +32,7 @@ func TestRenderTop_InteractiveViewLooksAndBehavesLikeAMonitor(t *testing.T) {
 		{Slug: "payments", Status: "running", Running: 1, Replicas: 2,
 			CPUPercent: f64(9), RSSBytes: i64(32 << 20), Sessions: i64(1), Ceiling: 10,
 			ReplicaRows: []topReplica{{Index: 0, Status: "running", PID: &pid,
-				CPUPercent: f64(9), RSSBytes: 32 << 20, Sessions: 1,
+				CPUPercent: f64(9), RSSBytes: i64(32 << 20), Sessions: i64(1),
 				Tier: "local", Provider: "native", MetricsAvailable: true}}},
 	}
 	out := renderToString(topView{
@@ -53,13 +53,41 @@ func TestRenderTop_InteractiveViewLooksAndBehavesLikeAMonitor(t *testing.T) {
 	}
 }
 
+func TestTopWorkerTransitions(t *testing.T) {
+	row := topRowFor("sales", topMetrics{WorkerIsolation: "grouped", Replicas: []topReplica{
+		runningReplica(5, 1024, 2),
+		{Status: "booting", Sessions: i64(1)},
+		{Status: "resuming", Sessions: i64(1)},
+		{Status: "draining", Sessions: i64(1), CPUPercent: f64(20), RSSBytes: i64(512), MetricsAvailable: true},
+	}})
+	if got := topSessionsText(styler{}, row); got != "5" {
+		t.Errorf("assigned sessions = %s, want 5", got)
+	}
+	if row.CPUPercent == nil || *row.CPUPercent != 5 || row.CPUPartial {
+		t.Error("CPU total should match the running worker's CPU")
+	}
+	if got := row.ReplicaRows[3].CPUPercent; got == nil || *got != 20 {
+		t.Error("missing the draining worker's CPU in the inspector")
+	}
+}
+
+func TestTopInspectorUnavailableReadings(t *testing.T) {
+	row := topRowFor("offline", topMetrics{Status: "running", Replicas: []topReplica{
+		{Status: "running", Sessions: i64(-1), MetricsAvailable: false, Provider: "remote"},
+	}})
+	out := renderToString(topView{Rows: []topRow{row}, Selected: row.Slug, Live: true, Keys: true, Inspect: true, Width: 120, Height: 30})
+	if !strings.Contains(out, "remote") || strings.Contains(out, "0B") || strings.Contains(out, "-1") {
+		t.Fatalf("unavailable replica readings:\n%s", out)
+	}
+}
+
 func TestRenderTop_InteractiveFilterInspectorAndHelp(t *testing.T) {
 	pid := 77
 	rows := []topRow{
 		{Slug: "other", Status: "stopped", Replicas: 1},
 		{Slug: "payments", Status: "running", Running: 1, Replicas: 1,
 			Sessions: i64(1), ReplicaRows: []topReplica{{Index: 0, Status: "running",
-				PID: &pid, CPUPercent: f64(3.5), RSSBytes: 4096, Sessions: 1,
+				PID: &pid, CPUPercent: f64(3.5), RSSBytes: i64(4096), Sessions: i64(1),
 				Tier: "edge", Provider: "remote", MetricsAvailable: true}}},
 	}
 	out := renderToString(topView{
@@ -137,7 +165,7 @@ func TestTopRow_StoppedReplicaIsNotAGap(t *testing.T) {
 		Status: "running",
 		Replicas: []topReplica{
 			runningReplica(10, 100, 1),
-			{Status: "stopped", Sessions: 0},
+			{Status: "stopped", Sessions: i64(0)},
 		},
 	})
 
@@ -160,7 +188,7 @@ func TestTopRow_UnsampledRunningReplicaMakesTheSumAFloor(t *testing.T) {
 		Status: "running",
 		Replicas: []topReplica{
 			runningReplica(10, 100, 1),
-			{Status: "running", Sessions: 1, MetricsAvailable: false},
+			{Status: "running", Sessions: i64(1), MetricsAvailable: false},
 		},
 	})
 
@@ -183,7 +211,7 @@ func TestTopRow_MissingRateDoesNotTaintMemory(t *testing.T) {
 	row := topRowFor("web", topMetrics{
 		Status: "running",
 		Replicas: []topReplica{
-			{Status: "running", CPUPercent: nil, RSSBytes: 400, Sessions: 0, MetricsAvailable: true},
+			{Status: "running", CPUPercent: nil, RSSBytes: i64(400), Sessions: i64(0), MetricsAvailable: true},
 		},
 	})
 
@@ -208,7 +236,7 @@ func TestTopRow_NothingMeasuredRendersAbsentNotZero(t *testing.T) {
 	row := topRowFor("web", topMetrics{
 		Status: "running",
 		Replicas: []topReplica{
-			{Status: "running", Sessions: -1, MetricsAvailable: false},
+			{Status: "running", Sessions: i64(-1), MetricsAvailable: false},
 		},
 	})
 
@@ -222,7 +250,7 @@ func TestTopRow_NothingMeasuredRendersAbsentNotZero(t *testing.T) {
 	if got := topCPUText(styler{}, row.CPUPercent, row.CPUPartial); got != "-" {
 		t.Errorf("cpu text = %q, want %q", got, "-")
 	}
-	if got := topSessionsText(row); got != "-" {
+	if got := topSessionsText(styler{}, row); got != "-" {
 		t.Errorf("sessions text = %q, want %q", got, "-")
 	}
 }
@@ -260,10 +288,10 @@ func TestTopCeiling_ElasticAndMultiplexAndUncapped(t *testing.T) {
 // connections, and says only the count when nothing will.
 func TestTopSessionsText_ShowsTheCeilingThatCausesA503(t *testing.T) {
 	n := int64(7)
-	if got := topSessionsText(topRow{Sessions: &n, Ceiling: 10}); got != "7/10" {
+	if got := topSessionsText(styler{}, topRow{Sessions: &n, Ceiling: 10}); got != "7/10" {
 		t.Errorf("got %q, want 7/10", got)
 	}
-	if got := topSessionsText(topRow{Sessions: &n}); got != "7" {
+	if got := topSessionsText(styler{}, topRow{Sessions: &n}); got != "7" {
 		t.Errorf("uncapped got %q, want 7", got)
 	}
 }

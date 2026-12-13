@@ -20,6 +20,7 @@ import (
 func newTopServer(t *testing.T, hits *int32) *httptest.Server {
 	t.Helper()
 	body := map[string]any{
+		"generated_at": time.Now().UTC(),
 		"metrics": map[string]any{
 			"busy": map[string]any{
 				"status":       "running",
@@ -175,6 +176,136 @@ func TestTop_JSONKeepsAbsentAndPartialApart(t *testing.T) {
 	if env.Totals["cpu_percent_partial"] != true {
 		t.Errorf("the fleet total is missing two running apps' contributions but is not "+
 			"marked as a floor: %v", env.Totals)
+	}
+}
+
+func TestTopPartialSessionsAndReplicaCoverage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"metrics":{
+			"mixed":{"status":"running","replicas":[
+				{"status":"running","metrics_available":true,"cpu_percent":2,"rss_bytes":1024,"sessions":3},
+				{"status":"running","metrics_available":true,"cpu_percent":0,"rss_bytes":null,"sessions":-1},
+				{"status":"stopped","sessions":12}]},
+			"unknown":{"status":"running","replicas":[{"status":"running","metrics_available":false}]},
+			"zero":{"status":"running","replicas":[{"status":"running","metrics_available":true,"cpu_percent":0,"sessions":0}]},
+			"workers":{"status":"running","workers_running":2,"replicas":[
+				{"status":"running","metrics_available":true,"cpu_percent":1,"rss_bytes":512,"sessions":1}]},
+			"drain":{"status":"running","replicas":[
+				{"status":"running","metrics_available":true,"cpu_percent":3,"rss_bytes":512,"sessions":1},
+				{"status":"draining","metrics_available":true,"cpu_percent":50,"rss_bytes":512,"sessions":2}]}
+		}}`))
+	}))
+	defer srv.Close()
+	out, err := runTopCLI(t, srv, "--output", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Items  []map[string]any
+		Totals map[string]any
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]map[string]any{"fleet": env.Totals}
+	for _, item := range env.Items {
+		rows[item["slug"].(string)] = item
+	}
+	for name, want := range map[string]map[string]any{
+		"mixed":   {"rss_bytes": 1024.0, "rss_bytes_partial": true, "cpu_percent_partial": false, "sessions": 3.0, "sessions_partial": true},
+		"zero":    {"rss_bytes": 0.0, "rss_bytes_partial": false, "sessions": 0.0, "sessions_partial": false},
+		"unknown": {"rss_bytes": nil, "sessions": nil},
+		"workers": {"cpu_percent_partial": true, "rss_bytes_partial": true, "sessions_partial": true},
+		"drain":   {"rss_bytes": 1024.0, "cpu_percent": 3.0, "sessions": 3.0},
+		"fleet":   {"sessions": 7.0, "sessions_partial": true, "rss_bytes": 2560.0, "rss_bytes_partial": true},
+	} {
+		for key, value := range want {
+			if got, ok := rows[name][key]; !ok || got != value {
+				t.Errorf("%s %s = %v, want %v", name, key, got, value)
+			}
+		}
+	}
+	table, err := runTopCLI(t, srv, "--output", "table")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(table, "≥7 sessions") || !strings.Contains(table, "≥3") {
+		t.Errorf("missing session lower bounds:\n%s", table)
+	}
+}
+
+func TestTopSnapshotTime(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       any
+	}{
+		{"oldest app", `{"generated_at":"2025-01-03T11:31:00Z","metrics":{"a":{"status":"idle","generated_at":"2025-01-03T11:30:01Z"},"b":{"status":"idle","generated_at":"2025-01-03T11:30:00Z"}}}`, "2025-01-03T11:30:00Z"},
+		{"batch only", `{"generated_at":"2025-01-03T11:30:00Z","metrics":{}}`, "2025-01-03T11:30:00Z"},
+		{"no timestamp", `{"metrics":{}}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			out, err := runTopCLI(t, srv, "--output", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := doc["captured_at"]; !ok || got != tc.want {
+				t.Errorf("captured_at = %v, want %v", got, tc.want)
+			}
+			table, err := runTopCLI(t, srv, "--output", "table")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "sample time unavailable"
+			if tc.want != nil {
+				want = "old"
+			}
+			if !strings.Contains(table, want) {
+				t.Errorf("missing %q in %s", want, table)
+			}
+		})
+	}
+}
+
+func TestTopRejectsIncompleteSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		name, body      string
+		fallback, short bool
+	}{
+		{"missing metrics", `{}`, false, false},
+		{"null metrics", `{"metrics":null}`, false, false},
+		{"null app", `{"metrics":{"demo":null}}`, false, false},
+		{"future batch", `{"metrics":{},"generated_at":"2999-01-01T12:00:00Z"}`, false, false},
+		{"future app", `{"metrics":{"demo":{"status":"idle","generated_at":"2999-01-01T12:00:00Z"}}}`, false, false},
+		{"short metrics read", `{"metrics":{}}`, false, true},
+		{"missing catalog", `{}`, true, false},
+		{"null catalog", `{"items":null}`, true, false},
+		{"partial catalog", `{"items":[{"slug":"demo","status":"running"}],"total":2}`, true, false},
+		{"short catalog read", `{"items":[]}`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.fallback && r.URL.Path == "/api/apps/metrics" {
+					http.Error(w, "unavailable", http.StatusBadGateway)
+					return
+				}
+				if tc.short {
+					w.Header().Set("Content-Length", fmt.Sprint(len(tc.body)+1))
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			if out, err := runTopCLI(t, srv, "--output", "json"); err == nil {
+				t.Fatalf("incomplete snapshot reported success: %s", out)
+			}
+		})
 	}
 }
 

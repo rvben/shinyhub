@@ -383,11 +383,12 @@ function newPressureMetric(kind) {
 }
 
 function runningReplicasFor(app, metrics) {
+  // The catalog and live poll can straddle a resize. Neither running count
+  // can be discarded when checking whether all measurements are present.
+  const reported = Math.max(0, ...[app.replicas_running, app.workers_running,
+    metrics?.replicas_running, metrics?.workers_running].filter(Number.isSafeInteger));
   if (metrics && Array.isArray(metrics.replicas) && metrics.replicas.length > 0) {
     const running = metrics.replicas.filter((replica) => isRunning(replica.status));
-    // Sampling can mark a replica stopped when its measurement fails. Retain
-    // missing observations while the app list still reports running replicas.
-    const reported = Number(app.replicas_running) || Number(app.workers_running) || 0;
     const expected = Math.max(running.length, reported > 0 ? reported : isRunning(app.status)
       ? Math.max(1, Number(app.replicas) || metrics.replicas.length) : 0);
     const missing = metrics.replicas.filter((replica) => !isRunning(replica.status));
@@ -398,11 +399,12 @@ function runningReplicasFor(app, metrics) {
     }
     return running.concat(placeholders);
   }
-  const reported = Number(app.replicas_running) || Number(app.workers_running) || 0;
   if (!reported && !isRunning(metrics && metrics.status) && !isRunning(app.status)) return [];
-  const count = Math.max(1, reported || Number(metrics && metrics.replicas_running) || Number(app.replicas) || 1);
+  const count = Math.max(1, reported || Number(app.replicas) || 1);
   return Array.from({ length: count }, (_, index) => {
-    if (count !== 1 || !metrics) return { index, status: 'running', metrics_available: false };
+    if (count !== 1 || !metrics || Array.isArray(metrics.replicas)) {
+      return { index, status: 'running', metrics_available: false };
+    }
     return {
       ...metrics,
       index,
@@ -523,12 +525,12 @@ function collectAppPressure(app, replicas, metric, hotspots) {
 
 function replicaFacts(app, replica, kind) {
   const available = replica.metrics_available === true;
-  const cpu = Number(replica.cpu_percent);
-  const rss = Number(replica.rss_bytes);
-  const observed = kind === 'cpu'
-    ? available && replica.cpu_percent != null && Number.isFinite(cpu)
-    : available && replica.rss_bytes != null && Number.isFinite(rss) && rss >= 0;
-  const used = observed ? (kind === 'cpu' ? Math.max(0, cpu) : rss) : 0;
+  // The API omits zero RSS on successful replica samples. Explicit null
+  // still means there is no measurement.
+  const rss = available && replica.rss_bytes === undefined ? 0 : replica.rss_bytes;
+  const value = kind === 'cpu' ? replica.cpu_percent : rss;
+  const observed = available && Number.isFinite(value) && value >= 0;
+  const used = observed ? value : 0;
   const limitKey = kind === 'cpu' ? 'effective_cpu_quota_percent' : 'effective_memory_limit_mb';
   const appLimit = app[limitKey];
   const rawLimit = replica[limitKey] ?? appLimit;

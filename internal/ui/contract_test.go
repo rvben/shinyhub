@@ -3718,7 +3718,9 @@ func TestAppCardFactsStayOperational(t *testing.T) {
 // (sparklinePoints, headerStats, metricsText, buildOverviewModel) are unit-tested
 // against real nulls in internal/ui/jstests/.
 func TestAbsentCPURateRendersAsUnknown(t *testing.T) {
-	assertContains(t, "views/overview-model.js", "replica.cpu_percent != null",
+	assertContains(t, "views/overview-model.js", "kind === 'cpu' ? replica.cpu_percent : rss",
+		"the Overview must pass an absent CPU rate to the observation check without coercion")
+	assertContains(t, "views/overview-model.js", "const observed = available && Number.isFinite(value) && value >= 0",
 		"the Overview allocation model must exclude an absent CPU rate instead of treating it as 0%")
 	assertContains(t, "views/replica-display.js", "Number.isFinite(replica.cpu_percent)",
 		"a replica's CPU cell must reject null and nonfinite rates instead of showing idle")

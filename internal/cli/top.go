@@ -124,9 +124,14 @@ func runTop(cmd *cobra.Command, f *topFlags) error {
 // or one table for a pipe or a terminal that cannot repaint.
 func renderTopOnce(cmd *cobra.Command, f *topFlags, format outputFormat,
 	host string, p topPoll, by topSort) error {
+	var capturedAt *time.Time
+	if !p.at.IsZero() {
+		utc := p.at.UTC()
+		capturedAt = &utc
+	}
 	extra := map[string]any{
 		"host":        host,
-		"captured_at": p.at.UTC().Format(time.RFC3339),
+		"captured_at": capturedAt,
 		"totals":      topTotalsMap(topTotalsFor(p.rows)),
 	}
 	return renderListTo(cmd.OutOrStdout(), cmd.ErrOrStderr(), format, &f.listFlags,
@@ -135,12 +140,14 @@ func renderTopOnce(cmd *cobra.Command, f *topFlags, format outputFormat,
 			// maps: --fields shapes the JSON document, and applying it here would
 			// blank columns of a fixed layout rather than narrow it.
 			renderTop(w, stylerFor(w), topView{
-				Host:   host,
-				At:     p.at,
-				Rows:   p.rows,
-				Limit:  f.limit,
-				Offset: f.offset,
-				Sort:   by,
+				Host:     host,
+				At:       p.at,
+				Age:      p.age(),
+				Interval: f.interval,
+				Rows:     p.rows,
+				Limit:    f.limit,
+				Offset:   f.offset,
+				Sort:     by,
 			})
 		})
 }
@@ -170,47 +177,96 @@ func topWindowOf(rows []topRow, limit, offset int) []topRow {
 // time, so a frame drawn from a sample taken thirty seconds ago says so instead
 // of wearing the current clock.
 type topPoll struct {
-	rows []topRow
-	at   time.Time
-	err  error
+	rows     []topRow
+	at       time.Time
+	received time.Time
+	err      error
 }
 
-// pollTopRows is fetchTopRows stamped with the moment its answer arrived.
-func pollTopRows(cfg *cliConfig) topPoll {
-	rows, err := fetchTopRows(cfg)
-	return topPoll{rows: rows, at: time.Now(), err: err}
+// Successful replica samples omit rss_bytes for a measured zero. An explicit
+// null overrides that default, and a failed sample has no RSS reading.
+func (r *topReplica) UnmarshalJSON(data []byte) error {
+	type wire topReplica
+	v := wire{RSSBytes: new(int64)}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v.Status == "" {
+		return errors.New("missing replica status")
+	}
+	if !v.MetricsAvailable {
+		v.RSSBytes = nil
+	}
+	*r = topReplica(v)
+	return nil
 }
 
-// fetchTopRows reads every app the caller may see in one request. The dashboard
+func (p topPoll) age() time.Duration {
+	// Elapsed time since receipt is a floor even if the server clock is ahead.
+	if p.at.IsZero() || p.at.After(p.received) {
+		return time.Since(p.received)
+	}
+	return time.Since(p.at)
+}
+
+// pollTopRows reads every app the caller may see in one request. The dashboard
 // poll uses the same endpoint, so the live view costs the server no more than a
 // browser tab left open on it.
-func fetchTopRows(cfg *cliConfig) ([]topRow, error) {
+func pollTopRows(cfg *cliConfig) topPoll {
 	req, err := http.NewRequest("GET", cfg.Host+"/api/apps/metrics", nil)
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return topPoll{err: fmt.Errorf("build request: %w", err)}
 	}
 	req.Header.Set("Authorization", authHeader(cfg.Token))
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return topPoll{err: err}
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, readErr := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
 		metricsErr := httpError(cfg.Token, "app metrics", resp, body)
 		rows, fallbackErr := fetchTopRowsFromAppList(cfg)
 		if fallbackErr == nil {
-			return rows, nil
+			return topPoll{rows: rows, received: time.Now()}
 		}
-		return nil, fmt.Errorf("%w; app-list fallback also failed: %v", metricsErr, fallbackErr)
+		return topPoll{err: fmt.Errorf("%w; app-list fallback also failed: %v", metricsErr, fallbackErr)}
+	}
+	if readErr != nil {
+		return topPoll{err: fmt.Errorf("read app metrics: %w", readErr)}
 	}
 	var env struct {
-		Metrics map[string]topMetrics `json:"metrics"`
+		GeneratedAt time.Time             `json:"generated_at"`
+		Metrics     map[string]topMetrics `json:"metrics"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
+		return topPoll{err: fmt.Errorf("decode response: %w", err)}
 	}
-	return topRowsFrom(env.Metrics), nil
+	if env.Metrics == nil {
+		return topPoll{err: errors.New("app metrics response is missing metrics")}
+	}
+	// A batch is timestamped after collection. The oldest app captures how
+	// far behind the readings in the fleet totals can be.
+	at := env.GeneratedAt
+	received := time.Now()
+	latest := received.Add(time.Minute)
+	if at.After(latest) {
+		return topPoll{err: errors.New("metrics capture time is in the future")}
+	}
+	rows := make([]topRow, 0, len(env.Metrics))
+	for slug, m := range env.Metrics {
+		if slug == "" || m.Status == "" {
+			return topPoll{err: errors.New("incomplete app in metrics response")}
+		}
+		if m.GeneratedAt.After(latest) {
+			return topPoll{err: errors.New("app capture time is in the future")}
+		}
+		if !m.GeneratedAt.IsZero() && (at.IsZero() || m.GeneratedAt.Before(at)) {
+			at = m.GeneratedAt
+		}
+		rows = append(rows, topRowFor(slug, m))
+	}
+	return topPoll{rows: rows, at: at.Local(), received: received}
 }
 
 // fetchTopRowsFromAppList degrades a metrics outage to an explicit partial
@@ -220,21 +276,15 @@ func fetchTopRows(cfg *cliConfig) ([]topRow, error) {
 func fetchTopRowsFromAppList(cfg *cliConfig) ([]topRow, error) {
 	// Explicit limits are capped by the server. Sorting, filtering and totals
 	// need the full visible catalog before the local display window is applied.
-	req, err := http.NewRequest("GET", cfg.Host+"/api/apps", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build app-list fallback request: %w", err)
-	}
-	req.Header.Set("Authorization", authHeader(cfg.Token))
-	resp, err := httpClient.Do(req)
+	resp, err := doAPI(cfg, apiCall{Method: "GET", Path: "/api/apps", Op: "list apps"})
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return nil, httpError(cfg.Token, "list apps", resp, body)
+	if resp.BodyErr != nil {
+		return nil, fmt.Errorf("read app-list fallback: %w", resp.BodyErr)
 	}
 	var env struct {
+		Total *int `json:"total"`
 		Items []struct {
 			Slug            string `json:"slug"`
 			Status          string `json:"status"`
@@ -244,11 +294,17 @@ func fetchTopRowsFromAppList(cfg *cliConfig) ([]topRow, error) {
 			SessionsCeiling int    `json:"sessions_ceiling"`
 		} `json:"items"`
 	}
-	if err := json.Unmarshal(body, &env); err != nil {
+	if err := json.Unmarshal(resp.Body, &env); err != nil {
 		return nil, fmt.Errorf("decode app-list fallback: %w", err)
+	}
+	if env.Items == nil || (env.Total != nil && *env.Total != len(env.Items)) {
+		return nil, errors.New("incomplete app-list fallback")
 	}
 	rows := make([]topRow, 0, len(env.Items))
 	for _, app := range env.Items {
+		if app.Slug == "" || app.Status == "" {
+			return nil, errors.New("incomplete app in app-list fallback")
+		}
 		rows = append(rows, topRow{
 			Slug: app.Slug, Status: app.Status, Replicas: app.Replicas,
 			Running: app.ReplicasRunning, Workers: app.WorkersRunning,
@@ -613,7 +669,7 @@ func runTopLive(cmd *cobra.Command, out *os.File, cfg *cliConfig, f *topFlags,
 			Width:     width,
 			Height:    height,
 			Err:       lastErr,
-			Age:       time.Since(shown.at),
+			Age:       shown.age(),
 			Selected:  state.selected,
 			Filter:    state.filter,
 			Filtering: state.filtering,

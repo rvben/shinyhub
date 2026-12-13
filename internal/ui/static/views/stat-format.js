@@ -58,6 +58,7 @@ export function aggregateMetrics(m) {
   let memoryAvailable = true;
   let metricsTransient = false;
   let liveCount = 0;
+  let sessionSlots = 0;
   let sessionsAvailable = true;
   if (replicas !== null) {
     for (const r of replicas) {
@@ -68,6 +69,12 @@ export function aggregateMetrics(m) {
       // still carries are stale.
       const isLive = isRunning || !!(r && r.status === 'draining');
       if (isRunning) runningCount++;
+      // The proxy binds clients before a new or suspended worker is ready.
+      if (isLive || r?.status === 'booting' || r?.status === 'resuming') {
+        sessionSlots++;
+        if (Number.isSafeInteger(r.sessions) && r.sessions >= 0) sessions += r.sessions;
+        else sessionsAvailable = false;
+      }
       if (!isLive) continue;
       liveCount++;
       if (r.metrics_available === false && r.pid > 0) metricsTransient = true;
@@ -86,9 +93,8 @@ export function aggregateMetrics(m) {
         || r.rss_bytes === undefined && r.metrics_available === true;
       if (r.metrics_available === false || !memoryMeasured) memoryAvailable = false;
       else rss += r.rss_bytes || 0;
-      if (Number.isFinite(r.sessions) && r.sessions >= 0) sessions += r.sessions;
-      else sessionsAvailable = false;
     }
+    if (sessionSlots === 0) sessionsAvailable = false;
   } else {
     cpuAvailable = Number.isFinite(m?.cpu_percent) && m.cpu_percent >= 0;
     cpu = Number(m && m.cpu_percent) || 0;
@@ -101,17 +107,20 @@ export function aggregateMetrics(m) {
   }
   if (runningCount === 0) cpuAvailable = false;
   if (replicas !== null && liveCount === 0) memoryAvailable = false;
+  const reported = Math.max(0, ...[m?.replicas_running, m?.workers_running].filter(Number.isSafeInteger));
+  const missingRows = replicas !== null && reported > runningCount;
   return {
     running,
     metricsAvailable,
     metricsTransient,
-    memoryAvailable,
+    memoryAvailable: memoryAvailable && !missingRows,
+    missingRows,
     cpu,
-    cpuAvailable,
+    cpuAvailable: cpuAvailable && !missingRows,
     rss,
     sessions,
-    sessionsAvailable,
-    runningCount,
+    sessionsAvailable: sessionsAvailable && !missingRows,
+    runningCount: Math.max(reported, runningCount),
     replicaCount: replicas ? replicas.length : running ? 1 : 0,
   };
 }
@@ -136,7 +145,7 @@ export function headerStats(m, configured) {
   const host = Number(m?.cpu_host_cores);
   const explicitCores = m != null && Object.hasOwn(m, 'cpu_cores');
   const used = explicitCores ? m.cpu_cores : cpu / 100;
-  const cpuAvailable = metricsAvailable && (explicitCores ? Number.isFinite(used) && used >= 0 : agg.cpuAvailable);
+  const cpuAvailable = metricsAvailable && !agg.missingRows && (explicitCores ? Number.isFinite(used) && used >= 0 : agg.cpuAvailable);
   const hasCPU = running && metricsAvailable && cpuAvailable;
   const hasCapacity = Number.isFinite(capacity) && capacity > 0;
   const fraction = hasCPU && hasCapacity ? used / capacity : null;

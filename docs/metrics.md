@@ -17,11 +17,31 @@ populate its API, dashboard, autoscaling decisions, or durable usage reports.
 Historical peak concurrency in the Usage tab is calculated and retained by
 ShinyHub itself.
 
+## Reading live metrics
+
+`shinyhub top --json` uses the oldest reported app or batch timestamp for
+`captured_at`. A missing timestamp produces `null`. If the metrics endpoint
+returns an HTTP error, the CLI can still list apps with `metrics_unavailable`
+set to `true`. A malformed response fails the refresh. An empty metrics map is
+a valid empty fleet.
+
+The CLI marks incomplete totals with `≥` and sets the corresponding
+`*_partial` flag in JSON. For example, `sessions: 3` with
+`sessions_partial: true` means at least three clients are assigned. When no
+count is available, `sessions` is `null`. Session counts include clients
+assigned to booting, resuming and draining workers. CPU totals cover running
+replicas. Memory totals in the CLI and app header also include draining workers.
+
+The dashboard treats readings older than one minute as stale. If a refresh
+fails, it labels the last known measurements and offers a retry. The app header
+leaves incomplete readings blank with a dash.
+
 ## Memory measurement
 
-The live app metrics API always reports RSS for a PID-backed replica. Native
-Linux replicas also report three nullable attribution counters read from
-`/proc/<pid>/smaps_rollup` and summed across the replica's process group:
+For a successful replica sample (`metrics_available: true`), the live API
+omits `rss_bytes` when the measured value is zero. A failed sample has no RSS
+reading. Native Linux replicas also report three nullable attribution counters
+read from `/proc/<pid>/smaps_rollup` and summed across the replica's process group.
 
 | Field | Meaning | Operator use |
 |---|---|---|
@@ -30,12 +50,12 @@ Linux replicas also report three nullable attribution counters read from
 | `uss_bytes` | Private clean, dirty, and private huge pages. | Memory that should be reclaimed when the replica exits. |
 | `swap_pss_bytes` | Swapped pages divided proportionally among sharers. | Detect attributed swap use without double-counting. |
 
-The fields are `null` on unsupported hosts and remote/PID-less backends. If a
+The attribution fields are `null` on unsupported hosts and remote/PID-less backends. If a
 process exits or its rollup cannot be read while the process group is sampled,
 `memory_attribution_partial` is true and the non-null counters are lower bounds.
-`shinyhub top --json` sums the attribution fields across running replicas and
-preserves the same `*_partial` distinction. The dashboard keeps RSS labelled as
-Memory and shows PSS separately; the CLI replica inspector exposes all four.
+`shinyhub top --json` sums the attribution fields across running and draining
+replicas and preserves the same `*_partial` distinction. The dashboard labels
+RSS as Memory and shows PSS separately. The CLI replica inspector exposes all four.
 
 PSS is for attribution, not enforcement or admission. Per-replica limits remain
 cgroup/container limits, and the elastic-worker safety floor remains host

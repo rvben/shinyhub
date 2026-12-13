@@ -42,12 +42,13 @@ export function seedDetailCapacity(doc, app) {
   doc.getElementById('app-detail-metrics-updated').hidden = true;
 }
 
-export function renderDetailCapacity(doc, metrics, configured, autoscale, now = Date.now()) {
+export function renderDetailCapacity(doc, metrics, configured, autoscale, capturedAt) {
   const surface = doc.querySelector('.app-detail-capacity');
   const stats = headerStats(metrics, configured);
   if (!surface) return stats;
   surface.dataset.metricsState = 'current';
-  surface.dataset.measuredAt = String(now);
+  if (capturedAt == null) delete surface.dataset.measuredAt;
+  else surface.dataset.measuredAt = String(capturedAt);
   doc.querySelector('.app-detail-stats')?.classList.remove('is-stale');
   const retry = doc.getElementById('app-detail-metrics-retry');
   const retryFocused = doc.activeElement === retry || retry.dataset.restoreFocus === 'true';
@@ -56,7 +57,8 @@ export function renderDetailCapacity(doc, metrics, configured, autoscale, now = 
   retry.hidden = true;
   const updated = doc.getElementById('app-detail-metrics-updated');
   updated.hidden = false;
-  updated.textContent = `Updated ${new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+  updated.textContent = capturedAt == null ? 'Capture time unknown'
+    : `Updated ${new Date(capturedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
   const unavailableNote = 'Live CPU and memory measurements are unavailable on this backend. Check host or provider monitoring.';
   for (const [id, value] of [['cpu', stats.cpu], ['ram', stats.ram], ['sessions', stats.sessions], ['replicas', String(stats.runningCount)]]) {
     write(doc, `app-detail-${id}`, value);
@@ -94,7 +96,7 @@ export function renderDetailCapacity(doc, metrics, configured, autoscale, now = 
 export function markDetailCapacityError(doc) {
   const surface = doc.querySelector('.app-detail-capacity');
   if (!surface) return;
-  const measured = !!surface.dataset.measuredAt;
+  const measured = ['current', 'stale'].includes(surface.dataset.metricsState);
   surface.dataset.metricsState = measured ? 'stale' : 'unavailable';
   doc.querySelector('.app-detail-stats')?.classList.add('is-stale');
   write(doc, 'app-detail-metrics-message', measured

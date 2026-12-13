@@ -273,3 +273,20 @@ test('memory totals remain unknown until every live process has a usable sample'
   assert.equal(recovered.metricsTransient, false);
   assert.equal(headerStats({ status: 'running', metrics_available: false, pid: 12 }, 1).ram, '—');
 });
+
+test('reported running workers without rows make the header readings incomplete', () => {
+  const running = { status: 'running', metrics_available: true, cpu_percent: 5, rss_bytes: 4096, sessions: 2 };
+  for (const counts of [{ replicas_running: 2 }, { workers_running: 2, worker_isolation: 'grouped' }]) {
+    const stats = headerStats({ status: 'running', ...counts, replicas: [running] }, 2);
+    assert.deepEqual([stats.cpu, stats.ram, stats.sessions, stats.runningCount], ['—', '—', '—', 2]);
+  }
+});
+
+test('elastic sessions include assigned clients while their workers start or resume', () => {
+  const stats = headerStats({ status: 'running', worker_isolation: 'grouped', replicas: [
+    { status: 'running', sessions: 2 }, { status: 'booting', sessions: 1 },
+    { status: 'resuming', sessions: 1 }, { status: 'draining', sessions: 1 },
+    { status: 'stopped', sessions: 8 },
+  ] }, 1);
+  assert.equal(stats.sessions, '5');
+});

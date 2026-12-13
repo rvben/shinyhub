@@ -131,6 +131,78 @@ async function eventually(predicate) {
   assert.fail('condition was not reached');
 }
 
+function mountReadings() {
+  const app = { slug: 'forecast', status: 'running', replicas_running: 1 };
+  let batch;
+  return async (next) => {
+    batch = next;
+    const previous = document.querySelector('.ov-resources');
+    if (previous) poll();
+    else mounted = mountOverview(context(async (path) => ({
+      ok: true, status: 200, json: async () => path === '/api/apps' ? { items: [app] }
+        : path === '/api/apps/metrics' ? batch : { history: {} },
+    })));
+    await eventually(() => document.querySelector('.ov-resources') !== previous);
+    return document.querySelector('.ov-resources').textContent;
+  };
+}
+
+function reading(mb) {
+  return { generated_at: new Date().toISOString(), metrics: { forecast: { replicas: [{
+    index: 0, status: 'running', metrics_available: true, cpu_percent: 5, rss_bytes: mb * 1024 * 1024,
+    effective_cpu_quota_percent: 0, effective_memory_limit_mb: 0,
+  }] } } };
+}
+
+test('Overview rejects malformed successful metrics responses and retains the last valid snapshot', async () => {
+  const show = mountReadings();
+  assert.match(await show({}), /Metrics unavailable/);
+  assert.match(await show(reading(128)), /128 MB/);
+  for (const metrics of [undefined, null, [], { forecast: null }, { forecast: { replicas: [null] } }]) {
+    const text = await show({ generated_at: new Date().toISOString(), metrics });
+    assert.match(text, /Last reported app usage/);
+    assert.match(text, /128 MB/);
+  }
+  const recovered = await show(reading(256));
+  assert.match(recovered, /256 MB/);
+  assert.doesNotMatch(recovered, /Last reported app usage/);
+});
+
+test('Overview never substitutes the arrival time for a missing capture time', async () => {
+  const show = mountReadings();
+  const legacy = reading(64);
+  delete legacy.generated_at;
+  const first = await show(legacy);
+  assert.match(first, /64 MB/);
+  assert.match(first, /Capture time unknown/);
+  assert.match(await show(reading(128)), /Updated just now/);
+  const future = new Date(Date.now() + 120000).toISOString();
+  for (const batch of [legacy, { ...legacy, generated_at: 'invalid' }, { ...legacy, generated_at: future }]) {
+    const text = await show(batch);
+    assert.match(text, /Last reported app usage/);
+    assert.match(text, /128 MB/);
+  }
+  assert.match(await show(reading(256)), /256 MB/);
+});
+
+test('Overview uses the oldest capture and keeps a newer snapshot through a delayed response', async () => {
+  const show = mountReadings();
+  const old = new Date(Date.now() - 120000).toISOString();
+  const delayed = reading(64);
+  delayed.metrics.forecast.generated_at = old;
+  const first = await show(delayed);
+  assert.match(first, /Last updated 2m ago/);
+  assert.match(first, /Last reported app usage/);
+  assert.match(first, /64 MB/);
+  assert.match(await show(reading(128)), /128 MB/);
+  const previous = await show({ ...reading(96), generated_at: old });
+  assert.match(previous, /Last reported app usage/);
+  assert.match(previous, /128 MB/);
+  const recovered = await show(reading(256));
+  assert.match(recovered, /256 MB/);
+  assert.doesNotMatch(recovered, /Last reported app usage/);
+});
+
 test('a slow Overview load cannot overlap with the next poll', async () => {
   const first = deferred();
   const calls = [];
