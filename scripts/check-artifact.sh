@@ -17,6 +17,17 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Go stamps untracked build outputs into the binary as vcs.modified=true.
+# GoReleaser writes its config and the dashboard archive before compilation.
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  for output in dist/config.yaml internal/ui/tmp/static.zip; do
+    if ! git check-ignore -q -- "$output"; then
+      echo "Release output $output must be ignored so clean builds keep a clean VCS stamp" >&2
+      exit 1
+    fi
+  done
+fi
+
 # Match setup-go's go-version-file, even on hosts with newer Go.
 GOTOOLCHAIN=$(awk '
   $1 == "go" { version = $2 }

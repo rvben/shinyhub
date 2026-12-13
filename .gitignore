@@ -38,6 +38,9 @@ node_modules/
 *.db-shm
 *.db-wal
 
+# GoReleaser writes metadata here before Go records the working tree state.
+/dist/
+
 # PyPI wheel build artifacts
 /packaging/python/src/shinyhub/_binary/shinyhub
 /packaging/python/dist/
