@@ -938,7 +938,7 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
-	app, ok := s.requireManageApp(w, r, slug)
+	authorized, ok := s.requireManageApp(w, r, slug)
 	if !ok {
 		return
 	}
@@ -1236,6 +1236,19 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		newManagedBy, setManagedBy = v, true
 	}
 
+	// Read the body before taking the lock so a slow upload cannot stall
+	// deployments. Merge and validate against the locked row: a deployment
+	// or another PATCH can change omitted settings during the upload.
+	releaseSettings := s.acquireDeployLock(slug)
+	defer releaseSettings()
+	app, ok := s.rereadAuthorizedApp(w, r, slug, authorized.ID)
+	if !ok {
+		return
+	}
+	if checkAppPreconditions(w, r, app) {
+		return
+	}
+
 	if rawVal, present := raw["autoscale"]; present {
 		var patch struct {
 			Enabled     *bool    `json:"enabled"`
@@ -1515,18 +1528,6 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Serialize the settings commit with rollout and fence lifecycle-affecting
-	// changes across the gaps between repair attempts. Cosmetic/access metadata
-	// remains editable while repair is pending.
-	releaseSettings := s.acquireDeployLock(slug)
-	defer releaseSettings()
-	app, ok = s.rereadAuthorizedApp(w, r, slug, app.ID)
-	if !ok {
-		return
-	}
-	if checkAppPreconditions(w, r, app) {
-		return
-	}
 	// An unchanged public declaration may survive deny policy, but judge that
 	// against the locked row so a queued request cannot undo a revocation.
 	if setAvailability && newAvailability == "public" && s.cfg.Server.AppAvailabilityOptIn != "allow" && app.Availability != "public" {

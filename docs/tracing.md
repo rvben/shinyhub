@@ -566,11 +566,11 @@ no client is watching.
       it one at a time, each boot its own standalone `deploy.replica`. Only
       the disruptive capacity-fallback restart mentioned above opens a
       `deploy.run`.
-  - Regardless of which span parents a deploy or replica boot, the
-    background work itself never observes the triggering request's
-    cancellation or deadline - only its place in the trace. A client
-    disconnecting mid-deploy does not cut the deploy short; it only stops
-    that one client from seeing the outcome.
+  - Upload and admission checks can stop if the client disconnects.
+    Once the deploy runner starts, it inherits the request's trace
+    parent without inheriting its cancellation or deadline. Disconnecting
+    during a replica readiness check can leave the client unaware of a
+    successful deployment. Check the serving version before retrying.
 - Every exported span carries a resource identifying the instance
   (`service.name`, `service.version`, `service.instance.id`, plus any
   `tracing.resource_attributes`; see [Multiple instances, one
