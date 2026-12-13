@@ -80,18 +80,7 @@ func TestWarmShrink_SuspendsWhenSnapshotter(t *testing.T) {
 func TestWarmExpand_ThawsSuspendedAndColdBootsStopped(t *testing.T) {
 	srv, app, rt := newWarmExpandServer(t, "demo", 3, []int{1, 2}, nil)
 
-	deps, err := srv.store.ListDeployments(app.ID)
-	if err != nil || len(deps) == 0 {
-		t.Fatal("no deployments")
-	}
-	depID := deps[0].ID
-	// Re-mark index 1 as suspended/warm (frozen); index 2 stays stopped/warm (cold).
-	pid, port := 1001, 9001
-	if err := srv.store.UpsertReplica(db.UpsertReplicaParams{
-		AppID: app.ID, Index: 1, PID: &pid, Port: &port, Status: "suspended",
-		Provider: "native", Tier: "default", AppVersion: "v1",
-		DesiredState: db.ReplicaDesiredWarm, DeploymentID: &depID,
-	}); err != nil {
+	if err := srv.store.UpdateReplicaStatus(app.ID, 1, db.ReplicaStatusSuspended); err != nil {
 		t.Fatalf("seed suspended victim: %v", err)
 	}
 
@@ -102,7 +91,7 @@ func TestWarmExpand_ThawsSuspendedAndColdBootsStopped(t *testing.T) {
 		if regErr := srv.proxy.RegisterReplica("demo", index, url, nil, p.DeploymentID); regErr != nil {
 			return nil, fmt.Errorf("fake resume: register: %w", regErr)
 		}
-		return &deploy.Result{Index: index, PID: 1000 + index, Port: 9000 + index, Provider: "native", Tier: "default", EndpointURL: url}, nil
+		return &deploy.Result{Index: index, PID: scaleFixturePIDBase + index, Port: 9000 + index, Provider: "native", Tier: "default", EndpointURL: url}, nil
 	}
 
 	expanded, err := srv.WarmExpand("demo")
@@ -113,34 +102,38 @@ func TestWarmExpand_ThawsSuspendedAndColdBootsStopped(t *testing.T) {
 	if len(thawed) != 1 || thawed[0] != 1 {
 		t.Fatalf("thawed via resume = %v, want [1] (the suspended victim)", thawed)
 	}
-	// Exactly one cold boot (the stopped victim, index 2); the suspended one went
-	// via resume above, not deployReplica. (boosted() records synthetic PIDs.)
-	if booted := rt.boosted(); len(booted) != 1 {
+	booted := rt.boosted()
+	if len(booted) != 1 {
 		t.Fatalf("cold boots = %d, want 1 (the stopped victim only)", len(booted))
 	}
-	reps, _ := srv.store.ListReplicas(app.ID)
-	for _, r := range reps {
+	// The running and thawed slots retain their original identities.
+	// Only the cold boot gets a new process.
+	wantPIDs := []int{scaleFixturePIDBase, scaleFixturePIDBase + 1, booted[0]}
+	reps, err := srv.store.ListReplicas(app.ID)
+	if err != nil || len(reps) != len(wantPIDs) {
+		t.Fatalf("replicas after expansion: %v, %v", reps, err)
+	}
+	for i, r := range reps {
+		if r.Index != i || r.PID == nil || *r.PID != wantPIDs[i] {
+			t.Errorf("expected slot %d with PID %d, got %+v", i, wantPIDs[i], r)
+		}
 		if (r.Index == 1 || r.Index == 2) && (r.Status != "running" || r.DesiredState != "running") {
 			t.Errorf("replica %d = %s/%s, want running/running", r.Index, r.Status, r.DesiredState)
 		}
 	}
 }
 
-// TestWarmExpand_ThawFailureFallsBackToColdBoot proves a failed thaw degrades to
-// a cold boot - never worse than today.
 func TestWarmExpand_ThawFailureFallsBackToColdBoot(t *testing.T) {
 	srv, app, rt := newWarmExpandServer(t, "demo", 2, []int{1}, nil)
-	deps, _ := srv.store.ListDeployments(app.ID)
-	depID := deps[0].ID
-	pid, port := 1001, 9001
-	if err := srv.store.UpsertReplica(db.UpsertReplicaParams{
-		AppID: app.ID, Index: 1, PID: &pid, Port: &port, Status: "suspended",
-		Provider: "native", Tier: "default", AppVersion: "v1",
-		DesiredState: db.ReplicaDesiredWarm, DeploymentID: &depID,
-	}); err != nil {
+	if err := srv.store.UpdateReplicaStatus(app.ID, 1, db.ReplicaStatusSuspended); err != nil {
 		t.Fatalf("seed suspended victim: %v", err)
 	}
-	srv.resumeReplica = func(deploy.Params, int) (*deploy.Result, error) {
+	attempts := 0
+	srv.resumeReplica = func(_ deploy.Params, index int) (*deploy.Result, error) {
+		attempts++
+		if index != 1 || len(rt.boosted()) != 0 {
+			t.Fatalf("expected to resume slot 1 before cold boot, got slot %d after %d boots", index, len(rt.boosted()))
+		}
 		return nil, fmt.Errorf("resume boom")
 	}
 
@@ -148,10 +141,16 @@ func TestWarmExpand_ThawFailureFallsBackToColdBoot(t *testing.T) {
 	if err != nil || !expanded {
 		t.Fatalf("WarmExpand = (%v, %v), want (true, nil) after cold-boot fallback", expanded, err)
 	}
+	if attempts != 1 {
+		t.Fatalf("resume attempts before cold boot = %d, want 1", attempts)
+	}
 	if booted := rt.boosted(); len(booted) != 1 {
 		t.Fatalf("cold-boot fallback count = %d, want 1", len(booted))
 	}
-	reps, _ := srv.store.ListReplicas(app.ID)
+	reps, err := srv.store.ListReplicas(app.ID)
+	if err != nil || len(reps) != 2 {
+		t.Fatalf("replicas after fallback: %v, %v", reps, err)
+	}
 	for _, r := range reps {
 		if r.Index == 1 && (r.Status != "running" || r.DesiredState != "running") {
 			t.Errorf("replica 1 = %s/%s, want running/running", r.Status, r.DesiredState)

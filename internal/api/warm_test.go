@@ -731,7 +731,8 @@ func (r *fakeBootRuntime) Start(_ context.Context, p process.StartParams, _ io.W
 		return process.ReplicaEndpoint{}, fmt.Errorf("simulated boot failure for index %d", p.Index)
 	}
 	r.nextPID++
-	pid := 70000 + r.nextPID
+	// Seeded slots count up from the base. New boots use distinct IDs below it.
+	pid := scaleFixturePIDBase - r.nextPID
 	r.boostedPIDs = append(r.boostedPIDs, pid)
 	return process.ReplicaEndpoint{
 		URL:      fmt.Sprintf("http://127.0.0.1:%d", p.Port),
@@ -767,46 +768,21 @@ func newWarmExpandServer(t *testing.T, slug string, total int, warmIndices, stop
 	t.Helper()
 	srv, app := newScaleTestServer(t, slug, total, &config.Config{})
 
-	// Override the replica rows seeded by newScaleTestServer.
-	warmSet := map[int]bool{}
-	stoppedSet := map[int]bool{}
-	for _, i := range warmIndices {
-		warmSet[i] = true
-	}
-	for _, i := range stoppedIndices {
-		stoppedSet[i] = true
-	}
-
-	dep, err := srv.store.ListDeployments(app.ID)
-	if err != nil || len(dep) == 0 {
-		t.Fatal("no deployments seeded")
-	}
-	depID := dep[0].ID
-	for i := 0; i < total; i++ {
-		pid, port := 1000+i, 9000+i
-		params := db.UpsertReplicaParams{
-			AppID:        app.ID,
-			Index:        i,
-			PID:          &pid,
-			Port:         &port,
-			Status:       "running",
-			Provider:     "native",
-			Tier:         "default",
-			AppVersion:   "v1",
-			DesiredState: "running",
-			DeploymentID: &depID,
-		}
-		if warmSet[i] {
-			params.Status = "stopped"
-			params.DesiredState = db.ReplicaDesiredWarm
-		} else if stoppedSet[i] {
-			params.Status = "stopped"
-			params.DesiredState = "stopped"
-		}
-		if err := srv.store.UpsertReplica(params); err != nil {
-			t.Fatalf("seed replica %d: %v", i, err)
+	// Preserve the synthetic runtime identities from newScaleTestServer.
+	// Cold boots probe the prior PID and process group before replacing it.
+	park := func(indices []int, desired string) {
+		t.Helper()
+		for _, i := range indices {
+			if err := srv.store.UpdateReplicaStatus(app.ID, i, "stopped"); err != nil {
+				t.Fatal(err)
+			}
+			if err := srv.store.SetReplicaDesiredState(app.ID, i, desired); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	park(stoppedIndices, "stopped")
+	park(warmIndices, db.ReplicaDesiredWarm)
 
 	// Set the proxy pool size to the total replica count so RegisterReplica
 	// calls inside the fake deployReplica closure can succeed.
@@ -1079,7 +1055,7 @@ func TestWarmExpand_HoldsDeployLock(t *testing.T) {
 		<-unblock
 		return &deploy.Result{
 			Index:       index,
-			PID:         9999,
+			PID:         scaleFixturePIDBase - 1,
 			Port:        9000 + index,
 			Provider:    "native",
 			Tier:        "default",
