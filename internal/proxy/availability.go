@@ -7,7 +7,7 @@ func (p *Proxy) AvailabilityRoute(slug string, deploymentID int64) (serving, act
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	pool := p.pools[slug]
-	if pool == nil || pool.settingsDraining || deploymentID == 0 ||
+	if pool == nil || pool.publicationPending || pool.settingsDraining || deploymentID == 0 ||
 		(pool.activeDeploymentID != 0 && pool.activeDeploymentID != deploymentID) {
 		return false, false
 	}

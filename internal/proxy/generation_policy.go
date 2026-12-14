@@ -162,7 +162,7 @@ func (p *Proxy) HasCandidateGeneration(slug string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	pool := p.pools[slug]
-	return pool != nil && len(pool.candidates) > 0
+	return pool != nil && (pool.publicationPending || len(pool.candidates) > 0)
 }
 
 // HasServingBackends reports concrete routes, rather than demand-driven capacity.
@@ -170,7 +170,7 @@ func (p *Proxy) HasServingBackends(slug string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	pool := p.pools[slug]
-	if pool == nil {
+	if pool == nil || pool.publicationPending {
 		return false
 	}
 	if len(pool.workers) > 0 {
@@ -198,7 +198,7 @@ func (p *Proxy) HasRunningBackends(slug string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	pool := p.pools[slug]
-	if pool == nil {
+	if pool == nil || pool.publicationPending {
 		return false
 	}
 	for _, worker := range pool.workers {

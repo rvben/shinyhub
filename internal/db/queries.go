@@ -5437,7 +5437,8 @@ type RoutableReplica struct {
 }
 
 // ListRoutableReplicas returns every replica whose status is 'running' or
-// 'draining', joined to the parent app to carry the slug and pool settings.
+// 'draining' and whose deployment, if recorded, has committed. A stop-first
+// worker can be healthy before its deployment is published to the cluster.
 // The result spans compatible apps regardless of the parent's own status, so a
 // degraded app (the watcher marks apps degraded when a replica crashes) with
 // surviving running replicas stays routable. Ordered by app slug then replica
@@ -5451,6 +5452,10 @@ func (s *Store) ListRoutableReplicas() ([]RoutableReplica, error) {
 		FROM replicas r
 		JOIN apps a ON a.id = r.app_id
 		WHERE r.status IN ('running', 'draining')
+		  AND (r.deployment_id IS NULL OR EXISTS (
+		      SELECT 1 FROM deployments d
+		      WHERE d.id = r.deployment_id AND d.app_id = r.app_id AND d.status = 'succeeded'
+		  ))
 		  AND NOT EXISTS (SELECT 1 FROM apps WHERE id = r.app_id AND (` + appCompatibilityFailuresSQL + `))
 		ORDER BY a.slug, r.idx`)
 	if err != nil {

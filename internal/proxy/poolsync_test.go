@@ -719,7 +719,13 @@ func TestPoolSyncer_RunOnce_NilDialerRemoteDocker(t *testing.T) {
 	if err := store.UpsertWorker(db.Worker{NodeID: "node-a", Tier: "remote", AdvertiseAddr: "192.0.2.5:8443", Status: "up"}); err != nil {
 		t.Fatalf("upsert worker: %v", err)
 	}
-	depID := int64(1)
+	dep, err := store.BeginDeployment(app.ID, "v1", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromoteDeployment(dep.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.UpsertReplica(db.UpsertReplicaParams{
 		AppID:        app.ID,
 		Index:        0,
@@ -729,7 +735,7 @@ func TestPoolSyncer_RunOnce_NilDialerRemoteDocker(t *testing.T) {
 		WorkerID:     "node-a",
 		EndpointURL:  "http://192.0.2.5:8080",
 		DesiredState: "running",
-		DeploymentID: &depID,
+		DeploymentID: &dep.ID,
 	}); err != nil {
 		t.Fatalf("upsert replica: %v", err)
 	}

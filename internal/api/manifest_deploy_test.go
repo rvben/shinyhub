@@ -1325,6 +1325,15 @@ deploy_trigger = "bundle_change"
 }
 
 func TestDeploy_ProducerSuccessConsumerFailureRetryRepublishesBeforeClearingBarrier(t *testing.T) {
+	for _, phase := range []string{"boot", "promotion"} {
+		t.Run(phase, func(t *testing.T) {
+			testProducerSuccessConsumerFailure(t, phase)
+		})
+	}
+}
+
+func testProducerSuccessConsumerFailure(t *testing.T, phase string) {
+	t.Helper()
 	srv, store, token, fakeRuntime := newManifestE2EServerWithJobs(t)
 	if _, err := store.CreateApp(db.CreateAppParams{Slug: "durable-retry", Name: "durable-retry", OwnerID: 1, Access: "private"}); err != nil {
 		t.Fatal(err)
@@ -1333,7 +1342,14 @@ func TestDeploy_ProducerSuccessConsumerFailureRetryRepublishesBeforeClearingBarr
 	if err != nil {
 		t.Fatal(err)
 	}
-	failActivation := true
+	var removeFault func()
+	if phase == "promotion" {
+		removeFault = installDBFailureTrigger(t, store, dbFailureTrigger{
+			name: "reject_producer_promotion", table: "deployments", event: "UPDATE",
+			condition: "OLD.status='pending' AND NEW.status='succeeded'",
+		})
+	}
+	failActivation := phase == "boot"
 	srv.SetDeployRunForTest(func(p deploy.Params) (*deploy.PoolResult, error) {
 		p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
 		if !p.PrepareOnly && failActivation {
@@ -1365,6 +1381,12 @@ deploy_trigger = "bundle_change"
 	first := deployBundle()
 	if first.Code != http.StatusInternalServerError {
 		t.Fatalf("first deploy status=%d body=%s", first.Code, first.Body.String())
+	}
+	if removeFault != nil {
+		removeFault()
+	}
+	if srv.proxy.PoolHasAny(app.Slug) || srv.manager.HasRunning(app.Slug) {
+		t.Fatal("failed deployment left a consumer serving after data publication")
 	}
 	history, err := store.ListDeploymentsBySlug(app.Slug)
 	if err != nil || len(history) != 1 || history[0].Status != db.DeploymentFailed {

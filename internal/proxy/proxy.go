@@ -351,6 +351,7 @@ type replicaBackend struct {
 // can key replica_sessions rows without a DB lookup at snapshot time. Zero
 // means not yet set (reporter skips pools without an appID).
 type backendPool struct {
+	publicationPending bool // stop-first workers are private until their deployment commits
 	// idleBaseline starts the inactivity window independently of app metadata.
 	// Protected by Proxy.mu; real request activity remains in lastSeen.
 	idleBaseline    time.Time
@@ -2308,6 +2309,34 @@ func (p *Proxy) newReplicaBackend(pool *backendPool, slug string, index int, tar
 		req.Host = target.Host
 	}
 	return &replicaBackend{index: index, ownerAppID: ownerAppID, targetURL: targetURL, deploymentID: deploymentID, rp: rp}
+}
+
+// StagePool keeps a freshly deregistered app off the request path while its
+// replacement boots. Call the returned function after durable promotion, or
+// Deregister on failure. A stale completion cannot publish a replacement pool.
+func (p *Proxy) StagePool(slug string) func() {
+	p.mu.Lock()
+	pool := p.pools[slug]
+	if pool == nil {
+		pool = p.newBackendPoolLocked(slug, 1)
+		p.pools[slug] = pool
+	}
+	pool.publicationPending = true
+	p.mu.Unlock()
+	return func() {
+		p.mu.Lock()
+		if p.pools[slug] != pool || !pool.publicationPending {
+			p.mu.Unlock()
+			return
+		}
+		pool.publicationPending = false
+		epoch := p.poolEpoch[slug]
+		elastic := poolIsElastic(pool)
+		p.mu.Unlock()
+		if elastic {
+			p.ReconcileElasticWarmSparesAtEpoch(slug, epoch)
+		}
+	}
 }
 
 // SetGenerationActivationToken associates an opaque browser-facing token with
@@ -4586,7 +4615,7 @@ func (p *Proxy) pickReplicaLocked(pool *backendPool, slug string, r *http.Reques
 }
 
 // poolHasAny reports whether the pool can route (or schedule) an incoming
-// request. For multiplex pools (mode == "" or "multiplex") this means a
+// request after publication. For multiplex pools (mode == "" or "multiplex") this means a
 // non-nil replica slot. For elastic pools (grouped or per_session) this is
 // always true: even an empty workers map is acceptable because the elastic
 // branch handles decisionAllocate (first request spawns a new worker) and
@@ -4594,6 +4623,9 @@ func (p *Proxy) pickReplicaLocked(pool *backendPool, slug string, r *http.Reques
 // ServeHTTP fall through to the elastic branch on every request, including the
 // very first one, without bouncing through the loading page.
 func poolHasAny(pool *backendPool) bool {
+	if pool.publicationPending {
+		return false
+	}
 	if poolIsElastic(pool) {
 		return true // elastic pools route via decide(), never need pre-populated workers
 	}

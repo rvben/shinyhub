@@ -677,7 +677,7 @@ func TestDeploy_CommitFailureStopsUncommittedConsumers(t *testing.T) {
 				srv.SetDeployRunForTest(func(p deploy.Params) (*deploy.PoolResult, error) {
 					result, err := original(p)
 					if err == nil && !p.PrepareOnly {
-						booted = srv.proxy.PoolHasAny(app.Slug)
+						booted = srv.manager.HasRunning(app.Slug)
 					}
 					return result, err
 				})
@@ -708,9 +708,19 @@ func TestDeploy_CommitFailureKeepsPreviouslyUpPoolServing(t *testing.T) {
 			srv, store, token, _, _, runtime := buildManifestE2EServer(t, config.RuntimeConfig{})
 			runtime.serveTraffic = true
 			t.Cleanup(func() { _ = srv.manager.StopAll(); srv.Close() })
-			app := seedStoppedTestApp(t, store, "commit-up", initial, 1)
-			installDBFailureTrigger(t, store, dbFailureTrigger{name: "reject_up_commit", table: "deployments", event: "UPDATE", condition: "NEW.status = 'succeeded'"})
-			rec := postStoppedTestBundle(t, srv, token, app.Slug, "")
+			app := seedStoppedTestApp(t, store, "commit-up", "stopped", 0)
+			if rec := postStoppedTestBundle(t, srv, token, app.Slug, ""); rec.Code != http.StatusOK {
+				t.Fatalf("seed deployment: %d %s", rec.Code, rec.Body.String())
+			}
+			prev, err := store.GetServingDeployment(app.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: app.Slug, Status: initial}); err != nil {
+				t.Fatal(err)
+			}
+			installDBFailureTrigger(t, store, dbFailureTrigger{name: "reject_up_commit", table: "deployments", event: "UPDATE", condition: "OLD.status = 'pending' AND NEW.status = 'succeeded'"})
+			rec := deployManifest(t, srv, token, app.Slug, "[app]\nreplicas=2\n")
 			if rec.Code != http.StatusInternalServerError {
 				t.Fatalf("expected commit failure: %d %s", rec.Code, rec.Body.String())
 			}
@@ -719,12 +729,12 @@ func TestDeploy_CommitFailureKeepsPreviouslyUpPoolServing(t *testing.T) {
 			}
 			visitor := httptest.NewRecorder()
 			srv.proxy.ServeHTTP(visitor, httptest.NewRequest(http.MethodGet, "/app/"+app.Slug+"/", nil))
-			if visitor.Code != http.StatusOK {
-				t.Fatalf("pool stopped serving requests: %d %s", visitor.Code, visitor.Body.String())
+			if visitor.Code != http.StatusOK || visitor.Body.String() != prev.Version {
+				t.Fatalf("previous version was not restored: %d %s", visitor.Code, visitor.Body.String())
 			}
 			fresh, err := store.GetAppByID(app.ID)
-			if err != nil || fresh.Status != initial {
-				t.Fatalf("serving state changed: %+v err=%v", fresh, err)
+			if err != nil || fresh.Status != "running" {
+				t.Fatalf("restored worker is not running: %+v err=%v", fresh, err)
 			}
 		})
 	}

@@ -2374,6 +2374,34 @@ func (s *Server) persistDrainingGeneration(app *db.App, deployment *db.Deploymen
 	return nil
 }
 
+var errPromotionUncertain = errors.New("deployment commit could not be verified")
+
+// commitStopFirst publishes a healthy pool only once its identities, serving
+// pointer and lifecycle status are durable. A lost commit acknowledgement must
+// not cause compensation against the version that actually won.
+func (s *Server) commitStopFirst(app *db.App, dep *db.Deployment, result *deploy.PoolResult, status db.UpdateAppStatusParams) error {
+	if err := s.persistDeployedPool(app, dep, result); err != nil {
+		return fmt.Errorf("record deployment workers: %w", err)
+	}
+	err := s.store.PromoteDeploymentWithAppStatus(dep.ID, status)
+	if err == nil {
+		return nil
+	}
+	stored, readErr := s.store.GetDeploymentByID(dep.ID)
+	if readErr == nil && stored.Status == db.DeploymentPending {
+		return err
+	}
+	if readErr == nil && stored.Status == db.DeploymentSucceeded {
+		active, activeErr := s.store.GetActiveDeploymentGeneration(app.ID)
+		if activeErr == nil && active.DeploymentID == dep.ID {
+			slog.Warn("confirmed deployment after promotion error", "slug", app.Slug, "deployment_id", dep.ID, "err", err)
+			return nil
+		}
+		readErr = activeErr
+	}
+	return errors.Join(errPromotionUncertain, err, readErr)
+}
+
 func (s *Server) persistDeployedPool(app *db.App, deployment *db.Deployment, result *deploy.PoolResult) error {
 	var combined error
 	for _, replica := range result.Replicas {
@@ -2636,9 +2664,8 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	bundleZip := filepath.Join(s.cfg.Storage.AppsDir, slug, "bundles", version+".zip")
 	bundleDir := deploy.BundleDir(s.cfg.Storage.AppsDir, slug, version)
 
-	// keepFiles is flipped to true only once deploy.Run succeeds and the new
-	// pool is actually serving the bundle. Any earlier failure — write,
-	// extract, quota, deploy — leaves the apps tree as we found it.
+	// Keep the bundle once boot succeeds. An uncertain commit or an
+	// unconfirmed worker stop can still require its files for recovery.
 	// Removal goes through fsx.RemoveAll: a failed deploy can leave build
 	// output the standard remove cannot descend into (renv's sandbox is mode
 	// 0555), which would leak the whole version dir against the app's quota.
@@ -3292,6 +3319,11 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var publishPool func()
+	if !generationHandoff && s.proxy != nil {
+		publishPool = s.proxy.StagePool(slug)
+	}
+
 	// A handoff stages settings until promotion. A stop-first deploy commits
 	// them before boot and needs the prior runtime policy for recovery.
 	preManifestApp := *app
@@ -3303,6 +3335,9 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		} else {
 			candidate, applyErr := s.applyManifestAppSettings(r, app, pendingDep.ID, manifest.App)
 			if candidate == nil {
+				if s.proxy != nil {
+					s.proxy.Deregister(slug)
+				}
 				slog.Error("manifest [app] apply failed", "slug", slug, "err", applyErr)
 				s.failDeployment(pendingDep.ID, "manifest apply failed")
 				if producerBarrierEntered || settingsRepair {
@@ -3532,12 +3567,41 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			err = fmt.Errorf("record deployment schedule snapshot: %w", err)
 		}
 	}
+	deployedStatus := "running"
+	if keepDown {
+		deployedStatus = "stopped"
+		if keepHibernated {
+			deployedStatus = "hibernated"
+		}
+	}
+	statusUpdate := db.UpdateAppStatusParams{Slug: slug, Status: deployedStatus, Reason: "deploy_succeeded", Audit: s.auditParams(r, "app_status_changed", "app", slug, "")}
+	committing := err == nil
+	if committing {
+		keepFiles = true
+		deployResponse.event(deployevent.Phase("commit", deployevent.StatusStarted, "Recording the new deployment"))
+		if !generationHandoff {
+			err = s.commitStopFirst(app, pendingDep, result, statusUpdate)
+		}
+	}
 	if err != nil {
 		if generationHandoff {
 			if s.metrics != nil {
 				s.metrics.RecordGenerationHandoff("candidate_failure")
 			}
 			s.stopAndForgetCandidate(slug, pendingDep.ID)
+		} else {
+			if s.proxy != nil {
+				s.proxy.Deregister(slug)
+			}
+			if committing {
+				stopErr := s.confirmAppConsumersStopped(app)
+				if stopErr != nil || errors.Is(err, errPromotionUncertain) {
+					slog.Error("deploy: leaving deployment for recovery", "slug", slug, "err", err, "stop_err", stopErr)
+					s.recordDeploy("failure")
+					deployResponse.fail(http.StatusInternalServerError, "deployment could not be confirmed, reconciliation required", deployfail.ServerError, "commit")
+					return
+				}
+			}
 		}
 		var declarationRestoreErr error
 		if manifestPolicyErr == nil {
@@ -3564,6 +3628,12 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		slog.Error("deploy_run_failed", "slug", slug, "err", err)
 		if manifestPolicyErr != nil {
 			reason = "deploy failed: could not reconcile the app usage policy"
+			kind = deployfail.ServerError
+		}
+		failurePhase := "deploy"
+		if committing {
+			failurePhase = "commit"
+			reason = "could not record the new deployment"
 			kind = deployfail.ServerError
 		}
 		var settingsRestoreErr error
@@ -3615,6 +3685,8 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			// Fail closed with no serving replicas and require a corrected deploy.
 			_ = s.manager.Stop(slug)
 			recoveryMessage = "App left stopped because data or schedule-declaration compatibility could not be proven"
+		} else if committing && preManifestApp.Status != "running" && preManifestApp.Status != "degraded" {
+			recoveryMessage = "App remains offline"
 		} else if generationHandoff {
 			recoveryMessage = "Previous deployment remained available"
 		} else {
@@ -3647,17 +3719,30 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 				writeCapacityConflict(w, lateCapacity)
 			}
 		} else {
-			deployResponse.fail(http.StatusInternalServerError, reason, kind, "deploy")
+			deployResponse.fail(http.StatusInternalServerError, reason, kind, failurePhase)
 		}
 		return
 	}
-	// The pool is now serving the new bundle; from here onwards the on-disk
-	// artefacts must survive any subsequent error so a follow-up rollback or
-	// recovery still has the directory to point at.
-	keepFiles = true
-	deployResponse.event(deployevent.Phase("commit", deployevent.StatusStarted, "Recording the new deployment"))
+	if publishPool != nil {
+		if keepDown {
+			s.proxy.Deregister(slug)
+		} else {
+			publishPool()
+		}
+	}
+	// Persist indices that failed to boot as crashed (no PID/port) so the
+	// watchdog reconciles the pool back up to the desired replica count
+	// instead of leaving the app silently under-replicated.
+	for _, idx := range result.Failed {
+		if err := s.store.UpsertReplica(db.UpsertReplicaParams{
+			AppID:  app.ID,
+			Index:  idx,
+			Status: "crashed",
+		}); err != nil {
+			slog.Error("deploy_upsert_failed_replica", "slug", slug, "index", idx, "err", err)
+		}
+	}
 
-	var replicaPersistenceErr error
 	if groupedHandoff {
 		publication, _ := s.store.GetAppDataPublication(app.ID)
 		for _, rep := range result.Replicas {
@@ -3674,52 +3759,6 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !generationHandoff {
-		replicaPersistenceErr = s.persistDeployedPool(app, pendingDep, result)
-	}
-	if replicaPersistenceErr != nil {
-		reason := "deployment consumer provenance could not be persisted: " + replicaPersistenceErr.Error()
-		_ = s.manager.Stop(slug)
-		if s.proxy != nil {
-			s.proxy.Deregister(slug)
-		}
-		if producerBarrierEntered {
-			if qerr := s.store.QuarantineAndFailDeployment(pendingDep.ID, reason, s.auditParams(r, "app_status_changed", "app", slug, "")); qerr != nil {
-				slog.Error("deploy: quarantine after replica provenance failure", "slug", slug, "err", qerr)
-			}
-		} else {
-			s.failDeployment(pendingDep.ID, reason)
-			failedStatus := "stopped"
-			if keepHibernated {
-				failedStatus = "failed"
-			}
-			_ = s.updateDeployStatus(r, db.UpdateAppStatusParams{PreserveRecoveryIntent: keepHibernated, Slug: slug, Status: failedStatus, LastError: reason})
-		}
-		s.recordDeploy("failure")
-		deployResponse.fail(http.StatusInternalServerError, reason, "", "commit")
-		return
-	}
-	// Persist indices that failed to boot as crashed (no PID/port) so the
-	// watchdog reconciles the pool back up to the desired replica count
-	// instead of leaving the app silently under-replicated.
-	for _, idx := range result.Failed {
-		if err := s.store.UpsertReplica(db.UpsertReplicaParams{
-			AppID:  app.ID,
-			Index:  idx,
-			Status: "crashed",
-		}); err != nil {
-			slog.Error("deploy_upsert_failed_replica", "slug", slug, "index", idx, "err", err)
-		}
-	}
-
-	// The deploy counter is soft state. Durable promotion below controls the
-	// bundle selected by restart/wake/schedule paths and must succeed before
-	// lifecycle recovery intent can be cleared.
-
-	if err := s.store.IncrementDeployCount(slug); err != nil {
-		slog.Error("deploy: increment deploy_count failed; bundle is deployed", "slug", slug, "err", err)
-	}
-
 	var deployWarning string
 	deploymentPromoted := false
 
@@ -3870,32 +3909,9 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		endHandoff(nil)
 	}
 
-	deployedStatus := "running"
-	if keepDown {
-		deployedStatus = "stopped"
-		if keepHibernated {
-			deployedStatus = "hibernated"
-		}
-	}
-	statusUpdate := db.UpdateAppStatusParams{Slug: slug, Status: deployedStatus, Reason: "deploy_succeeded", Audit: s.auditParams(r, "app_status_changed", "app", slug, "")}
-	if !deploymentPromoted {
-		if err := s.store.PromoteDeploymentWithAppStatus(pendingDep.ID, statusUpdate); err != nil {
-			// A booted pool must not survive under a parked/failed status, which
-			// the idle watcher cannot reap. Leave the pending compatibility fence
-			// and previous serving digest intact for a safe retry.
-			if !keepDown && app.Status != "running" && app.Status != "degraded" {
-				if s.proxy != nil {
-					s.proxy.Deregister(slug)
-				}
-				if stopErr := s.confirmAppConsumersStopped(app); stopErr != nil {
-					slog.Error("deploy: uncommitted consumer cleanup requires reconciliation", "slug", slug, "err", stopErr)
-				}
-			}
-			slog.Error("deploy: promote deployment failed; retaining the previous serving bundle for retry", "slug", slug, "version", version, "err", err)
-			s.recordDeploy("failure")
-			deployResponse.fail(http.StatusInternalServerError, "deploy succeeded but recording it failed; retry to commit", "", "commit")
-			return
-		}
+	// Only a published deployment counts, including after a handoff.
+	if err := s.store.IncrementDeployCount(slug); err != nil {
+		slog.Error("deploy: increment deploy_count failed; bundle is deployed", "slug", slug, "err", err)
 	}
 
 	// Once promoted, the pool is on its new bundle and the stored settings
@@ -4339,6 +4355,10 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var publishPool func()
+	if s.proxy != nil {
+		publishPool = s.proxy.StagePool(slug)
+	}
 	rollbackParams = s.traceDeploy(r.Context(), rollbackParams)
 	var result *deploy.PoolResult
 	{
@@ -4413,7 +4433,21 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	committing := err == nil
+	if committing {
+		err = s.commitStopFirst(app, pendingDep, result, db.UpdateAppStatusParams{Slug: slug, Status: "running"})
+	}
 	if err != nil {
+		if s.proxy != nil {
+			s.proxy.Deregister(slug)
+		}
+		if committing {
+			stopErr := s.confirmAppConsumersStopped(app)
+			if stopErr != nil || errors.Is(err, errPromotionUncertain) {
+				writeInternal(w, r, "rollback could not be confirmed, reconciliation required", errors.Join(err, stopErr))
+				return
+			}
+		}
 		declarationRestoreErr := s.restorePrestartDeclarations(prestartPlan, app)
 		if declarationRestoreErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore previous schedule declarations: %w", declarationRestoreErr))
@@ -4423,23 +4457,33 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 		// app's own log, not deployFailureMessage's generic classification text
 		// (used below for the HTTP response and deployments.failure_reason).
 		diagnostic := s.deployFailureDiagnostic(slug, err)
+		reason, kind := deployFailureMessage(err), deployfail.Classify(err)
+		if committing {
+			reason, kind = "could not record the rollback", deployfail.ServerError
+		}
 		if producerBarrierEntered {
-			if qerr := s.store.QuarantineAndFailDeploymentWithAppStatus(pendingDep.ID, deployFailureMessage(err), diagnostic, "failed"); qerr != nil {
+			if qerr := s.store.QuarantineAndFailDeploymentWithAppStatus(pendingDep.ID, reason, diagnostic, "failed"); qerr != nil {
 				slog.Error("rollback: persist compatibility quarantine; leaving deployment pending", "slug", slug, "err", qerr)
 			}
 			// The target producer may already have replaced shared data. Starting
 			// the deployment we rolled back from would be an unsafe inverse skew.
 			_ = s.manager.Stop(slug)
 		} else if declarationRestoreErr == nil {
-			s.failDeployment(pendingDep.ID, "")
-			s.restorePreviousPool(r, slug, app, prevActive, diagnostic)
+			s.failDeployment(pendingDep.ID, reason)
+			if !committing || app.Status == "running" || app.Status == "degraded" {
+				s.restorePreviousPool(r, slug, app, prevActive, diagnostic)
+			}
 		} else {
-			s.failDeployment(pendingDep.ID, deployFailureMessage(err))
+			s.failDeployment(pendingDep.ID, reason)
 			_ = s.updateDeployStatus(r, db.UpdateAppStatusParams{Slug: slug, Status: "failed", LastError: diagnostic})
 			_ = s.manager.Stop(slug)
 		}
-		writeErrorWithKind(w, http.StatusInternalServerError, deployFailureMessage(err), deployfail.Classify(err))
+		writeErrorWithKind(w, http.StatusInternalServerError, reason, kind)
 		return
+	}
+
+	if publishPool != nil {
+		publishPool()
 	}
 
 	// The pending row now represents a prepared bundle: either prev was already
@@ -4451,65 +4495,6 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 			"slug", slug, "version", prev.Version, "err", err)
 	}
 
-	var replicaPersistenceErr error
-	for _, r := range result.Replicas {
-		pid, port := r.PID, r.Port
-		depID := pendingDep.ID
-		if err := s.store.UpsertReplica(db.UpsertReplicaParams{
-			AppID:               app.ID,
-			Index:               r.Index,
-			PID:                 &pid,
-			Port:                &port,
-			Status:              "running",
-			Provider:            r.Provider,
-			Tier:                r.Tier,
-			EndpointURL:         r.EndpointURL,
-			WorkerID:            r.WorkerID,
-			AppVersion:          prev.Version,
-			DesiredState:        "running",
-			DeploymentID:        &depID,
-			StartupPeakRSSBytes: r.StartupPeakRSSBytes,
-			ConsumerBooted:      true,
-		}); err != nil {
-			slog.Error("rollback_upsert_replica_failed", "slug", slug, "index", r.Index, "err", err)
-			replicaPersistenceErr = errors.Join(replicaPersistenceErr, fmt.Errorf("replica %d: %w", r.Index, err))
-		}
-	}
-	if replicaPersistenceErr != nil {
-		reason := "rollback consumer provenance could not be persisted: " + replicaPersistenceErr.Error()
-		_ = s.manager.Stop(slug)
-		if s.proxy != nil {
-			s.proxy.Deregister(slug)
-		}
-		if producerBarrierEntered {
-			if qerr := s.store.QuarantineAndFailDeployment(pendingDep.ID, reason); qerr != nil {
-				slog.Error("rollback: quarantine after replica provenance failure", "slug", slug, "err", qerr)
-			}
-		} else {
-			s.failDeployment(pendingDep.ID, reason)
-			_ = s.store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: slug, Status: "stopped"})
-		}
-		writeInternal(w, r, "rollback consumer provenance could not be persisted", replicaPersistenceErr)
-		return
-	}
-	// UpdateAppStatus is soft state — the watchdog reconciles. PromoteDeployment
-	// is authoritative: it is the pointer restart/wake/schedule consult to
-	// find the live bundle. If we let it fail silently here, a later restart
-	// would read the previous deployment row (the bundle we just rolled back
-	// FROM) and silently un-roll-back the app. Fail closed (500) on that one;
-	// the bundle on disk is unchanged so a retry is safe.
-	if err := s.store.UpdateAppStatus(db.UpdateAppStatusParams{
-		Slug:   slug,
-		Status: "running",
-	}); err != nil {
-		slog.Error("rollback: persist running status failed; pool is live", "slug", slug, "err", err)
-	}
-
-	if err := s.store.PromoteDeployment(pendingDep.ID); err != nil {
-		writeInternal(w, r, fmt.Sprintf(
-			"rollback runtime changed but recording it failed; inspect deployment history and, if needed, retry explicitly with --to %d", prev.ID), err)
-		return
-	}
 	var convergenceWarning string
 	scheduleConvergence, err := s.reconcileAndDispatchScheduleConvergence(app.ID, pendingDep.ID)
 	if err != nil {

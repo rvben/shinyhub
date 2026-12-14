@@ -182,3 +182,38 @@ func TestReconcileElasticWarmSpares_DoesNotRetireBootingProcess(t *testing.T) {
 		t.Fatal("ready excess spare was not retired")
 	}
 }
+
+func TestStagePoolWaitsForPublication(t *testing.T) {
+	p := New()
+	const slug = "staging"
+	stale := p.StagePool(slug)
+	p.Deregister(slug)
+	publish := p.StagePool(slug)
+	p.SetPoolAppID(slug, 1)
+	p.SetPoolSize(slug, 2)
+	if err := p.RegisterReplica(slug, 0, "http://192.0.2.1:8080", nil, 7, 1); err != nil {
+		t.Fatal(err)
+	}
+	stale()
+	if serving, eligible := p.AvailabilityRoute(slug, 7); serving || eligible || p.PoolHasAny(slug) || p.HasRunningBackends(slug) || p.HasServingBackends(slug) || !p.HasCandidateGeneration(slug) {
+		t.Error("unpublished worker visible to availability or discovery")
+	}
+	publish()
+	if serving, _ := p.AvailabilityRoute(slug, 7); !serving || !p.PoolHasAny(slug) || !p.HasRunningBackends(slug) || !p.HasServingBackends(slug) || p.HasCandidateGeneration(slug) {
+		t.Error("published worker unavailable")
+	}
+
+	p.Deregister(slug)
+	publish = p.StagePool(slug)
+	p.SetPoolMode(slug, config.IsolationPerSession, 1, 4)
+	p.SetPoolWarmSpares(slug, 1)
+	p.SetSpawnFunc(func(string, int) {})
+	p.ReconcileElasticWarmSpares(slug)
+	if _, eligible := p.AvailabilityRoute(slug, 8); eligible || p.PoolHasAny(slug) || p.ElasticWorkerCount(slug) != 0 {
+		t.Error("unpublished elastic pool accepted demand or started a spare")
+	}
+	publish()
+	if _, eligible := p.AvailabilityRoute(slug, 8); !eligible || !p.PoolHasAny(slug) || p.ElasticWorkerCount(slug) != 1 {
+		t.Error("published elastic pool did not accept demand and reserve its spare")
+	}
+}

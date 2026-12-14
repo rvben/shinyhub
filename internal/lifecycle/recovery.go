@@ -493,6 +493,26 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 		healable := false
 		for _, r := range reps {
 			logRunID := logRunByReplica[r.Index]
+			// A stop-first launch records its worker before promotion. Matching
+			// container labels prove identity, but the hub may have crashed
+			// before that deployment committed. Keep confirmed older releases
+			// eligible for drain recovery and preserve unverified identities.
+			if r.DeploymentID != nil && (servingErr != nil || *r.DeploymentID != serving.ID) {
+				dep, err := store.GetDeploymentByID(*r.DeploymentID)
+				if err != nil || dep.AppID != app.ID {
+					discardRecoveredRoute(prx, app, r)
+					indeterminate = true
+					slog.Warn("recovery: cannot verify replica deployment", "slug", app.Slug, "idx", r.Index, "deployment_id", *r.DeploymentID, "err", err)
+					continue
+				}
+				if dep.Status != db.DeploymentSucceeded {
+					discardRecoveredRoute(prx, app, r)
+					if !stopQuarantinedReplica(store, mgr, app, r) {
+						indeterminate = true
+					}
+					continue
+				}
+			}
 			// A persisted drain outside the target can finish at startup.
 			// An autoscale drain inside the saved pool still needs its worker.
 			retired := r.Index >= app.Replicas && r.DesiredState == "draining" && !recoverableExtras[r.Index]

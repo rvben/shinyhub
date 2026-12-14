@@ -259,7 +259,7 @@ func (p *Proxy) reconcileElasticWarmSpares(slug string, expectedEpoch *uint64) {
 		return
 	}
 	pool := p.pools[slug]
-	if pool == nil || !poolIsElastic(pool) || pool.settingsDraining {
+	if pool == nil || pool.publicationPending || !poolIsElastic(pool) || pool.settingsDraining {
 		p.mu.Unlock()
 		return
 	}

@@ -264,21 +264,30 @@ func (s *Server) applyManifestAppSettings(r *http.Request, app *db.App, deployme
 	return candidate, s.publishManifestRuntime(p)
 }
 
-// publishManifestRuntime updates live policy only after the settings commit.
-func (s *Server) publishManifestRuntime(p db.ApplyAppManifestSettingsParams) error {
+// These policies outlive the pool. Reapply them during recovery without
+// creating an elastic route for an app that may need to stay offline.
+func (s *Server) publishManifestPolicy(p db.ApplyAppManifestSettingsParams) error {
 	if p.SetUsageIdentityMode {
 		if _, err := s.usagePolicy.ApplyCommittedAppPolicy(s.store, p.AppID, p.Slug, derefStringOrEmpty(p.UsageIdentityMode)); err != nil {
 			return fmt.Errorf("usage privacy policy committed but retained-data reconciliation failed: %w", err)
 		}
+	}
+	if s.proxy != nil && p.SetRenderSeconds {
+		s.proxy.ApplyRenderPacing(p.Slug, p.RenderSeconds)
+	}
+	return nil
+}
+
+// publishManifestRuntime updates live policy only after the settings commit.
+func (s *Server) publishManifestRuntime(p db.ApplyAppManifestSettingsParams) error {
+	if err := s.publishManifestPolicy(p); err != nil {
+		return err
 	}
 	if s.proxy == nil {
 		return nil
 	}
 	if p.SetMaxSessionsPerReplica {
 		s.proxy.SetPoolCap(p.Slug, deploy.ResolveMaxSessionsPerReplica(p.MaxSessionsPerReplica, s.cfg.Runtime.DefaultMaxSessionsPerReplica))
-	}
-	if p.SetRenderSeconds {
-		s.proxy.ApplyRenderPacing(p.Slug, p.RenderSeconds)
 	}
 	if p.SetWorkerIsolation || p.SetWorkerGroupedSize || p.SetWorkerMaxWorkers || p.SetWorkerWarmSpares {
 		s.proxy.SetPoolMode(p.Slug, config.WorkerIsolationMode(deploy.ResolveWorkerIsolation(p.WorkerIsolation, s.cfg.Runtime.DefaultWorkerIsolation)), p.WorkerGroupedSize, p.WorkerMaxWorkers)
@@ -296,7 +305,7 @@ func (s *Server) restoreManifestRuntime(candidate, previous *db.App, deploymentI
 	if _, err := s.store.ApplyAppManifestSettings(p); err != nil {
 		return err
 	}
-	if err := s.publishManifestRuntime(p); err != nil {
+	if err := s.publishManifestPolicy(p); err != nil {
 		return err
 	}
 	return s.store.ConfirmManifestSettingsRestored(deploymentID)

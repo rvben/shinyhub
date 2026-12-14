@@ -1310,7 +1310,7 @@ func TestRecoverProcesses_RemoteTierAdoptsByDeploymentID(t *testing.T) {
 	prx := proxy.New()
 	app := mustCreateApp(t, store, "remote-app")
 
-	depID := int64(7)
+	depID := mustCreateDeploymentInDir(t, store, app.ID, t.TempDir()).ID
 	if err := store.UpsertReplica(db.UpsertReplicaParams{
 		AppID: app.ID, Index: 0, Status: "running",
 		Provider: "remote_docker", Tier: "remote",
@@ -1324,7 +1324,7 @@ func TestRecoverProcesses_RemoteTierAdoptsByDeploymentID(t *testing.T) {
 		{ContainerID: "c-1", Running: true, URL: "https://w:8443/v1/data/tok", WorkerID: "node-a",
 			Labels: map[string]string{
 				process.LabelSlug: "remote-app", process.LabelReplicaIndex: "0",
-				process.LabelDeploymentID: "7",
+				process.LabelDeploymentID: strconv.FormatInt(depID, 10),
 			}},
 	}}
 	mgr := process.NewManager(t.TempDir(), process.NewNativeRuntime())
@@ -1371,7 +1371,7 @@ func TestRecoverProcesses_UnreachableUpWorkerLeavesReplicaRunning(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	depID := int64(7)
+	depID := mustCreateDeploymentInDir(t, store, app.ID, t.TempDir()).ID
 	if err := store.UpsertReplica(db.UpsertReplicaParams{
 		AppID: app.ID, Index: 0, Status: "running",
 		Provider: "remote_docker", Tier: "remote",
@@ -1416,7 +1416,7 @@ func TestRecoverProcesses_UnreachableDownWorkerMarksReplicaLost(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	depID := int64(7)
+	depID := mustCreateDeploymentInDir(t, store, app.ID, t.TempDir()).ID
 	if err := store.UpsertReplica(db.UpsertReplicaParams{
 		AppID: app.ID, Index: 0, Status: "running",
 		Provider: "remote_docker", Tier: "remote",
@@ -1469,7 +1469,7 @@ func TestRecoverProcesses_TotalInventoryOutageLeavesUpWorkerRunning(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	depID := int64(7)
+	depID := mustCreateDeploymentInDir(t, store, app.ID, t.TempDir()).ID
 	if err := store.UpsertReplica(db.UpsertReplicaParams{
 		AppID: app.ID, Index: 0, Status: "running",
 		Provider: "remote_docker", Tier: "remote",
@@ -1519,7 +1519,7 @@ func TestRecoverProcesses_DownSiblingWorkerReplicaMarkedLost(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	depID := int64(7)
+	depID := mustCreateDeploymentInDir(t, store, app.ID, t.TempDir()).ID
 	if err := store.UpsertReplica(db.UpsertReplicaParams{
 		AppID: app.ID, Index: 0, Status: "running",
 		Provider: "remote_docker", Tier: "remote",
@@ -1569,7 +1569,15 @@ func TestRecoverProcesses_RemoteStaleDeploymentNotAdopted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	depID := int64(8) // current deployment is 8
+	old := mustCreateDeploymentInDir(t, store, app.ID, t.TempDir())
+	current, err := store.BeginDeployment(app.ID, "v2", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromoteDeployment(current.ID); err != nil {
+		t.Fatal(err)
+	}
+	depID := current.ID
 	if err := store.UpsertReplica(db.UpsertReplicaParams{
 		AppID: app.ID, Index: 0, Status: "running",
 		Provider: "remote_docker", Tier: "remote",
@@ -1584,7 +1592,7 @@ func TestRecoverProcesses_RemoteStaleDeploymentNotAdopted(t *testing.T) {
 		{ContainerID: "c-old", Running: true, URL: "https://w:8443/v1/data/old",
 			Labels: map[string]string{
 				process.LabelSlug: "stale-app", process.LabelReplicaIndex: "0",
-				process.LabelDeploymentID: "5",
+				process.LabelDeploymentID: strconv.FormatInt(old.ID, 10),
 			}},
 	}}
 	mgr := process.NewManager(t.TempDir(), process.NewNativeRuntime())
@@ -1602,7 +1610,7 @@ func TestRecoverProcesses_RemoteLostReplicaSkipped(t *testing.T) {
 	prx := proxy.New()
 	app := mustCreateApp(t, store, "lost-app")
 
-	depID := int64(7)
+	depID := mustCreateDeploymentInDir(t, store, app.ID, t.TempDir()).ID
 	if err := store.UpsertReplica(db.UpsertReplicaParams{
 		AppID: app.ID, Index: 0, Status: db.ReplicaStatusLost,
 		Provider: "remote_docker", Tier: "remote",
@@ -1617,7 +1625,7 @@ func TestRecoverProcesses_RemoteLostReplicaSkipped(t *testing.T) {
 		{ContainerID: "c-1", Running: true, URL: "https://w:8443/v1/data/tok",
 			Labels: map[string]string{
 				process.LabelSlug: "lost-app", process.LabelReplicaIndex: "0",
-				process.LabelDeploymentID: "7",
+				process.LabelDeploymentID: strconv.FormatInt(depID, 10),
 			}},
 	}}
 	mgr := process.NewManager(t.TempDir(), process.NewNativeRuntime())
@@ -2376,5 +2384,62 @@ func TestReconcileInflightProducerDeploymentPreservesDeletingApp(t *testing.T) {
 	app, err = store.GetAppByID(app.ID)
 	if err != nil || app.Status != "deleting" {
 		t.Fatalf("startup lost deletion: app=%+v err=%v", app, err)
+	}
+}
+
+func TestRecoverProcessesStopFirstPublication(t *testing.T) {
+	for _, published := range []bool{false, true} {
+		t.Run(fmt.Sprintf("published=%t", published), func(t *testing.T) {
+			store := mustOpenStore(t)
+			app := mustCreateApp(t, store, "interrupted")
+			old, err := store.BeginDeployment(app.ID, "v1", t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.PromoteDeployment(old.ID); err != nil {
+				t.Fatal(err)
+			}
+			seedRecoveryReplica(t, store, app, old)
+			dep, err := store.BeginDeployment(app.ID, "v2", t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := 20500
+			if err := store.UpsertReplica(db.UpsertReplicaParams{
+				AppID: app.ID, Index: 0, Port: &port, Status: "running", Provider: "docker",
+				WorkerID: "candidate", DeploymentID: &dep.ID, AppVersion: dep.Version,
+				DesiredState: "running", ConsumerBooted: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if published {
+				if err := store.PromoteDeployment(dep.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rt := &fakeDockerRuntime{
+				containers: []process.ContainerInfo{{ID: "candidate", State: "running", Labels: map[string]string{
+					process.LabelSlug: app.Slug, process.LabelReplicaIndex: "0",
+					process.LabelDeploymentID: strconv.FormatInt(dep.ID, 10), process.LabelAppVersion: dep.Version,
+				}}},
+				pids: map[string]int{"candidate": 99000001},
+			}
+			prx := proxy.New()
+			mgr := process.NewManager(t.TempDir(), rt)
+			if err := lifecycle.ReconcileInflightDeployments(store); err != nil {
+				t.Fatal(err)
+			}
+			lifecycle.RecoverProcesses(store, mgr, prx, 0, false, "", nil, mustPrepareRecovery(t, store))
+			if prx.PoolHasAny(app.Slug) != published {
+				t.Errorf("published=%v routed=%v", published, prx.PoolHasAny(app.Slug))
+			}
+			rows, err := store.ListReplicas(app.ID)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("recovered replicas: %+v %v", rows, err)
+			}
+			if !published && (rows[0].Status != "stopped" || rows[0].WorkerID != "") {
+				t.Errorf("interrupted candidate still live: %+v", rows[0])
+			}
+		})
 	}
 }

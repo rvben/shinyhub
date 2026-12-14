@@ -23,10 +23,16 @@ If a deployment fails, the error names the failed phase and keeps the server's
 stable `failure_kind`. When a previous version exists, progress also says
 whether recovery restored it, left the app stopped, or could not recover it.
 
-If a deployment stops the old workers before starting the new ones and startup
-fails, ShinyHub restores the previous runtime settings in one transaction
-before restarting the old version. Display metadata, project membership and
-availability monitoring keep their committed values. If ShinyHub cannot
+When a deploy or rollback stops the old workers first, the new workers
+receive traffic only after ShinyHub records the deployment. If the database
+rejects that change, ShinyHub stops the new workers and tries to restart
+the version that was serving. If a data producer may have changed shared
+data, the app stays offline until a corrective deployment succeeds.
+
+If startup or recording the deployment fails, ShinyHub restores the previous
+runtime settings in one transaction before restarting the old version.
+Display metadata, project membership and availability monitoring keep
+their committed values. If ShinyHub cannot
 confirm the settings were restored, it reports a recovery failure and keeps
 the app offline. Starts and rollbacks use the saved settings, so ShinyHub
 blocks both until a deployment succeeds. Check the saved settings and

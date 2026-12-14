@@ -180,3 +180,36 @@ func TestListRoutableReplicas_CarriesPoolCap(t *testing.T) {
 		t.Errorf("AppMaxSessionsPerRepl = %d, want 7", rows[0].AppMaxSessionsPerRepl)
 	}
 }
+
+func TestListRoutableReplicasRequiresCommittedDeployment(t *testing.T) {
+	store := mustOpenDB(t)
+	owner := mustCreateUser(t, store, "owner", "admin")
+	app := mustCreateApp(t, store, "candidate", owner.ID)
+	for i, status := range []string{"succeeded", "pending", "failed"} {
+		dep, err := store.BeginDeployment(app.ID, status, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.UpsertReplica(db.UpsertReplicaParams{
+			AppID: app.ID, Index: i, Status: "running", DeploymentID: &dep.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		switch status {
+		case "succeeded":
+			err = store.PromoteDeployment(dep.ID)
+		case "failed":
+			err = store.FailDeployment(dep.ID)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.ListRoutableReplicas()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Replica.Index != 0 {
+			t.Errorf("after %s: got %d routes, want only committed replica 0", status, len(rows))
+		}
+	}
+}
