@@ -526,3 +526,20 @@ func TestDeploy_KeptHibernatedSkipsWait(t *testing.T) {
 		})
 	}
 }
+
+func TestDeploy_UnavailableCountAfterCommit(t *testing.T) {
+	const warning = "deployment committed, but app metadata could not be refreshed"
+	srv := deployStubServer(t, `{"slug":"demo","current_version":"v4","deploy_count":null,"warning":"`+warning+`"}`, nil)
+	writeTestCLIConfig(t, srv.URL)
+	stdout, stderr, err := execCLISplit(t, "deploy", deployTestBundleDir(t), "--slug", "demo", "-o", "json")
+	if err != nil {
+		t.Fatalf("deploy: %v stdout=%q stderr=%q", err, stdout, stderr)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	if count, exists := got["deploy_count"]; !exists || count != nil || got["version"] != "v4" || got["status"] != "deployed" || got["warning"] != warning || !strings.Contains(stderr, warning) {
+		t.Fatalf("want committed version with unknown count and warning: %s %s", stdout, stderr)
+	}
+}

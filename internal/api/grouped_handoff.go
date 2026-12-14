@@ -297,24 +297,8 @@ func (s *Server) manifestHandoffReasons(app *db.App, previous *db.Deployment, ma
 	rules, err := s.store.ListAppGroupAccess(app.Slug)
 	if err != nil {
 		reasons = append(reasons, "access: cannot inspect effective group policy")
-	} else {
-		desired, live := map[string]string{}, map[string]string{}
-		for _, g := range manifest.Access.ViewerGroups {
-			desired[g] = db.HigherMemberRole(desired[g], "viewer")
-		}
-		for _, g := range manifest.Access.ManagerGroups {
-			desired[g] = db.HigherMemberRole(desired[g], "manager")
-		}
-		for _, r := range rules {
-			if r.Source == "manual" {
-				delete(desired, r.Group)
-			} else if r.Source == "manifest" {
-				live[r.Group] = r.Role
-			}
-		}
-		if !reflect.DeepEqual(desired, live) {
-			reasons = append(reasons, "access: reconciliation changes effective manifest group rules")
-		}
+	} else if _, matches := manifestGroupAccess(manifest).Matches(rules); !matches {
+		reasons = append(reasons, "access: reconciliation changes effective manifest group rules")
 	}
 	return reasons
 }

@@ -121,3 +121,17 @@ func TestFleetDevAnnotation_IsReadOnlyStreamingAndPathAware(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployAnnotationNullableMetadata(t *testing.T) {
+	for _, name := range []string{"deploy_count", "version"} {
+		var nullable bool
+		for _, field := range schemaAnnotations["deploy"].OutputFields {
+			if field.Name == name {
+				nullable = field.Nullable
+			}
+		}
+		if !nullable {
+			t.Errorf("deploy must describe %s as nullable", name)
+		}
+	}
+}

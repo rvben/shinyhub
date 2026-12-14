@@ -200,11 +200,11 @@ func TestDeploy_HandoffAuditFailureStillCompletesBookkeeping(t *testing.T) {
 	}
 	// Make a real transition necessary after handoff's preflight has passed.
 	// An unchanged running status would correctly skip the audit insert.
-	srv.promoteDeployment = func(id int64) error {
+	srv.promoteDeployment = func(id int64, access *db.ManifestGroupAccess) error {
 		if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: app.Slug, Status: "degraded"}); err != nil {
 			return err
 		}
-		return store.PromoteDeployment(id)
+		return store.PromoteHandoff(id, access)
 	}
 	var auditFailures atomic.Int32
 	store.SetAuditErrorHook(func() { auditFailures.Add(1) })

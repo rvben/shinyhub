@@ -87,12 +87,11 @@ For a stop-first deployment, deploy proceeds in this order:
 7. Producer state is revalidated under the publication fence. If a writer from
    a retiring server completed in the meantime, the candidate producer runs
    again. Only then are the new app processes started and proxy-registered.
-8. The deployment is promoted and its complete schedule convergence state is
-   materialized.
-9. **Phase C - `[access]` group rules** reconcile into the per-app group
-   access table as `source = manifest`, preserving any manually-managed
-   rules. Unlike schedules, this is declarative: a group removed from the
-   manifest loses its manifest rule on the next deploy.
+8. **Phase C - publication and `[access]`.** The server commits the serving
+   version and its manifest group rules in one transaction. Manual grants
+   take precedence. A parallel handoff checks the effective rules again at
+   publication and leaves them untouched.
+9. The server records the complete schedule convergence state.
 
 Multiplex and grouped apps can hand off code and safe manifest changes without
 stopping the serving generation. Display metadata, resource limits, hibernation,
@@ -123,9 +122,10 @@ Phase A or Phase B failure aborts the deploy before the new bundle starts.
 Phase B is transactional: the old declaration set remains intact rather than
 leaving a partly-applied schedule set. A failed candidate producer also fails
 closed; if it may have replaced shared data, compatibility quarantine prevents
-the previous consumer from being restarted against uncertain data. Phase C
-failure returns HTTP 500 with the bundle already live; re-deploying re-runs the
-declarative access reconcile.
+the previous consumer from being restarted against uncertain data. If the
+server cannot apply the access rules or a handoff would need to change them,
+publication fails. The candidate does not become the serving version and the
+transaction leaves existing grants intact.
 
 Reloading the scheduler is a soft step: if the scheduler is not yet
 started (e.g. during early-startup deploys), the reload is skipped and
@@ -667,9 +667,10 @@ manager_groups = ["finance-leads"]         # granted the manager role
 
 Semantics:
 
-- **Declarative.** On every deploy, the manifest's `source = manifest` group
-  rules are reconciled to exactly the `[access]` block. Removing a group (or
-  the whole block) deletes its manifest rule on the next deploy.
+- **Declarative.** A full manifest replaces the app's manifest group rules.
+  Removing a group or the entire `[access]` block deletes the corresponding
+  manifest grants. Bundles without a manifest and sparse updates leave these
+  grants alone.
 - **Manual rules win.** Rules added through the UI / API / CLI (`shinyhub apps
   access group-grant`) are `source = manual` and are never modified or deleted
   by a manifest reconcile. If the manifest names a group that already has a
@@ -704,10 +705,10 @@ actions:
 | `update_app` | Phase A changed at least one `[app]` field. |
 | `schedule_create` | First time a `[[schedule]]` with this name is seen for this app. |
 | `schedule_update` | Subsequent deploys that mention an existing schedule. |
-| `reconcile_group_access` | Phase C reconciled at least one `[access]` group rule. |
+| `reconcile_group_access` | The published manifest declares at least one `[access]` group, including skipped declarations. |
 
 Hook executions are logged into the deploy log but do not emit per-hook
-audit events. The overall deploy is recorded as `app_deploy`.
+audit events. The overall deploy is recorded as `deploy`.
 
 ## Deploy response
 
@@ -752,8 +753,10 @@ and `true` only in that case); `manifest.schedules` is omitted when no
 `[[schedule]]` was upserted; `manifest.access_groups` is omitted when the
 `[access]` block is empty (each entry has `skipped: true` when a manual rule
 preempted it); the entire `manifest` key is omitted when the bundle has no
-`shinyhub.toml`. Top-level app fields stay in place so scripts that read
-`deploy_count` keep working.
+`shinyhub.toml`. If the server cannot refresh the app row after publication,
+the response still includes the committed slug, version, digest and a
+`warning`. It omits unverified app fields such as runtime status.
+`deploy_count` is null if the counter update or the refresh failed.
 
 When hooks are present, the top-level response also reports
 `hooks_declared` and `hooks_run`; `hooks_skipped` is present when a non-host

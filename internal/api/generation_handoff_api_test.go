@@ -320,8 +320,8 @@ func TestDeploy_PromotionAcknowledgementLossConfirmsDurableCandidateBeforeCleanu
 		t.Fatalf("first deploy: %d %s", rec.Code, rec.Body.String())
 	}
 	old, _ := store.GetActiveDeploymentGeneration(app.ID)
-	srv.SetGenerationCutoverForTest(func(id int64) error {
-		if err := store.PromoteDeployment(id); err != nil {
+	srv.SetGenerationCutoverForTest(func(id int64, access *db.ManifestGroupAccess) error {
+		if err := store.PromoteHandoff(id, access); err != nil {
 			return err
 		}
 		return errors.New("injected lost commit acknowledgement")

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rvben/shinyhub/internal/config"
+	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
 	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
@@ -60,7 +61,7 @@ func TestDeploy_GroupedHandoffPreservesClientsAndFailedCandidate(t *testing.T) {
 				})
 			}
 			if failure == "promotion" {
-				srv.SetGenerationCutoverForTest(func(int64) error { return errors.New("promotion failed") }, nil)
+				srv.SetGenerationCutoverForTest(func(int64, *db.ManifestGroupAccess) error { return errors.New("promotion failed") }, nil)
 			}
 			if failure == "proxy publication" {
 				srv.SetGenerationCutoverForTest(nil, func(string, int64) (int64, error) { return 0, errors.New("proxy publication failed") })
@@ -94,7 +95,7 @@ func TestDeploy_GroupedHandoffPreservesClientsAndFailedCandidate(t *testing.T) {
 					p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
 					return deploy.Run(p)
 				})
-				srv.SetGenerationCutoverForTest(store.PromoteDeployment, srv.proxy.ActivateGeneration)
+				srv.SetGenerationCutoverForTest(store.PromoteHandoff, srv.proxy.ActivateGeneration)
 				if retry := deployBareGeneration(t, srv, token, app.Slug, "print('v3')", false); retry.Code != http.StatusOK {
 					t.Fatalf("recovery deploy: %d %s", retry.Code, retry.Body.String())
 				}

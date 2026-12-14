@@ -2379,11 +2379,11 @@ var errPromotionUncertain = errors.New("deployment commit could not be verified"
 // commitStopFirst publishes a healthy pool only once its identities, serving
 // pointer and lifecycle status are durable. A lost commit acknowledgement must
 // not cause compensation against the version that actually won.
-func (s *Server) commitStopFirst(app *db.App, dep *db.Deployment, result *deploy.PoolResult, status db.UpdateAppStatusParams) error {
+func (s *Server) commitStopFirst(app *db.App, dep *db.Deployment, result *deploy.PoolResult, status db.UpdateAppStatusParams, access *db.ManifestGroupAccess) error {
 	if err := s.persistDeployedPool(app, dep, result); err != nil {
 		return fmt.Errorf("record deployment workers: %w", err)
 	}
-	err := s.store.PromoteDeploymentWithAppStatus(dep.ID, status)
+	err := s.store.PromoteDeploymentWithAppStatus(dep.ID, status, access)
 	if err == nil {
 		return nil
 	}
@@ -3575,12 +3575,13 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	statusUpdate := db.UpdateAppStatusParams{Slug: slug, Status: deployedStatus, Reason: "deploy_succeeded", Audit: s.auditParams(r, "app_status_changed", "app", slug, "")}
+	access := manifestGroupAccess(manifest)
 	committing := err == nil
 	if committing {
 		keepFiles = true
 		deployResponse.event(deployevent.Phase("commit", deployevent.StatusStarted, "Recording the new deployment"))
 		if !generationHandoff {
-			err = s.commitStopFirst(app, pendingDep, result, statusUpdate)
+			err = s.commitStopFirst(app, pendingDep, result, statusUpdate, access)
 		}
 	}
 	if err != nil {
@@ -3634,6 +3635,9 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		if committing {
 			failurePhase = "commit"
 			reason = "could not record the new deployment"
+			if errors.Is(err, db.ErrManifestAccess) {
+				reason = "manifest access apply failed"
+			}
 			kind = deployfail.ServerError
 		}
 		var settingsRestoreErr error
@@ -3759,7 +3763,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	var deployWarning string
+	var deployWarnings []string
 	deploymentPromoted := false
 
 	if generationHandoff {
@@ -3785,7 +3789,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		}
 
 		defer s.reconcileHandoffPolicy(slug, app.ID)
-		promoteErr := s.promoteDeployment(pendingDep.ID)
+		promoteErr := s.promoteDeployment(pendingDep.ID, access)
 		if promoteErr != nil {
 			// A database commit acknowledgement may be lost after the transaction
 			// became durable. Re-read the authority before deciding which runtime
@@ -3807,11 +3811,16 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 					deployResponse.fail(http.StatusInternalServerError, "working route was preserved but runtime selection requires startup repair", "", "commit")
 					return
 				}
-				s.failDeployment(pendingDep.ID, "new generation could not be published: "+promoteErr.Error())
+				reason := "new version could not be recorded; working version preserved"
+				if errors.Is(promoteErr, db.ErrManifestAccess) {
+					reason = "group access could not be confirmed, previous version preserved"
+				}
+				slog.Error("deploy: handoff promotion failed", "slug", slug, "deployment_id", pendingDep.ID, "err", promoteErr)
+				s.failDeployment(pendingDep.ID, reason)
 				s.stopAndForgetCandidate(slug, pendingDep.ID)
 				endHandoff(promoteErr)
 				s.recordDeploy("failure")
-				deployResponse.fail(http.StatusInternalServerError, "new version could not be recorded; working version preserved", "", "commit")
+				deployResponse.fail(http.StatusInternalServerError, reason, "", "commit")
 				return
 			default:
 				drainingRowsStaged = false
@@ -3870,11 +3879,11 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		}
 		placeholdersCommitted = true
 		if schedules, reloadErr := s.store.ListSchedulesByApp(app.ID); reloadErr != nil {
-			deployWarning = "deployment is serving but schedule reload requires reconciliation: " + reloadErr.Error()
+			deployWarnings = append(deployWarnings, "deployment is serving but schedule reload requires reconciliation: "+reloadErr.Error())
 		} else {
 			for _, schedule := range schedules {
 				if reloadErr := s.reloadScheduler(schedule.ID, slug, schedule.Name); reloadErr != nil {
-					deployWarning = "deployment is serving but schedule reload requires reconciliation: " + reloadErr.Error()
+					deployWarnings = append(deployWarnings, "deployment is serving but schedule reload requires reconciliation: "+reloadErr.Error())
 				}
 			}
 		}
@@ -3910,15 +3919,14 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Only a published deployment counts, including after a handoff.
-	if err := s.store.IncrementDeployCount(slug); err != nil {
-		slog.Error("deploy: increment deploy_count failed; bundle is deployed", "slug", slug, "err", err)
+	countErr := s.store.IncrementDeployCount(slug)
+	if countErr != nil {
+		slog.Error("deploy: increment deploy_count failed", "slug", slug, "err", countErr)
+		deployWarnings = append(deployWarnings, "deployment committed, but the deploy count could not be updated")
 	}
 
-	// Once promoted, the pool is on its new bundle and the stored settings
-	// whatever the request does next, so the boot outcome is recorded here:
-	// ahead of manifest configuration that can still fail the request, and
-	// ahead of the read of the row the response carries, which would otherwise
-	// show the outcome this boot replaced.
+	// Only a published bundle owns the boot result. Persist it before
+	// reading the app row so the response reflects this boot.
 	s.recordPoolBoot(app.ID, slug, bootedSeq, "deploy", result, keepDown)
 
 	// Record that this bundle's environment is built and its post-deploy hooks
@@ -3936,11 +3944,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.UpdateAppStatus(statusUpdate); err != nil {
 			slog.Error("deploy: published handoff status requires reconciliation", "slug", slug, "err", err)
 			warning := "deployment is serving; app status could not be recorded and will be reconciled"
-			if deployWarning == "" {
-				deployWarning = warning
-			} else {
-				deployWarning += "; " + warning
-			}
+			deployWarnings = append(deployWarnings, warning)
 		}
 	}
 	deployResponse.event(deployevent.Phase("commit", deployevent.StatusCompleted, "Deployment recorded"))
@@ -3951,7 +3955,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	scheduleConvergence, err := s.reconcileAndDispatchScheduleConvergence(app.ID, pendingDep.ID)
 	if err != nil {
 		slog.Error("schedule convergence reconciliation failed", "slug", slug, "err", err)
-		deployWarning = "deployment committed; schedule convergence will repair asynchronously: " + err.Error()
+		deployWarnings = append(deployWarnings, "deployment committed; schedule convergence will repair asynchronously: "+err.Error())
 		scheduleConvergence = nil
 	}
 	for i := range scheduleConvergence {
@@ -3987,17 +3991,8 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("deploy: roll feasibility preflight failed", "slug", slug, "err", listErr)
 	}
 
-	// Phase C: reconcile manifest-declared per-app group access. Runs whenever a
-	// manifest is present so a removed [access] block drops its manifest rules
-	// (declarative); manual rules are preserved by the store.
-	if manifest != nil && !manifest.Sparse {
-		agResults, err := s.applyManifestAccessGroups(app, manifest.Access)
-		if err != nil {
-			slog.Error("manifest [access] apply failed", "slug", slug, "err", err)
-			s.recordDeploy("failure")
-			deployResponse.fail(http.StatusInternalServerError, "manifest access apply failed", "", "configuration")
-			return
-		}
+	if access != nil {
+		agResults := manifestGroupResults(access)
 		if len(agResults) > 0 {
 			manifestSummary.AccessGroups = agResults
 		}
@@ -4042,10 +4037,13 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	deployResponse.event(deployevent.Phase("cleanup", deployevent.StatusCompleted, "Cleanup complete"))
 
 	updatedApp, err := s.store.GetAppBySlug(slug)
+	var deployCount *int
 	if err != nil {
-		s.recordDeploy("failure")
-		deployResponse.fail(http.StatusInternalServerError, "internal server error", "", "commit")
-		return
+		slog.Error("deploy: reload committed app failed", "slug", slug, "err", err)
+		deployWarnings = append(deployWarnings, "deployment committed, but app metadata could not be refreshed")
+		updatedApp = nil
+	} else if countErr == nil {
+		deployCount = &updatedApp.DeployCount
 	}
 
 	if u := auth.UserFromContext(r.Context()); u != nil {
@@ -4061,20 +4059,25 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 				"deployment_id":  pendingDep.ID,
 				"version":        version,
 				"content_digest": pendingDep.ContentDigest,
-				"deploy_count":   updatedApp.DeployCount,
+				"deploy_count":   deployCount,
 			}),
 			IPAddress: s.ClientIP(r),
 			RunID:     runID,
 		})
 	}
 
-	// Top-level keys remain the *db.App fields (compat: CLI / scripts that
-	// read deploy_count still work) and a new "manifest" key is added when
-	// any [app] field or [[schedule]] was applied. omitempty keeps the wire
-	// shape clean for bundles without a shinyhub.toml.
+	// The committed identity is independent of the final read. If that read
+	// fails, omit the app projection so no stale settings or status leak into
+	// the receipt. An unavailable count is explicitly null in either case.
 	resp := struct {
 		*db.App
-		Manifest *ManifestApplied `json:"manifest,omitempty"`
+		ID                   int64            `json:"id"`
+		Slug                 string           `json:"slug"`
+		CurrentVersion       string           `json:"current_version"`
+		ContentDigest        string           `json:"content_digest"`
+		LastDeploymentStatus string           `json:"last_deployment_status"`
+		DeployCount          *int             `json:"deploy_count"`
+		Manifest             *ManifestApplied `json:"manifest,omitempty"`
 		// HooksSkipped is non-zero when the runtime prepared deps inside a
 		// container and post-deploy hooks were therefore not run. omitempty
 		// keeps the wire shape clean for the common case.
@@ -4097,17 +4100,23 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		StopFirstIdle       bool `json:"stop_first_idle,omitempty"`
 		DrainTimeoutSeconds int  `json:"drain_timeout_seconds,omitempty"`
 	}{
-		App:                 updatedApp,
-		HooksSkipped:        result.HooksSkipped,
-		HooksDeclared:       result.HooksDeclared,
-		HooksRun:            result.HooksRun,
-		KeptStopped:         keepDown && !keepHibernated,
-		KeptHibernated:      keepDown && keepHibernated,
-		ScheduleConvergence: scheduleConvergence,
-		Warning:             deployWarning,
-		Handoff:             generationHandoff,
-		StopFirstReason:     unsupportedReason,
-		StopFirstIdle:       idleStopFirst,
+		App:                  updatedApp,
+		ID:                   app.ID,
+		Slug:                 slug,
+		CurrentVersion:       version,
+		ContentDigest:        pendingDep.ContentDigest,
+		LastDeploymentStatus: db.DeploymentSucceeded,
+		DeployCount:          deployCount,
+		HooksSkipped:         result.HooksSkipped,
+		HooksDeclared:        result.HooksDeclared,
+		HooksRun:             result.HooksRun,
+		KeptStopped:          keepDown && !keepHibernated,
+		KeptHibernated:       keepDown && keepHibernated,
+		ScheduleConvergence:  scheduleConvergence,
+		Warning:              strings.Join(deployWarnings, "; "),
+		Handoff:              generationHandoff,
+		StopFirstReason:      unsupportedReason,
+		StopFirstIdle:        idleStopFirst,
 	}
 	if generationHandoff {
 		resp.DrainTimeoutSeconds = s.generationDrainTimeoutSeconds()
@@ -4115,8 +4124,6 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	if !manifestSummary.IsEmpty() {
 		resp.Manifest = &manifestSummary
 	}
-	// Record success only here, after every remaining error path has passed, so
-	// shinyhub_deploys_total{result} matches the client-visible HTTP result.
 	s.recordDeploy("success")
 	deployResponse.result(resp)
 }
@@ -4435,7 +4442,7 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 	}
 	committing := err == nil
 	if committing {
-		err = s.commitStopFirst(app, pendingDep, result, db.UpdateAppStatusParams{Slug: slug, Status: "running"})
+		err = s.commitStopFirst(app, pendingDep, result, db.UpdateAppStatusParams{Slug: slug, Status: "running"}, nil)
 	}
 	if err != nil {
 		if s.proxy != nil {
@@ -5670,21 +5677,11 @@ func (s *Server) handleRevokeAppGroupAccess(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "group is required")
 		return
 	}
-	// Manifest-sourced rules are managed by the bundle; the API must not delete
-	// them (the next deploy would re-create them anyway). Direct callers get a
-	// clear 409 instead of a surprising transient removal.
-	rules, err := s.store.ListAppGroupAccess(slug)
-	if err != nil {
-		writeInternal(w, r, "internal server error", err)
-		return
-	}
-	for _, ru := range rules {
-		if ru.Group == group && ru.Source == "manifest" {
+	if err := s.store.RevokeAppGroupAccess(slug, group); err != nil {
+		if errors.Is(err, db.ErrManifestManagedGroup) {
 			writeError(w, http.StatusConflict, "this group rule is managed by the bundle manifest; remove it from shinyhub.toml")
 			return
 		}
-	}
-	if err := s.store.RevokeAppGroupAccess(slug, group); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "group rule not found")
 			return

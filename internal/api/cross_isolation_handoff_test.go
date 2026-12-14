@@ -103,7 +103,7 @@ func TestDeploy_CrossIsolationHandoff(t *testing.T) {
 					return deploy.Run(p)
 				})
 				if failure == "promotion" {
-					srv.SetGenerationCutoverForTest(func(int64) error { return errors.New("promotion failed") }, nil)
+					srv.SetGenerationCutoverForTest(func(int64, *db.ManifestGroupAccess) error { return errors.New("promotion failed") }, nil)
 				}
 				if failure == "publication" {
 					srv.SetGenerationCutoverForTest(nil, func(string, int64) (int64, error) { return 0, errors.New("publication failed") })

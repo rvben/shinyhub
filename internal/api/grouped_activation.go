@@ -226,7 +226,7 @@ func (s *Server) rollGroupedActivation(ctx context.Context, app *db.App, current
 	if err := s.store.RecordDeploymentScheduleSnapshot(candidate.ID, app.ID); err != nil {
 		return s.activationRepairError(err)
 	}
-	if err := s.promoteDeployment(candidate.ID); err != nil {
+	if err := s.promoteDeployment(candidate.ID, nil); err != nil {
 		authority, readErr := s.store.GetActiveDeploymentGeneration(app.ID)
 		if readErr != nil {
 			return s.activationRepairError(errors.Join(err, readErr))

@@ -77,7 +77,7 @@ cmd="true"
 				return deploy.Run(p)
 			})
 			if failure == "promotion" {
-				srv.SetGenerationCutoverForTest(func(int64) error { return errors.New("promotion failure") }, nil)
+				srv.SetGenerationCutoverForTest(func(int64, *db.ManifestGroupAccess) error { return errors.New("promotion failure") }, nil)
 			}
 			if failure == "proxy" {
 				srv.SetGenerationCutoverForTest(nil, func(string, int64) (int64, error) { return 0, errors.New("proxy failure") })

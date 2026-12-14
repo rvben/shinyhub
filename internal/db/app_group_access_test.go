@@ -264,3 +264,27 @@ func TestReconcileFromManifest_PreservesManual(t *testing.T) {
 		t.Fatalf("manual row not preserved after empty reconcile: %v", rules)
 	}
 }
+
+func TestRevokeAppGroupAccessPreservesNewManifestRule(t *testing.T) {
+	store := dbtest.New(t)
+	const slug = "revoke-during-promotion"
+	if _, err := store.CreateApp(db.CreateAppParams{Slug: slug, Name: slug, OwnerID: agaOwner(t, store)}); err != nil {
+		t.Fatal(err)
+	}
+	// A promotion can install a manifest grant after a revoke request has
+	// inspected the rules but before its delete executes.
+	rules, err := store.ListAppGroupAccess(slug)
+	if err != nil || len(rules) != 0 {
+		t.Fatalf("initial rules: %+v %v", rules, err)
+	}
+	if _, err := store.ReconcileAppGroupAccessFromManifest(slug, []db.AppGroupRule{{Group: "team", Role: "viewer"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RevokeAppGroupAccess(slug, "team"); !errors.Is(err, db.ErrManifestManagedGroup) {
+		t.Errorf("expected a manifest conflict, got %v", err)
+	}
+	rules, err = store.ListAppGroupAccess(slug)
+	if err != nil || len(rules) != 1 || rules[0].Source != "manifest" {
+		t.Fatalf("grant lost: %+v %v", rules, err)
+	}
+}

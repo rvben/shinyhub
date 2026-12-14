@@ -513,16 +513,12 @@ func runDeploy(cmd *cobra.Command, args []string, f *deployFlags) error {
 	// Extract fields from the response for the result envelope and human summary.
 	var appResp map[string]any
 	deployCount := 0
-	currentVersion := ""
 	keptStopped := false
 	keptHibernated := false
 	deployStatus := ""
 	if err := json.Unmarshal(out, &appResp); err == nil {
 		if v, ok := appResp["deploy_count"].(float64); ok {
 			deployCount = int(v)
-		}
-		if v, ok := appResp["current_version"].(string); ok {
-			currentVersion = v
 		}
 		keptStopped, _ = appResp["kept_stopped"].(bool)
 		keptHibernated, _ = appResp["kept_hibernated"].(bool)
@@ -693,17 +689,12 @@ func runDeploy(cmd *cobra.Command, args []string, f *deployFlags) error {
 	}
 
 	if format == formatJSON {
-		// deploy_count and version are always present so consumers can rely on
-		// these keys existing. deploy_count is 0 when the server omits it (older
-		// servers); version is "" when the server does not report one.
-		// kept_stopped is always present for the same reason: a consumer must be
-		// able to distinguish "deployed and live" from "deployed and still down"
-		// without matching on prose.
+		// Keep the receipt keys present and preserve null for unavailable metadata.
 		result := map[string]any{
 			"status":          "deployed",
 			"slug":            slug,
-			"deploy_count":    deployCount,
-			"version":         currentVersion,
+			"deploy_count":    appResp["deploy_count"],
+			"version":         appResp["current_version"],
 			"kept_stopped":    keptStopped,
 			"kept_hibernated": keptHibernated,
 			"url":             target,

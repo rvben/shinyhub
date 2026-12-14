@@ -151,7 +151,7 @@ type Server struct {
 	outcomeRetrySleep func(time.Duration)
 	// Generation cutover is split into independently testable durable and
 	// in-memory publication phases.
-	promoteDeployment       func(int64) error
+	promoteDeployment       func(int64, *db.ManifestGroupAccess) error
 	activateProxyGeneration func(string, int64) (int64, error)
 	// beforeIdleDeregister runs after a stop-first deploy was admitted because
 	// the app was not in use and before the route is removed; nil in production.
@@ -335,7 +335,7 @@ func New(cfg *config.Config, store *db.Store, manager *process.Manager, prx *pro
 		deployRun:               deploy.Run,
 		deployReplica:           deploy.RunReplica,
 		resumeReplica:           deploy.ResumeReplica,
-		promoteDeployment:       store.PromoteDeployment,
+		promoteDeployment:       store.PromoteHandoff,
 		activateProxyGeneration: prx.ActivateGeneration,
 		availableMemoryMB:       hostAvailableMemoryMB,
 		appOperationLockDir:     appOperationLockDir,
@@ -832,7 +832,7 @@ func (s *Server) SetDeployRunForTest(fn func(deploy.Params) (*deploy.PoolResult,
 // failure between runtime selection, durable publication, and proxy publish.
 // It must be called before the server handles requests.
 func (s *Server) SetGenerationCutoverForTest(
-	promote func(int64) error,
+	promote func(int64, *db.ManifestGroupAccess) error,
 	activateProxy func(string, int64) (int64, error),
 ) {
 	if promote != nil {

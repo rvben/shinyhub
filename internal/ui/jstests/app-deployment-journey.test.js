@@ -179,6 +179,22 @@ for(const [body,heading,description] of [
   assert.equal(h.doc.querySelector('.deploy-overview-link').hidden,true,'No duplicate Overview link on completion');
 });
 
+test('a committed deployment with unavailable metadata shows the warning and leaves health unconfirmed', async t => {
+  const warning = 'deployment committed, but app metadata could not be refreshed';
+  const h = harness(t, {upload: async () => ({
+    slug: 'sales', current_version: 'v2', last_deployment_status: 'succeeded', deploy_count: null, warning,
+  })});
+  h.deploy({slug:'sales'});
+  h.select();
+  h.field('deploy-submit').disabled = false;
+  h.field('deploy-submit').click();
+  await settle();
+  assert.equal(h.doc.querySelector('.deploy-result-heading').textContent, 'Deployment complete.');
+  assert.match(h.field('deploy-result-description').textContent, /current health/);
+  assert.equal(h.field('deploy-warning').hidden, false);
+  assert.equal(h.field('deploy-warning').textContent, warning);
+});
+
 test('successful deployment preserves a server warning instead of hiding partial outcomes',async t=>{
   const h=harness(t,{upload:async()=>({app:{status:'running'},warning:'Some schedules could not converge.'})});h.deploy({slug:'sales'});h.select();h.field('deploy-submit').disabled=false;h.field('deploy-submit').click();await settle();
   assert.equal(h.field('deploy-warning').hidden,false);assert.match(h.field('deploy-warning').textContent,/schedules/);

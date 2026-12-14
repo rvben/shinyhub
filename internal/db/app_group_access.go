@@ -82,10 +82,13 @@ func (s *Store) GrantAppGroupAccess(slug, group, role, source string) error {
 	return nil
 }
 
-// RevokeAppGroupAccess removes a group rule. Returns ErrNotFound when absent.
+var ErrManifestManagedGroup = errors.New("group rule managed by the bundle manifest")
+
+// RevokeAppGroupAccess removes only a manual grant. The DELETE checks
+// ownership so a concurrent promotion cannot lose a new manifest rule.
 func (s *Store) RevokeAppGroupAccess(slug, group string) error {
 	result, err := s.db.Exec(
-		`DELETE FROM app_group_access WHERE app_slug = ? AND group_name = ?`, slug, group)
+		`DELETE FROM app_group_access WHERE app_slug = ? AND group_name = ? AND source = 'manual'`, slug, group)
 	if err != nil {
 		return fmt.Errorf("revoke app group access: %w", err)
 	}
@@ -94,6 +97,15 @@ func (s *Store) RevokeAppGroupAccess(slug, group string) error {
 		return fmt.Errorf("revoke app group access rows: %w", err)
 	}
 	if n == 0 {
+		var managed bool
+		if err := s.db.QueryRow(`SELECT EXISTS (
+			SELECT 1 FROM app_group_access WHERE app_slug = ? AND group_name = ? AND source = 'manifest'
+		)`, slug, group).Scan(&managed); err != nil {
+			return fmt.Errorf("check manifest grant: %w", err)
+		}
+		if managed {
+			return ErrManifestManagedGroup
+		}
 		return ErrNotFound
 	}
 	return nil
@@ -101,7 +113,13 @@ func (s *Store) RevokeAppGroupAccess(slug, group string) error {
 
 // ListAppGroupAccess returns all group rules for slug, ordered by group name.
 func (s *Store) ListAppGroupAccess(slug string) ([]AppGroupRule, error) {
-	rows, err := s.db.Query(
+	return listAppGroupAccess(s.db, slug)
+}
+
+func listAppGroupAccess(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, slug string) ([]AppGroupRule, error) {
+	rows, err := q.Query(
 		`SELECT group_name, role, source FROM app_group_access WHERE app_slug = ? ORDER BY group_name`, slug)
 	if err != nil {
 		return nil, err
@@ -199,6 +217,42 @@ func memberRank(role string) int {
 	}
 }
 
+var ErrManifestAccess = errors.New("manifest access could not be applied")
+
+// ManifestGroupAccess describes a complete manifest policy. A nil policy
+// preserves the current rules. An empty policy clears manifest grants.
+// Skipped reports groups protected by manual grants at publication.
+type ManifestGroupAccess struct {
+	Rules   []AppGroupRule
+	Skipped []string
+}
+
+// Matches reports whether a parallel handoff can leave live rules untouched.
+// Manual grants override manifest declarations, including grants made during boot.
+func (a *ManifestGroupAccess) Matches(live []AppGroupRule) (skipped []string, ok bool) {
+	desired := make(map[string]string, len(a.Rules))
+	for _, rule := range a.Rules {
+		desired[rule.Group] = rule.Role
+	}
+	for _, rule := range live {
+		role, exists := desired[rule.Group]
+		switch rule.Source {
+		case "manual":
+			if exists {
+				skipped = append(skipped, rule.Group)
+			}
+		case "manifest":
+			if !exists || role != rule.Role {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		delete(desired, rule.Group)
+	}
+	return skipped, len(desired) == 0
+}
+
 // ReconcileAppGroupAccessFromManifest replaces the app's source='manifest' group
 // rules with exactly the given desired rules, in one transaction. Rules whose
 // group already has a source='manual' row are NOT applied (manual is
@@ -217,6 +271,18 @@ func (s *Store) ReconcileAppGroupAccessFromManifest(slug string, rules []AppGrou
 		}
 	}()
 
+	skipped, err = reconcileManifestGroupsTx(ctx, tx, slug, rules)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("reconcile manifest group access: commit: %w", err)
+	}
+	committed = true
+	return skipped, nil
+}
+
+func reconcileManifestGroupsTx(ctx context.Context, tx writeTx, slug string, rules []AppGroupRule) (skipped []string, err error) {
 	// Collect groups that have a manual row - these are authoritative and must
 	// not be touched.
 	manual := map[string]struct{}{}
@@ -260,18 +326,21 @@ func (s *Store) ReconcileAppGroupAccessFromManifest(slug string, rules []AppGrou
 		// ON CONFLICT DO UPDATE ... WHERE clause both the target row and the
 		// excluded pseudo-row are in scope, so Postgres rejects a bare `source`
 		// as ambiguous (42702). The guard reads the EXISTING row's source.
-		if _, err := tx.ExecContext(ctx,
+		result, err := tx.ExecContext(ctx,
 			`INSERT INTO app_group_access (app_slug, group_name, role, source) VALUES (?, ?, ?, 'manifest')
 			 ON CONFLICT (app_slug, group_name) DO UPDATE SET role = excluded.role, source = 'manifest'
 			 WHERE app_group_access.source = 'manifest'`,
-			slug, rule.Group, rule.Role); err != nil {
+			slug, rule.Group, rule.Role)
+		if err != nil {
 			return nil, fmt.Errorf("reconcile manifest group access: upsert: %w", err)
 		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			skipped = append(skipped, rule.Group)
+		}
 	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("reconcile manifest group access: commit: %w", err)
-	}
-	committed = true
 	return skipped, nil
 }

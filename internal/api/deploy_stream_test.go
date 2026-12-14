@@ -54,3 +54,119 @@ func TestDeployResponderStreamsAndPreservesFailedPhase(t *testing.T) {
 		t.Fatalf("terminal event = %#v", terminal)
 	}
 }
+
+// A streamed response gives us a deterministic boundary between publication
+// and the final read of app metadata.
+type afterDeployCleanup struct {
+	*httptest.ResponseRecorder
+	after func()
+}
+
+func (w *afterDeployCleanup) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	var event deployevent.Event
+	if json.Unmarshal(p, &event) == nil && event.Type == deployevent.TypePhase && event.Phase == "cleanup" && event.Status == deployevent.StatusCompleted {
+		w.after()
+	}
+	return n, err
+}
+
+func TestDeploy_PostCommitMetadataUnavailable(t *testing.T) {
+	srv, store, token := newManifestE2EServer(t)
+	defer srv.Close()
+	const slug = "commit-reload"
+	defer srv.manager.Stop(slug)
+	app := createGenerationTestApp(t, store, slug, 1, 16)
+	body, ctype := buildMultiFileBundleUpload(t, map[string]string{
+		"app.py":        "from shiny import App\n",
+		"shinyhub.toml": "[access]\nviewer_groups=[\"team\"]\n",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/apps/"+slug+"/deploy", body)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", ctype)
+	req.Header.Set("Accept", deployevent.MediaType)
+	unavailable := false
+	rec := &afterDeployCleanup{ResponseRecorder: httptest.NewRecorder(), after: func() {
+		if _, err := store.DB().Exec("ALTER TABLE apps RENAME COLUMN description TO unreadable_description"); err != nil {
+			t.Fatal(err)
+		}
+		unavailable = true
+	}}
+	srv.Router().ServeHTTP(rec, req)
+	if !unavailable {
+		t.Fatalf("did not reach cleanup: %s", rec.Body)
+	}
+	if _, err := store.GetAppBySlug(slug); err == nil {
+		t.Fatal("metadata read did not fail")
+	}
+	if _, err := store.DB().Exec("ALTER TABLE apps RENAME COLUMN unreadable_description TO description"); err != nil {
+		t.Fatal(err)
+	}
+	active, err := store.GetServingDeployment(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last deployevent.Event
+	dec := json.NewDecoder(rec.Body)
+	for dec.More() {
+		var event deployevent.Event
+		if err := dec.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		last = event
+	}
+	if last.Type != deployevent.TypeResult {
+		t.Fatalf("version %s committed but terminal event was %+v", active.Version, last)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(last.Result, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["slug"] != slug || got["current_version"] != active.Version || got["content_digest"] != active.ContentDigest || got["manifest"] == nil || got["deploy_count"] != nil || got["status"] != nil {
+		t.Fatalf("unreliable result: %s", last.Result)
+	}
+	if warning, _ := got["warning"].(string); !strings.Contains(warning, "committed") || !strings.Contains(warning, "metadata") {
+		t.Fatalf("missing warning: %s", last.Result)
+	}
+}
+
+func TestDeploy_PostCommitCounterFailure(t *testing.T) {
+	srv, store, token := newManifestE2EServer(t)
+	defer srv.Close()
+	const slug = "commit-count"
+	defer srv.manager.Stop(slug)
+	app := createGenerationTestApp(t, store, slug, 1, 16)
+	installDBFailureTrigger(t, store, dbFailureTrigger{
+		name: "reject_deploy_count", table: "apps", event: "UPDATE",
+		condition: "NEW.deploy_count > OLD.deploy_count",
+	})
+	rec := deployManifest(t, srv, token, slug, "[access]\nviewer_groups=[\"team\"]\n")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deploy: %d %s", rec.Code, rec.Body)
+	}
+	active, err := store.GetServingDeployment(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if count, ok := got["deploy_count"]; !ok || count != nil || got["current_version"] != active.Version || got["status"] == nil {
+		t.Errorf("version=%v, status=%v, count=%v, present=%t", got["current_version"], got["status"], count, ok)
+	}
+	if warning, _ := got["warning"].(string); !strings.Contains(warning, "count") {
+		t.Errorf("missing counter warning: %q", warning)
+	}
+	events, err := store.ListAuditEvents("deploy", 1, 0)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("deploy audit events: %v %v", events, err)
+	}
+	var detail map[string]any
+	if err := json.Unmarshal([]byte(events[0].Detail), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if count, ok := detail["deploy_count"]; !ok || count != nil || detail["version"] != active.Version {
+		t.Errorf("inaccurate audit: %s", events[0].Detail)
+	}
+}

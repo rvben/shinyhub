@@ -119,6 +119,12 @@ Every line is an independent JSON object. The stable top-level event types are:
 - `error`: the terminal failure event with `phase`, `status_code`,
   `failure_kind`, and `message`.
 
+A `result` with a metadata warning means the deployment committed. Check
+the app overview for current health before deciding whether to take action.
+Both the API and CLI report `deploy_count` as `null` if the server could
+not update or read it. The CLI's JSON `version` is also `null` if an older
+server omits the version.
+
 Phase statuses are `started`, `progress`, `completed`, `warning`, and `failed`.
 Additional optional fields include `elapsed_seconds`, `current`, `total`,
 `replica`, `file_count`, `bytes`, and `digest`.

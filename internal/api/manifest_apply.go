@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"sort"
 	"time"
 
 	"github.com/rvben/shinyhub/internal/config"
@@ -480,10 +481,12 @@ func derefStringOrEmpty(p *string) string {
 	return *p
 }
 
-// applyManifestAccessGroups flattens the manifest [access] block to desired
-// group rules (manager wins when a group appears in both lists) and reconciles
-// them into app_group_access as source='manifest', preserving any manual rules.
-func (s *Server) applyManifestAccessGroups(app *db.App, access deploy.AppAccess) ([]ManifestAccessGroupResult, error) {
+// A full manifest owns the whole set, even when [access] is absent.
+func manifestGroupAccess(manifest *deploy.Manifest) *db.ManifestGroupAccess {
+	if manifest == nil || manifest.Sparse {
+		return nil
+	}
+	access := manifest.Access
 	desired := map[string]string{}
 	for _, g := range access.ViewerGroups {
 		desired[g] = db.HigherMemberRole(desired[g], "viewer")
@@ -495,20 +498,21 @@ func (s *Server) applyManifestAccessGroups(app *db.App, access deploy.AppAccess)
 	for g, role := range desired {
 		rules = append(rules, db.AppGroupRule{Group: g, Role: role})
 	}
-	skipped, err := s.store.ReconcileAppGroupAccessFromManifest(app.Slug, rules)
-	if err != nil {
-		return nil, err
-	}
+	sort.Slice(rules, func(i, j int) bool { return rules[i].Group < rules[j].Group })
+	return &db.ManifestGroupAccess{Rules: rules}
+}
+
+func manifestGroupResults(access *db.ManifestGroupAccess) []ManifestAccessGroupResult {
 	skippedSet := map[string]struct{}{}
-	for _, g := range skipped {
+	for _, g := range access.Skipped {
 		skippedSet[g] = struct{}{}
 	}
-	results := make([]ManifestAccessGroupResult, 0, len(rules))
-	for _, r := range rules {
+	results := make([]ManifestAccessGroupResult, 0, len(access.Rules))
+	for _, r := range access.Rules {
 		_, sk := skippedSet[r.Group]
 		results = append(results, ManifestAccessGroupResult{Group: r.Group, Role: r.Role, Skipped: sk})
 	}
-	return results, nil
+	return results
 }
 
 // ManifestAccessGroupResult records the outcome of one [access] group rule

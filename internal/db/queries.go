@@ -2643,16 +2643,22 @@ func (s *Store) BeginDeploymentWithOrigin(appID int64, version, bundleDir, runID
 // PromoteDeployment atomically marks a pending deployment live and terminalizes
 // every older pending attempt for the same app. It is idempotent for an already
 // succeeded target so a caller can safely recover an ambiguous commit result.
-func (s *Store) PromoteDeployment(id int64) error { return s.promoteDeployment(id, nil) }
+func (s *Store) PromoteDeployment(id int64) error { return s.promoteDeployment(id, nil, nil) }
 
-// PromoteDeploymentWithAppStatus commits the serving bundle, recovered lifecycle
-// intent, and the required transition audit together. A failed transaction leaves
-// the previous serving digest intact so fleet retries cannot skip recovery.
-func (s *Store) PromoteDeploymentWithAppStatus(id int64, status UpdateAppStatusParams) error {
-	return s.promoteDeployment(id, &status)
+// PromoteHandoff verifies that access still matches the live release before
+// publishing a parallel generation. Existing sessions keep their own workers.
+func (s *Store) PromoteHandoff(id int64, access *ManifestGroupAccess) error {
+	return s.promoteDeployment(id, nil, access)
 }
 
-func (s *Store) promoteDeployment(id int64, appStatus *UpdateAppStatusParams) error {
+// PromoteDeploymentWithAppStatus commits the serving bundle, recovered lifecycle
+// intent, manifest grants and the required transition audit together. A failed transaction leaves
+// the previous serving digest intact so fleet retries cannot skip recovery.
+func (s *Store) PromoteDeploymentWithAppStatus(id int64, status UpdateAppStatusParams, access *ManifestGroupAccess) error {
+	return s.promoteDeployment(id, &status, access)
+}
+
+func (s *Store) promoteDeployment(id int64, appStatus *UpdateAppStatusParams, access *ManifestGroupAccess) error {
 	// Reserve SQLite's writer before reading the target. Otherwise another
 	// connection can advance the WAL and make the later write upgrade fail
 	// immediately with SQLITE_BUSY(_SNAPSHOT), despite busy_timeout.
@@ -2722,15 +2728,35 @@ func (s *Store) promoteDeployment(id int64, appStatus *UpdateAppStatusParams) er
 	} else if n != 1 {
 		return fmt.Errorf("promote deployment %d: active generation app not found", id)
 	}
-	var change *appStatusTransition
-	if appStatus != nil {
+	if appStatus != nil || access != nil {
 		var slug string
 		if err := tx.QueryRow(`SELECT slug FROM apps WHERE id = ?`, appID).Scan(&slug); err != nil {
 			return err
 		}
-		if slug != appStatus.Slug {
+		if appStatus != nil && slug != appStatus.Slug {
 			return fmt.Errorf("promote deployment %d: app status identity mismatch", id)
 		}
+		if status == DeploymentPending && access != nil {
+			if appStatus == nil {
+				live, err := listAppGroupAccess(tx, slug)
+				if err != nil {
+					return fmt.Errorf("%w: %w", ErrManifestAccess, err)
+				}
+				var matches bool
+				access.Skipped, matches = access.Matches(live)
+				if !matches {
+					return fmt.Errorf("%w: group rules changed during handoff", ErrManifestAccess)
+				}
+			} else {
+				access.Skipped, err = reconcileManifestGroupsTx(context.Background(), tx, slug, access.Rules)
+				if err != nil {
+					return fmt.Errorf("%w: %w", ErrManifestAccess, err)
+				}
+			}
+		}
+	}
+	var change *appStatusTransition
+	if appStatus != nil {
 		change, err = updateAppStatusTx(tx, *appStatus)
 		if err != nil {
 			return err

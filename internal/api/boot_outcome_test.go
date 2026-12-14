@@ -155,11 +155,9 @@ func TestRollback_SupersedesFailedRedeployOutcome(t *testing.T) {
 	wantResponseOutcome(t, rec, seq, db.RedeployCompleted)
 }
 
-// Manifest configuration applied after the promotion can still fail the
-// request, but the pool is already on the new bundle and the stored settings,
-// so the boot outcome stands; left unrecorded, the superseded failure keeps
-// warning and gating fleet applies.
-func TestDeploy_RecordsBootOutcomeWhenPostPromotionConfigFails(t *testing.T) {
+// A worker that passes health checks but cannot publish its permissions
+// must not clear the outstanding settings failure.
+func TestDeploy_AccessFailurePreservesPreviousBootOutcome(t *testing.T) {
 	h := newActivationHarness(t, "bpostcfg")
 	seq := failLastRedeploy(t, h.store, "bpostcfg")
 	if _, err := h.store.DB().Exec(`DROP TABLE app_group_access`); err != nil {
@@ -178,5 +176,5 @@ func TestDeploy_RecordsBootOutcomeWhenPostPromotionConfigFails(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "manifest access apply failed") {
 		t.Fatalf("deploy: %d %s, want the manifest access failure", rec.Code, rec.Body.String())
 	}
-	wantBootOutcome(t, h.store, "bpostcfg", seq, db.RedeployCompleted, "deploy")
+	wantBootOutcome(t, h.store, "bpostcfg", seq, db.RedeployFailed, "boom")
 }
