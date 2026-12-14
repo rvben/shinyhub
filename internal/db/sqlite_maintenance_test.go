@@ -1,7 +1,9 @@
 package db_test
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -166,6 +168,23 @@ func TestCheckpointWAL_NoOpWithoutWALFile(t *testing.T) {
 // Closing a file-backed store refreshes the planner statistics for the tables
 // its connections queried, so the next process starts with fresh sqlite_stat1
 // rows instead of planning against none.
+// A retiring upgrade parent closes the store before the deferred shutdown.
+func TestCloseAfterRetirement(t *testing.T) {
+	store, _ := openFileStore(t)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	for i := 0; i < 2; i++ {
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(logs.Bytes(), []byte("sqlite_optimize_on_close_failed")) {
+			t.Fatalf("close %d ran maintenance on a closed database: %s", i+1, logs.String())
+		}
+	}
+}
+
 func TestClose_RefreshesPlannerStatistics(t *testing.T) {
 	dbtest.SkipIfPostgres(t)
 	dsn := filepath.Join(t.TempDir(), "shinyhub.db")

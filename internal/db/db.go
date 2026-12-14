@@ -117,6 +117,9 @@ func (p *preparedStmt) get(s *Store, query string) (*sql.Stmt, error) {
 }
 
 type Store struct {
+	closeOnce sync.Once
+	closeErr  error
+
 	db *boundDB
 	d  dialect
 
@@ -597,7 +600,14 @@ func (s *Store) hasLegacySchema() (bool, error) {
 	}
 }
 
+// Close runs maintenance once, even when a retiring upgrade parent releases
+// its database before the deferred shutdown. Concurrent callers wait for it.
 func (s *Store) Close() error {
+	s.closeOnce.Do(func() { s.closeErr = s.closeStore() })
+	return s.closeErr
+}
+
+func (s *Store) closeStore() error {
 	s.appLogFanoutsMu.Lock()
 	s.appLogFanoutsClosed = true
 	for runID, fanout := range s.appLogFanouts {
