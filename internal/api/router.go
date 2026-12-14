@@ -231,6 +231,10 @@ type Server struct {
 	// stop so a later resize can finish the write before counting workers.
 	pendingManualStops sync.Map // app ID -> *db.Replica
 
+	// Only cleanup writes that could not reach the database. Per-app
+	// operations serialize changes to the IDs for a given app.
+	pendingUploadCleanup sync.Map // app ID -> []int64 (deployment IDs)
+
 	// Generation retirement is server-owned work. Cancellation prevents cleanup
 	// retries from outliving shutdown; durable deployment_replicas rows let the
 	// next owner resume safely.

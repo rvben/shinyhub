@@ -154,6 +154,7 @@ func TestDeployCapacityLostDuringPreparationPreservesWorkingVersion(t *testing.T
 	if err != nil || history[0].Status != db.DeploymentBlocked || !strings.HasPrefix(history[0].FailureReason, "capacity-blocked/cpu:") {
 		t.Fatalf("late blocker invisible in history: %+v %v", history, err)
 	}
+	assertUploadRemoved(t, srv.cfg.Storage.AppsDir, app.Slug, history[0].Version)
 }
 
 func TestDeployCPUAdmissionBudgetsWholePoolAndFailsClosed(t *testing.T) {

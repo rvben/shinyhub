@@ -12,10 +12,10 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -32,7 +32,6 @@ import (
 	"github.com/rvben/shinyhub/internal/deploy"
 	"github.com/rvben/shinyhub/internal/deployevent"
 	"github.com/rvben/shinyhub/internal/deployfail"
-	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/proxy"
@@ -2426,19 +2425,26 @@ func (s *Server) persistDeployedPool(app *db.App, deployment *db.Deployment, res
 // A missing manager entry is not proof that a persisted PID/container is gone;
 // startup recovery owns that identity-safe cleanup path.
 func (s *Server) stopAndForgetCandidate(slug string, deploymentID int64) bool {
+	_, cleared := s.cleanupCandidate(slug, deploymentID)
+	return cleared
+}
+
+// A stopped worker can still have a durable ledger awaiting deletion. Its
+// files remain pinned, but the upload can be queued for a later cleanup.
+func (s *Server) cleanupCandidate(slug string, deploymentID int64) (stopped, cleared bool) {
 	s.proxy.AbortGeneration(slug, deploymentID)
 	if err := s.stopGenerationForCleanup(slug, deploymentID); err != nil {
 		slog.Warn("deploy: retaining candidate identity for startup cleanup",
 			"slug", slug, "deployment_id", deploymentID, "err", err)
-		return false
+		return false, false
 	}
 	if err := s.store.DeleteDeploymentReplicas(deploymentID); err != nil {
 		slog.Warn("deploy: candidate stopped but durable cleanup ledger could not be cleared",
 			"slug", slug, "deployment_id", deploymentID, "err", err)
 		s.startGenerationLedgerCleanup(slug, deploymentID)
-		return false
+		return true, false
 	}
-	return true
+	return true, true
 }
 
 // retireGenerationWhenIdle retires as soon as all already-open requests and
@@ -2658,26 +2664,6 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Compute paths up front so a single defer can clean up the on-disk
-	// artefacts on any failure path before the deploy is committed.
-	version := fmt.Sprintf("%d", time.Now().UnixMilli())
-	bundleZip := filepath.Join(s.cfg.Storage.AppsDir, slug, "bundles", version+".zip")
-	bundleDir := deploy.BundleDir(s.cfg.Storage.AppsDir, slug, version)
-
-	// Keep the bundle once boot succeeds. An uncertain commit or an
-	// unconfirmed worker stop can still require its files for recovery.
-	// Removal goes through fsx.RemoveAll: a failed deploy can leave build
-	// output the standard remove cannot descend into (renv's sandbox is mode
-	// 0555), which would leak the whole version dir against the app's quota.
-	keepFiles := false
-	dropUncommitted := func() {
-		if !keepFiles {
-			_ = fsx.RemoveAll(bundleDir)
-			_ = os.Remove(bundleZip)
-		}
-	}
-	defer dropUncommitted()
-
 	// A store failure here is the operator's to fix (out of space, read-only
 	// mount, wrong ownership on apps_dir) and looks identical to a broken bundle
 	// from the client side, so name the cause rather than answering "internal
@@ -2691,17 +2677,26 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		}
 		writeInternal(w, r, "could not "+stage, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(bundleZip), 0o750); err != nil {
-		endReceive(err)
-		storeFailed("create bundle directory", err)
-		return
-	}
-	out, err := os.OpenFile(bundleZip, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	version, out, err := reserveDeployUpload(s.cfg.Storage.AppsDir, slug)
 	if err != nil {
 		endReceive(err)
-		storeFailed("create bundle file", err)
+		storeFailed("reserve bundle paths", err)
 		return
 	}
+	bundleZip := out.Name()
+	bundleDir := deploy.BundleDir(s.cfg.Storage.AppsDir, slug, version)
+
+	// The first defer handles pre-lock errors. Once locked, cleanup runs
+	// exactly once, before releasing the lock to the next quota check.
+	keepFiles := false
+	var rejected *db.Deployment
+	dropUncommitted := sync.OnceFunc(func() {
+		if !keepFiles {
+			s.discardUpload(slug, version, rejected)
+		}
+	})
+	defer dropUncommitted()
+
 	if _, err := io.Copy(out, file); err != nil {
 		out.Close()
 		endReceive(err)
@@ -2815,6 +2810,10 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	// The settings redeploy this deploy's boot supersedes, read under the lock
 	// so a redeploy launched after it stays owed and reports on its own.
 	bootedSeq := app.RedeploySeqLaunched
+
+	// Retry cleanup before quota admission. Waiting for successful deploy
+	// retention can leave a rejected bundle blocking its own retry.
+	s.cleanupRejectedUploads(app.ID, slug, version, nil)
 
 	// Enforce per-app disk quota INSIDE the lock: the new extracted version
 	// has already been written, so DirSize now reflects the post-deploy
@@ -3576,6 +3575,13 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	}
 	statusUpdate := db.UpdateAppStatusParams{Slug: slug, Status: deployedStatus, Reason: "deploy_succeeded", Audit: s.auditParams(r, "app_status_changed", "app", slug, "")}
 	access := manifestGroupAccess(manifest)
+	stopCandidate := func() {
+		stopped, _ := s.cleanupCandidate(slug, pendingDep.ID)
+		keepFiles = !stopped
+		if stopped {
+			rejected = pendingDep
+		}
+	}
 	committing := err == nil
 	if committing {
 		keepFiles = true
@@ -3589,18 +3595,26 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			if s.metrics != nil {
 				s.metrics.RecordGenerationHandoff("candidate_failure")
 			}
-			s.stopAndForgetCandidate(slug, pendingDep.ID)
+			stopCandidate()
 		} else {
 			if s.proxy != nil {
 				s.proxy.Deregister(slug)
 			}
-			if committing {
+			// A boot error may include multiple started replicas. Confirm the
+			// whole pool before discarding files, including on readiness failure.
+			var startErr *deploy.ReplicaStartError
+			if committing || errors.As(err, &startErr) {
 				stopErr := s.confirmAppConsumersStopped(app)
-				if stopErr != nil || errors.Is(err, errPromotionUncertain) {
+				if committing && (stopErr != nil || errors.Is(err, errPromotionUncertain)) {
 					slog.Error("deploy: leaving deployment for recovery", "slug", slug, "err", err, "stop_err", stopErr)
 					s.recordDeploy("failure")
 					deployResponse.fail(http.StatusInternalServerError, "deployment could not be confirmed, reconciliation required", deployfail.ServerError, "commit")
 					return
+				}
+				rejected = pendingDep
+				keepFiles = stopErr != nil
+				if stopErr != nil {
+					slog.Warn("deploy: retaining upload after unconfirmed replica stop", "slug", slug, "err", stopErr)
 				}
 			}
 		}
@@ -3756,7 +3770,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			}
 			pid, port := rep.PID, rep.Port
 			if err := s.store.UpsertDeploymentReplica(db.UpsertDeploymentReplicaParams{AppID: app.ID, DeploymentID: pendingDep.ID, Index: rep.Index, PID: &pid, Port: &port, Status: "running", Provider: rep.Provider, Tier: rep.Tier, EndpointURL: rep.EndpointURL, WorkerID: rep.WorkerID, DataGeneration: generation, StartupPeakRSSBytes: rep.StartupPeakRSSBytes}); err != nil {
-				s.stopAndForgetCandidate(slug, pendingDep.ID)
+				stopCandidate()
 				s.failDeployment(pendingDep.ID, err.Error())
 				deployResponse.fail(http.StatusInternalServerError, "candidate identity could not be recorded; working version preserved", "", "commit")
 				return
@@ -3779,7 +3793,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		if activateErr != nil {
 			endHandoff(activateErr)
 			s.failDeployment(pendingDep.ID, "candidate failed final activation validation: "+activateErr.Error())
-			s.stopAndForgetCandidate(slug, pendingDep.ID)
+			stopCandidate()
 			if s.metrics != nil {
 				s.metrics.RecordGenerationHandoff("candidate_failure")
 			}
@@ -3817,7 +3831,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 				}
 				slog.Error("deploy: handoff promotion failed", "slug", slug, "deployment_id", pendingDep.ID, "err", promoteErr)
 				s.failDeployment(pendingDep.ID, reason)
-				s.stopAndForgetCandidate(slug, pendingDep.ID)
+				stopCandidate()
 				endHandoff(promoteErr)
 				s.recordDeploy("failure")
 				deployResponse.fail(http.StatusInternalServerError, reason, "", "commit")
@@ -3845,7 +3859,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			}
 			if revertErr == nil && selectErr == nil {
 				deploymentPromoted = false
-				s.stopAndForgetCandidate(slug, pendingDep.ID)
+				stopCandidate()
 				endHandoff(activateErr)
 				if s.metrics != nil {
 					s.metrics.RecordGenerationHandoff("candidate_failure")
@@ -4980,6 +4994,7 @@ func (s *Server) deleteAppLocked(ctx context.Context, app *db.App) (string, erro
 		return "", err
 	}
 	tombstoned = true
+	s.pendingUploadCleanup.Delete(app.ID)
 	if s.proxy != nil {
 		s.proxy.ForgetRejects(slug)
 	}

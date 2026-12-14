@@ -127,3 +127,57 @@ func TestFailDeploymentKeepsPreviousLive(t *testing.T) {
 		t.Error("PromoteDeployment on a failed row succeeded, want error")
 	}
 }
+
+func TestRejectedUploadsRequireConfirmedFailureAndExclusivePaths(t *testing.T) {
+	store := mustOpenDB(t)
+	owner := mustCreateUser(t, store, "owner", "developer")
+	app := mustCreateApp(t, store, "cleanup", owner.ID)
+	if _, err := store.CreateDeployment(db.CreateDeploymentParams{AppID: app.ID, Version: "v1", BundleDir: "/b/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	// A rollback shares a previous directory. A failed upload from before
+	// cleanup tracking has no stop confirmation. Neither can be reclaimed.
+	for _, tc := range []struct {
+		version, dir string
+		stopped      bool
+	}{
+		{"restore", "/b/v1", true},
+		{"v2", "/b/v2", false},
+	} {
+		dep, err := store.BeginDeployment(app.ID, tc.version, tc.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.FailDeployment(dep.ID); err != nil {
+			t.Fatal(err)
+		}
+		if tc.stopped {
+			if err := store.SetUploadCleanupPending(dep.ID, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dep, err := store.BeginDeployment(app.ID, "v3", "/b/v3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetUploadCleanupPending(dep.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		rows, err := store.RejectedUploads(app.ID)
+		if err != nil || len(rows) != want || (want == 1 && rows[0].ID != dep.ID) {
+			t.Fatalf("eligible uploads: %+v, want %d, err=%v", rows, want, err)
+		}
+	}
+	check(0)
+	if err := store.FailDeployment(dep.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := store.SetUploadCleanupPending(dep.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+}

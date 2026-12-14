@@ -98,6 +98,12 @@ check runs on every deployment upload and data `PUT` and is
 overwrite-aware: replacing a 100 MB file with a 50 MB one always succeeds. Set
 it to `0` to disable.
 
+When publication fails, ShinyHub removes the rejected upload's archive and
+extracted files once it confirms the workers have stopped. If a backup or
+scheduled job still needs the files, ShinyHub retries cleanup before the next
+deployment's quota check. Files retained for recovery still count toward the
+quota. Deployment history stays available after cleanup.
+
 ## Concurrent writes
 
 The persistent dir is safe for any number of concurrent **readers**. For
