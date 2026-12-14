@@ -194,6 +194,65 @@ try {
     assert.match(await activeClass(tab), /\bswitch\b/);
   });
 
+  await check('a long list keeps the update warning and keyboard actions reachable', async () => {
+    const update = await browser.newPage({ reducedMotion: 'reduce' });
+    const rows = Array.from({ length: 32 }, (_, i) => ({
+      slug: 'sales-' + i, name: 'Sales ' + i, project_slug: 'regions', project_name: 'Regions',
+    }));
+    await update.route('**/nav.json', route => route.fulfill({ json: { apps: rows } }));
+    let generation = 'new';
+    await update.route('**/version.json', route => route.fulfill({ json: { active_generation: generation } }));
+    const visibleFocus = async (selector) => assert.equal(await update.evaluate(selector => {
+      const root = window.__navShadow;
+      const el = root.activeElement;
+      const rect = el.getBoundingClientRect();
+      const hit = root.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return el.matches(selector) && el.contains(hit);
+    }, selector), true, `expected visible focus on ${selector}, got ${await activeClass(update)}`);
+    try {
+      for (const [width, height] of [[1366, 768], [390, 844], [568, 320]]) {
+        await update.setViewportSize({ width, height });
+        await update.goto(origin + '/app/demo/?update=1');
+        await update.waitForFunction(() => window.__navShadow?.querySelector('.version-notice:not([hidden])'));
+        await openFromKeyboard(update, 'button.switch');
+        await update.waitForFunction(() => window.__navShadow.querySelector('a.item'));
+        assert.equal(await update.evaluate(() => window.__navShadow.querySelector('.panel').scrollTop), 0,
+          'opening the notice scrolled away the panel heading');
+        await visibleFocus('.version-notice');
+        await update.keyboard.press('Enter');
+        await visibleFocus('.version-notice');
+        for (const selector of ['.version-switch', '.version-later', '.filter']) {
+          await update.keyboard.press('Tab');
+          await visibleFocus(selector);
+        }
+        await update.keyboard.press('ArrowDown');
+        await visibleFocus('a.item');
+        if (width === 390) {
+          for (let i = 0; i < 18; i++) await update.keyboard.press('ArrowDown');
+          const target = await update.evaluate(() => window.__navShadow.activeElement.dataset.slug);
+          const selected = `a.item[data-slug="${target}"]`;
+          await visibleFocus(selected);
+          for (const next of ['old', 'new', 'old']) {
+            generation = next;
+            await update.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+            await update.waitForFunction(hidden => window.__navShadow.querySelector('.version-notice').hidden === hidden, next === 'old');
+            await visibleFocus(selected);
+          }
+          for (const viewport of [{ width: 844, height: 390 }, { width, height }]) {
+            await update.setViewportSize(viewport);
+            await update.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+            await visibleFocus(selected);
+          }
+          generation = 'new';
+        }
+        await update.keyboard.press('Escape');
+        await visibleFocus('button.switch');
+      }
+    } finally {
+      await update.close();
+    }
+  });
+
   await check('the compact bar explains minimize on hover and keyboard focus', async () => {
     const toolbar = await tab.evaluate(() => {
       const root = window.__navShadow;

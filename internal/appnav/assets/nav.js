@@ -524,7 +524,7 @@
     ".panel {" +
       "  position: absolute; width: 376px; max-width: calc(100vw - 72px);" +
       "  max-height: min(608px, calc(100vh - 72px - var(--shinyhub-announcement-height, 0px) - var(--shinyhub-environment-height, 0px))); box-sizing: border-box;" +
-      "  display: flex; flex-direction: column; pointer-events: auto; overflow: hidden;" +
+      "  display: flex; flex-direction: column; pointer-events: auto; overflow-y: auto; overscroll-behavior: contain;" +
       "  color: var(--sh-text); background: var(--sh-surface);" +
       "  border: 1px solid var(--sh-line-strong); border-radius: var(--sh-r-lg);" +
       "  box-shadow: 0 32px 80px rgba(0,0,0,0.7);" +
@@ -551,13 +551,16 @@
     ".panel:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--sh-signal); }",
 
     ".automatic-update-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; color: var(--sh-soft); font-size: 12px; }",
+    // Let the entire panel scroll when the warning and list compete for
+    // space. The warning and its actions must stay together as apps load.
+    "@media (max-height: 650px) { .root.version-ready:not(.session-snapshot) .panel { display: block; } }",
+    "@media (max-height: 440px) { .panel { display: block; } }",
     ".version-notice {" +
-      "  display: none; flex: 0 1 auto; min-height: 0; max-height: min(272px, 44vh);" +
-      "  box-sizing: border-box; margin: 12px 12px 4px; padding: 14px; overflow-y: auto;" +
-      "  overscroll-behavior: contain; border: 1px solid rgba(251,191,36,0.42);" +
+      "  display: none; flex: none; margin: 12px 12px 4px; padding: 14px;" +
+      "  border: 1px solid rgba(251,191,36,0.42);" +
       "  border-radius: var(--sh-r-md); background: var(--sh-warning-deep);" +
-      "  scrollbar-color: var(--sh-line-strong) transparent; scrollbar-width: thin;" +
       "}",
+    ".version-notice:focus-visible { outline: 2px solid var(--sh-signal); outline-offset: 2px; }",
     ".root.version-ready:not(.session-snapshot) .version-notice:not([hidden]) { display: block; }",
     ".version-head { display: flex; align-items: flex-start; gap: 10px; }",
     ".version-mark { width: 26px; height: 26px; display: grid; place-items: center; flex: none; color: var(--sh-warning); background: var(--sh-raised); border-radius: var(--sh-r-md); }",
@@ -746,7 +749,7 @@
     ".favorite[aria-pressed=true] svg { color: var(--sh-warning); fill: currentColor; }",
     ".project-name { font-size: 12px; color: var(--sh-soft); font-weight: 400; }",
     ".list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px; }",
-    ".list { scrollbar-color: var(--sh-line-strong) transparent; scrollbar-width: thin; }",
+    ".panel, .list { scrollbar-color: var(--sh-line-strong) transparent; scrollbar-width: thin; }",
     ".grouphead:first-child { padding-top: 6px; }",
     ".grouphead {" +
       "  display: flex; align-items: center; gap: 8px; padding: 16px 8px 4px;" +
@@ -1432,6 +1435,7 @@
   // modal. This keeps bookmark, snapshot, and version utilities from becoming
   // an undifferentiated row of status icons.
   var versionNotice = div("version-notice");
+  versionNotice.tabIndex = -1;
   versionNotice.id = TAG_ID + "-version-notice";
   versionNotice.setAttribute("role", "region");
   versionNotice.setAttribute("aria-labelledby", TAG_ID + "-version-title");
@@ -1450,13 +1454,13 @@
   var versionCopy = document.createElement("p");
   versionCopy.className = "version-copy";
   versionCopy.id = TAG_ID + "-version-copy";
-  versionCopy.textContent = "Keep working here, or move this tab to the ready version.";
+  versionCopy.textContent = "Keep working here or switch now.";
   versionHeading.appendChild(versionTitle);
   versionHeading.appendChild(versionCopy);
   versionHead.appendChild(versionHeading);
   var versionConsequence = div(
     "version-consequence",
-    "This tab reloads on the ready version. Other open tabs are not reloaded by this action. Unsaved input in this tab may be lost."
+    "You may lose unsaved changes in this tab. Other open tabs are not reloaded."
   );
   versionConsequence.id = TAG_ID + "-version-consequence";
   var versionError = div(
@@ -2665,6 +2669,13 @@
     );
   }
 
+  function keepPanelFocusVisible() {
+    var active = shadow.activeElement;
+    if (open && active && active !== panel && panel.contains(active)) {
+      active.scrollIntoView({ block: "nearest" });
+    }
+  }
+
   function setVersionReady(next) {
     var wasReady = versionReady;
     var noticeHadFocus = versionNotice.contains(shadow.activeElement);
@@ -2688,6 +2699,7 @@
     }
     if (wasReady !== versionReady) {
       revealBar(true);
+      keepPanelFocusVisible();
     }
   }
 
@@ -3007,7 +3019,8 @@
   function placeFocus() {
     var wanted = [];
     if (versionReady && !snapshotActive && !versionNotice.hidden) {
-      wanted.push(versionSwitch);
+      // Announce the consequence before a visitor can activate a reload.
+      wanted.push(versionNotice);
     }
     if (!filterWrap.hidden && !mobileViewport()) {
       wanted.push(filter);
@@ -3053,6 +3066,7 @@
       // to the document covers the visitor who was in the app when they
       // clicked, whose focus is genuinely outside the root.
       lastFocus = shadow.activeElement || document.activeElement;
+      panel.scrollTop = 0;
       if (loaded) render();
       else load();
       pendingFocus = !placeFocus();
@@ -3506,6 +3520,7 @@
   }));
   window.addEventListener("resize", guard(function () {
     revealBar(true);
+    keepPanelFocusVisible();
   }));
   window.addEventListener("pageshow", guard(function (ev) {
     resetNavigation();

@@ -644,6 +644,9 @@ On by default. What it does, and what it deliberately does not do:
 - Lists with more than eight applications support search by application
   name, slug or project. For example, `rvn exp` finds Revenue explorer.
   Use the arrow keys to select a result and Enter to open it.
+- If an update is ready when you open the switcher, keyboard focus lands
+  on the warning. Save any work you want to keep before choosing **Switch
+  and reload**. Press Escape to keep working in the current version.
 - It is also added to the pages ShinyHub serves in the application's place -
   starting, deploying, at capacity, stopped, crashed, awaiting a first deploy,
   and the two access-denied pages - which are the surfaces where a visitor is

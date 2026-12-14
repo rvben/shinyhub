@@ -496,7 +496,7 @@ test('offers an explicit switch when a different generation is active', async (t
     m.q('button.version-switch').getAttribute('aria-describedby'),
     m.q('.version-consequence').id,
   );
-  assert.equal(m.focused(), m.q('button.version-switch'));
+  assert.equal(m.focused(), m.q('.version-notice'), 'opening must not arm a reload');
 
   m.q('button.version-switch').click();
   await flush();
