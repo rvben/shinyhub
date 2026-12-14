@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.27.1](https://github.com/rvben/shinyhub/compare/v0.27.0...v0.27.1) - 2026-12-14
+
+### Fixed
+
+- **dashboard**: clarify release comparisons, capacity and rollback errors ([64ceca7](https://github.com/rvben/shinyhub/commit/64ceca78182dbabaaeb10c9cf1569ff5f5ca68ae))
+- **logs**: keep failed deployment output separate from serving replicas ([b1d185e](https://github.com/rvben/shinyhub/commit/b1d185e32f017e77f03501fe3acc1aabe18d8522))
+- **upgrade**: close the database once when the old server retires ([b908df7](https://github.com/rvben/shinyhub/commit/b908df7d35f8b411035cfcab04be399d42e4c818))
+
 ## [0.27.0](https://github.com/rvben/shinyhub/compare/v0.26.9...v0.27.0) - 2026-12-14
 
 ### Added
