@@ -1145,6 +1145,9 @@ func TestConvergeApp_FailedDeployAttachesLogTail(t *testing.T) {
 	if !strings.Contains(buf.String(), `"log_tail"`) {
 		t.Fatalf("JSON envelope must use the log_tail key; got %s", buf.String())
 	}
+	if !strings.Contains(buf.String(), "unscoped app log") {
+		t.Fatalf("legacy log tail must be labeled as unscoped: %s", buf.String())
+	}
 }
 
 // TestConvergeApp_PostDeployPatchFailureHasNoLogTail verifies the log tail is

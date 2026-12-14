@@ -448,10 +448,23 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 		if err != nil {
 			slog.Error("process recovery: list unfinished log runs", "slug", app.Slug, "err", err)
 		}
-		logRunByReplica := make(map[int]string, len(unfinishedRuns))
+		// A preserved pool and its replacement can both own replica zero.
+		type logSlot struct {
+			index      int
+			deployment int64
+		}
+		slot := func(index int, id *int64) logSlot {
+			key := logSlot{index: index}
+			if id != nil {
+				key.deployment = *id
+			}
+			return key
+		}
+		logRunByReplica := make(map[logSlot]string, len(unfinishedRuns))
 		for _, run := range unfinishedRuns {
-			if _, exists := logRunByReplica[run.ReplicaIndex]; !exists {
-				logRunByReplica[run.ReplicaIndex] = run.RunID
+			key := slot(run.ReplicaIndex, run.DeploymentID)
+			if _, exists := logRunByReplica[key]; !exists {
+				logRunByReplica[key] = run.RunID
 			}
 		}
 		poolSize := app.Replicas
@@ -492,7 +505,7 @@ func RecoverProcesses(store *db.Store, mgr *process.Manager, prx *proxy.Proxy, d
 		indeterminate := false
 		healable := false
 		for _, r := range reps {
-			logRunID := logRunByReplica[r.Index]
+			logRunID := logRunByReplica[slot(r.Index, r.DeploymentID)]
 			// A stop-first launch records its worker before promotion. Matching
 			// container labels prove identity, but the hub may have crashed
 			// before that deployment committed. Keep confirmed older releases

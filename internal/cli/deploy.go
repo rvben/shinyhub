@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -470,7 +472,7 @@ func runDeploy(cmd *cobra.Command, args []string, f *deployFlags) error {
 		if err != nil {
 			var status *httpStatusError
 			if errors.As(err, &status) && status.Status >= 500 {
-				printLogTail(cfg, slug, errW)
+				printLogTail(cfg, slug, errW, resp.Header)
 			}
 			return err
 		}
@@ -484,7 +486,7 @@ func runDeploy(cmd *cobra.Command, args []string, f *deployFlags) error {
 		// they don't have to run a second `apps logs` command. Other failures
 		// (auth, validation) carry no app logs, so gate on the deploy-failure body.
 		if resp.StatusCode >= 500 && bytes.Contains(out, []byte("deploy failed")) {
-			printLogTail(cfg, slug, cmd.ErrOrStderr())
+			printLogTail(cfg, slug, cmd.ErrOrStderr(), resp.Header)
 		}
 		httpErr := httpError(cfg.Token, "deploy", resp, out)
 		if format == formatNDJSON {
@@ -661,7 +663,7 @@ func runDeploy(cmd *cobra.Command, args []string, f *deployFlags) error {
 	// waiting could only end in a timeout that failed a deploy which in fact
 	// succeeded. --start is how a caller asks for a running app to wait for.
 	if f.wait && !keptStopped && !keptHibernated {
-		if err := waitForHealthyWithContext(cmd.Context(), cfg, slug, time.Duration(f.waitTimeout)*time.Second, errW); err != nil {
+		if err := waitForHealthyWithContext(cmd.Context(), cfg, slug, time.Duration(f.waitTimeout)*time.Second, errW, resp.Header); err != nil {
 			return err
 		}
 	}
@@ -798,10 +800,10 @@ func waitForHealthy(cfg *cliConfig, slug string, timeout time.Duration) error {
 // to poll would only delay the inevitable failure. 5xx and transport errors
 // are treated as transient and keep the loop going.
 func waitForHealthyWithOutput(cfg *cliConfig, slug string, timeout time.Duration, errOut io.Writer) error {
-	return waitForHealthyWithContext(context.Background(), cfg, slug, timeout, errOut)
+	return waitForHealthyWithContext(context.Background(), cfg, slug, timeout, errOut, nil)
 }
 
-func waitForHealthyWithContext(parent context.Context, cfg *cliConfig, slug string, timeout time.Duration, errOut io.Writer) error {
+func waitForHealthyWithContext(parent context.Context, cfg *cliConfig, slug string, timeout time.Duration, errOut io.Writer, deployHeader http.Header) error {
 	startedAt := time.Now().UTC()
 	deadline := startedAt.Add(timeout)
 	ctx, cancel := context.WithTimeout(parent, timeout)
@@ -811,6 +813,13 @@ func waitForHealthyWithContext(parent context.Context, cfg *cliConfig, slug stri
 	var lastPollOK bool
 	var lastStatus string
 	var lastObservation appHealthObservation
+	printFailureLog := func() {
+		if deployHeader != nil {
+			printLogTail(cfg, slug, errOut, deployHeader)
+		} else {
+			printLogTailForObservation(cfg, slug, errOut, lastObservation)
+		}
+	}
 	unknownReported := false
 	lastReason := ""
 	for {
@@ -855,7 +864,7 @@ func waitForHealthyWithContext(parent context.Context, cfg *cliConfig, slug stri
 		}
 		if isTerminalStatus(status) {
 			p.stop()
-			printLogTailForObservation(cfg, slug, errOut, lastObservation)
+			printFailureLog()
 			return fleetHealthFailure(slug, "deploy", startedAt, lastObservation)
 		}
 		reason := healthWaitReason(observation)
@@ -889,7 +898,7 @@ func waitForHealthyWithContext(parent context.Context, cfg *cliConfig, slug stri
 		}
 	}
 	p.stop()
-	printLogTailForObservation(cfg, slug, errOut, lastObservation)
+	printFailureLog()
 	// If the most recent poll could not reach the app, surface that error: we
 	// have no fresh evidence the app is merely still booting, and a persistent
 	// transport/5xx failure is the actionable diagnostic. This also covers the
@@ -931,8 +940,12 @@ const logTailLines = 20
 // (request build, transport, or non-2xx) means the tail is unavailable, and the
 // returned slice is nil. Callers that render to a human can surface the error;
 // callers that attach the tail to a structured result ignore it.
-func fetchLogTail(cfg *cliConfig, slug string, n int) ([]string, error) {
-	req, err := http.NewRequest("GET", cfg.Host+"/api/apps/"+slug+"/logs?follow=false", nil)
+func fetchLogTail(cfg *cliConfig, slug string, n int, source *appLogSource) ([]string, error) {
+	endpoint := cfg.Host + "/api/apps/" + slug + "/logs?follow=false"
+	if source != nil {
+		endpoint += "&replica=" + strconv.Itoa(source.Replica) + "&run=" + url.QueryEscape(source.RunID)
+	}
+	req, err := http.NewRequest("GET", endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -978,24 +991,66 @@ func printLogTailError(w io.Writer, slug string, err error) {
 	fmt.Fprintf(w, "warning: could not fetch logs: %s\n", err)
 }
 
-// printLogTail fetches the last logTailLines lines of the app log and writes
-// them to w, followed by a hint for the full logs command. On fetch error or
-// non-2xx response, a warning line is written to w so the caller always sees
-// actionable output even when the log endpoint is unavailable.
-func printLogTail(cfg *cliConfig, slug string, w io.Writer) {
-	lines, err := fetchLogTail(cfg, slug, logTailLines)
+// A healthy predecessor can still be writing logs after a failed handoff.
+// Only servers that omit the deployment header get the legacy app-wide tail.
+func deploymentLogTail(cfg *cliConfig, slug string, header http.Header) ([]string, string, error) {
+	ids := header.Values("X-ShinyHub-Deployment-ID")
+	if len(ids) == 0 {
+		lines, err := fetchLogTail(cfg, slug, logTailLines, nil)
+		return lines, "unscoped app log, server did not identify this deployment", err
+	}
+	if len(ids) == 1 && ids[0] == "none" {
+		return nil, "", nil
+	}
+	id, err := strconv.ParseInt(ids[0], 10, 64)
+	if len(ids) != 1 || err != nil || id <= 0 || strconv.FormatInt(id, 10) != ids[0] {
+		return nil, "", errors.New("invalid deployment ID in response")
+	}
+	sources, err := fetchLogSources(cfg, slug, &id)
+	if err != nil {
+		return nil, "", fmt.Errorf("list runs for deployment #%d: %w", id, err)
+	}
+	// Recheck the binding even when a server ignores the filter. Prefer a
+	// crashed replica over a sibling that exited normally during cleanup.
+	var source *appLogSource
+	for i := range sources {
+		s := &sources[i]
+		if s.DeploymentID == nil || *s.DeploymentID != id || s.RunID == "" || s.RunID == "legacy" || s.Replica < 0 || (s.HasLog != nil && !*s.HasLog) {
+			continue
+		}
+		if source == nil {
+			source = s
+		}
+		if s.Status == "crashed" || s.OOMKilled || (s.ExitCode != nil && *s.ExitCode != 0) {
+			source = s
+			break
+		}
+	}
+	if source == nil {
+		return nil, "", fmt.Errorf("no matching run for deployment #%d", id)
+	}
+	label := fmt.Sprintf("deployment #%d, replica %d", id, source.Replica)
+	lines, err := fetchLogTail(cfg, slug, logTailLines, source)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %v", label, err)
+	}
+	return lines, label, nil
+}
+
+func printLogTail(cfg *cliConfig, slug string, w io.Writer, header http.Header) {
+	lines, label, err := deploymentLogTail(cfg, slug, header)
 	if err != nil {
 		printLogTailError(w, slug, err)
 		return
 	}
-	writeLogTail(slug, w, lines, "")
+	writeLogTail(slug, w, lines, label)
 }
 
 // printLogTailForObservation labels output that predates the recorded failure.
 // Without this distinction a healthy session from half an hour earlier reads
 // like causal crash context merely because it happens to be the last output.
 func printLogTailForObservation(cfg *cliConfig, slug string, w io.Writer, observation appHealthObservation) {
-	lines, err := fetchLogTail(cfg, slug, logTailLines)
+	lines, err := fetchLogTail(cfg, slug, logTailLines, nil)
 	if err != nil {
 		printLogTailError(w, slug, err)
 		return

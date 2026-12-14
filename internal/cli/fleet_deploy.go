@@ -100,6 +100,16 @@ type builtBundle struct {
 	ready   bool
 }
 
+// Keep the upload identity for health retries even if the first failure is
+// a digest readback. A readback error itself has no useful process log.
+type fleetDeployAttemptError struct {
+	error
+	header     http.Header
+	digestRead bool
+}
+
+func (e *fleetDeployAttemptError) Unwrap() error { return e.error }
+
 func (b *builtBundle) build(spec bundleBuildSpec) ([]byte, string, error) {
 	if b.ready {
 		return b.data, b.summary, nil
@@ -207,10 +217,14 @@ func deployAppBundleCached(cfg *cliConfig, slug string, spec bundleBuildSpec, bu
 		if resp.StatusCode == http.StatusConflict && preconditioned {
 			return "", false, nil, deployfail.Unknown, &conflictError{slug: slug, msg: strings.TrimSpace(string(rb))}
 		}
-		return "", false, nil, failureKindFromBody(resp.StatusCode, rb), &httpStatusError{
+		err = &httpStatusError{
 			Status: resp.StatusCode,
 			msg:    fmt.Sprintf("deploy %s failed: HTTP %d: %s", slug, resp.StatusCode, string(rb)),
 		}
+		if resp.StatusCode >= 500 && rawFailureKindFromBody(resp.StatusCode, rb) != deployfail.Capacity {
+			err = &fleetDeployAttemptError{error: err, header: resp.Header}
+		}
+		return "", false, nil, failureKindFromBody(resp.StatusCode, rb), err
 	}
 
 	deployRuns = deployRunRefsFromDeployResponse(rb)
@@ -261,11 +275,11 @@ func deployAppBundleCached(cfg *cliConfig, slug string, spec bundleBuildSpec, bu
 	} else if keptHibernated {
 		emitFleetWarning(out, slug, "remains hibernated; the new version will wake on the next request")
 	} else if err := waitForFleetHealthy(cfg, slug, out, timeout); err != nil {
-		return "", true, deployRuns, deployfail.Unknown, err
+		return "", true, deployRuns, deployfail.Unknown, &fleetDeployAttemptError{error: err, header: resp.Header}
 	}
 	promoted, derr := readPromotedDigest(cfg, slug)
 	if derr != nil {
-		return promoted, true, deployRuns, deployfail.Unknown, derr
+		return promoted, true, deployRuns, deployfail.Unknown, &fleetDeployAttemptError{error: derr, header: resp.Header, digestRead: true}
 	}
 	return promoted, true, deployRuns, "", nil
 }
@@ -280,6 +294,16 @@ func deployAppBundleCached(cfg *cliConfig, slug string, spec bundleBuildSpec, bu
 // classification (partial recovery: build_failed and bundle_invalid survive in
 // the default-branch text, reworded runtime/health messages fall to server_error).
 func failureKindFromBody(status int, body []byte) deployfail.Kind {
+	kind := rawFailureKindFromBody(status, body)
+	// A capacity failure after a mutation is a server error for retry
+	// purposes, but it still cannot be diagnosed from a previous app log.
+	if kind == deployfail.Capacity && status != http.StatusConflict {
+		return deployfail.ServerError
+	}
+	return kind
+}
+
+func rawFailureKindFromBody(status int, body []byte) deployfail.Kind {
 	var env struct {
 		Error       string `json:"error"`
 		FailureKind string `json:"failure_kind"`
@@ -290,9 +314,6 @@ func failureKindFromBody(status int, body []byte) deployfail.Kind {
 		return deployfail.Capacity
 	}
 	if k := deployfail.Kind(env.FailureKind); k.Valid() {
-		if k == deployfail.Capacity && status != http.StatusConflict {
-			return deployfail.ServerError
-		}
 		return k
 	}
 	switch {
@@ -307,11 +328,7 @@ func failureKindFromBody(status int, body []byte) deployfail.Kind {
 	if msg == "" {
 		msg = string(body)
 	}
-	kind := deployfail.ClassifyMessage(msg)
-	if kind == deployfail.Capacity && status != http.StatusConflict {
-		return deployfail.ServerError
-	}
-	return kind
+	return deployfail.ClassifyMessage(msg)
 }
 
 // readPromotedDigest re-GETs the app list and returns the live (succeeded)
@@ -356,8 +373,8 @@ func ensureFailureKind(err error) deployfail.Kind {
 }
 
 // waitForFleetHealthy blocks until the app reports running or a terminal
-// failure, emitting periodic progress lines to out. On failure it appends the
-// app's recent log tail so the operator has something actionable.
+// failure. The fleet report fetches the final attempt's deployment log once,
+// after any health retries have finished.
 func waitForFleetHealthy(cfg *cliConfig, slug string, out io.Writer, timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = fleetHealthTimeout
@@ -375,11 +392,8 @@ func waitForFleetHealthy(cfg *cliConfig, slug string, out io.Writer, timeout tim
 	}
 	err := waitForFleetHealthLoop(slug, timeout, 2*time.Second, fleetHealthProgressInterval,
 		poll, time.Now, time.Sleep, out, func() string { return healthWaitReason(last) })
-	if err != nil {
-		if isTerminalStatus(last.App.Status) {
-			err = fleetHealthFailure(slug, "deploy", startedAt, last)
-		}
-		printLogTailForObservation(cfg, slug, out, last)
+	if err != nil && isTerminalStatus(last.App.Status) {
+		err = fleetHealthFailure(slug, "deploy", startedAt, last)
 	}
 	return err
 }
@@ -392,10 +406,14 @@ func waitForFleetHealthy(cfg *cliConfig, slug string, out io.Writer, timeout tim
 // in this gate would wake it, and waiting for a wake that never comes would
 // burn the whole timeout on an app in its declared steady state.
 func verifyFleetHealthy(cfg *cliConfig, slug string, out io.Writer, timeout time.Duration) error {
-	return verifyFleetHealthyForAction(cfg, slug, out, timeout, "", time.Now().UTC())
+	return verifyFleetHealth(cfg, slug, out, timeout, "", time.Now().UTC(), false)
 }
 
 func verifyFleetHealthyForAction(cfg *cliConfig, slug string, out io.Writer, timeout time.Duration, action string, applyStartedAt time.Time) error {
+	return verifyFleetHealth(cfg, slug, out, timeout, action, applyStartedAt, true)
+}
+
+func verifyFleetHealth(cfg *cliConfig, slug string, out io.Writer, timeout time.Duration, action string, applyStartedAt time.Time, showAppLog bool) error {
 	if timeout <= 0 {
 		timeout = fleetHealthTimeout
 	}
@@ -419,7 +437,9 @@ func verifyFleetHealthyForAction(cfg *cliConfig, slug string, out io.Writer, tim
 		if isTerminalStatus(last.App.Status) {
 			err = fleetHealthFailure(slug, action, applyStartedAt, last)
 		}
-		printLogTailForObservation(cfg, slug, out, last)
+		if showAppLog {
+			printLogTailForObservation(cfg, slug, out, last)
+		}
 	}
 	return err
 }

@@ -514,10 +514,21 @@ func TestRecoverProcesses_DeadPID(t *testing.T) {
 	store := mustOpenStore(t)
 	app := mustCreateApp(t, store, "myapp")
 
+	release, err := store.BeginDeployment(app.ID, "v1", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromoteDeployment(release.ID); err != nil {
+		t.Fatal(err)
+	}
+	const runID = "11111111-1111-4111-8111-111111111111"
+	if err := store.CreateAppLogRun(db.CreateAppLogRunParams{RunID: runID, AppID: app.ID, DeploymentID: &release.ID, ReplicaIndex: 0, Status: "running", StartedAt: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
 	// Set up a replica with a dead PID.
 	port, pid := 20001, 99999999
 	if err := store.UpsertReplica(db.UpsertReplicaParams{
-		AppID: app.ID, Index: 0, PID: &pid, Port: &port, Status: "running",
+		AppID: app.ID, Index: 0, PID: &pid, Port: &port, Status: "running", DeploymentID: &release.ID,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -526,6 +537,14 @@ func TestRecoverProcesses_DeadPID(t *testing.T) {
 	mgr := process.NewManager(t.TempDir(), process.NewNativeRuntime())
 	prx := proxy.New()
 	lifecycle.RecoverProcesses(store, mgr, prx, 0, false, "", nil, mustPrepareRecovery(t, store))
+
+	run, err := store.GetAppLogRun(app.ID, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "crashed" || run.FinishedAt == nil {
+		t.Errorf("dead run left open: %+v", run)
+	}
 
 	// A running app whose process did not survive the restart is marked
 	// "hibernated" (not "stopped") so the warm-restore pass re-boots it - it
@@ -2441,5 +2460,50 @@ func TestRecoverProcessesStopFirstPublication(t *testing.T) {
 				t.Errorf("interrupted candidate still live: %+v", rows[0])
 			}
 		})
+	}
+}
+
+func TestRecoverProcesses_ConcurrentDeploymentRuns(t *testing.T) {
+	store := mustOpenStore(t)
+	app := mustCreateApp(t, store, "myapp")
+	serving, err := store.BeginDeployment(app.ID, "v1", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromoteDeployment(serving.ID); err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := store.BeginDeployment(app.ID, "v2", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := startNativeProcess(t, serving.BundleDir)
+	port := liveListener(t)
+	if err := store.UpsertReplica(db.UpsertReplicaParams{AppID: app.ID, Index: 0, PID: &pid, Port: &port, Status: "running", Provider: "native", AppVersion: serving.Version, DesiredState: "running", DeploymentID: &serving.ID}); err != nil {
+		t.Fatal(err)
+	}
+	const runID = "11111111-1111-4111-8111-111111111111"
+	for _, run := range []db.CreateAppLogRunParams{
+		{RunID: runID, AppID: app.ID, DeploymentID: &serving.ID, ReplicaIndex: 0, Status: "running", StartedAt: time.Now().Add(-time.Minute)},
+		{RunID: "22222222-2222-4222-8222-222222222222", AppID: app.ID, DeploymentID: &candidate.ID, ReplicaIndex: 0, Status: "starting", StartedAt: time.Now()},
+	} {
+		if err := store.CreateAppLogRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current, err := store.GetAppLogRun(app.ID, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.FinishedAt != nil || current.Status != "running" {
+		t.Errorf("live run marked %s", current.Status)
+	}
+	if _, err := store.DB().Exec("UPDATE apps SET status='running', replicas=1 WHERE slug='myapp'"); err != nil {
+		t.Fatal(err)
+	}
+	mgr := process.NewManager(t.TempDir(), process.NewNativeRuntime())
+	lifecycle.RecoverProcesses(store, mgr, proxy.New(), 0, false, "", nil, mustPrepareRecovery(t, store))
+	if info, ok := mgr.GetReplica("myapp", 0); !ok || info.LogRunID != runID {
+		t.Errorf("recovered process = %+v, want serving log run %s", info, runID)
 	}
 }

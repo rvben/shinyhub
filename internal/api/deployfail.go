@@ -1,28 +1,48 @@
 package api
 
 import (
+	"slices"
 	"strings"
+	"time"
 
+	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deployfail"
 	"github.com/rvben/shinyhub/internal/process"
 )
 
-// deployFailureDiagnostic builds the apps.last_error text for a deploy whose
-// replicas never came up: the raw boot error plus the tail of replica 0's log,
-// where a Python/R traceback lands. This is the same shape
-// process.BuildCrashDiagnostic gives the runtime watchdog for a crashed app
-// (internal/lifecycle/watcher.go's crashReason) - a first deploy that fails
-// otherwise leaves apps.last_error empty forever, because
-// deployFailureMessage's generic, classification-based text is written to
-// deployments.failure_reason, a separate column the Overview tab's failed-
-// first-deploy box does not read. Reads index 0 since apps.last_error is a
-// single field regardless of replica count.
-func (s *Server) deployFailureDiagnostic(slug string, bootErr error) string {
-	var tail string
+// Only append logs from the failed attempt. A preserved replica can still
+// write requests to a newer file at the same replica index.
+func (s *Server) deployFailureDiagnostic(slug string, appID, deploymentID int64, since time.Time, bootErr error) string {
 	if s.manager != nil {
-		tail = s.manager.LogTail(slug, 0, process.CrashDiagnosticTailLines)
+		runs, err := s.store.ListDeploymentLogRuns(appID, deploymentID, 100)
+		if err == nil {
+			slices.SortStableFunc(runs, func(a, b *db.AppLogRun) int {
+				if (a.Status == "crashed") == (b.Status == "crashed") {
+					return 0
+				}
+				if a.Status == "crashed" {
+					return -1
+				}
+				return 1
+			})
+			for _, run := range runs {
+				// A restore reuses the old deployment ID. Its previous
+				// executions cannot explain this startup failure.
+				if !since.IsZero() && run.StartedAt.UnixMilli() < since.UnixMilli() {
+					continue
+				}
+				reader, ok, err := s.runLogReader(slug, run)
+				if err != nil || !ok {
+					continue
+				}
+				lines, err := reader.Tail(process.CrashDiagnosticTailLines)
+				if err == nil && len(lines) > 0 {
+					return process.BuildCrashDiagnostic(bootErr, strings.Join(lines, "\n"))
+				}
+			}
+		}
 	}
-	return process.BuildCrashDiagnostic(bootErr, tail)
+	return process.BuildCrashDiagnostic(bootErr, "")
 }
 
 // deployFailureMessage turns a raw deploy error into an actionable, developer-

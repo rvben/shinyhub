@@ -2204,11 +2204,12 @@ func (s *Server) restorePreviousPool(r *http.Request, slug string, app *db.App, 
 		return s.persistStartingDeploymentReplica(app, prev, result)
 	}
 	params = s.traceDeploy(ctx, params)
+	restoreStarted := time.Now()
 	result, err := s.deployRun(params)
 	if err != nil {
 		slog.Error("restore: previous pool failed to start; app is down", "slug", slug, "err", err)
 		if uerr := s.updateDeployStatus(r, db.UpdateAppStatusParams{Slug: slug, Status: "degraded",
-			LastError: s.deployFailureDiagnostic(slug, err)}); uerr != nil {
+			LastError: s.deployFailureDiagnostic(slug, app.ID, prev.ID, restoreStarted, err)}); uerr != nil {
 			slog.Error("restore: mark degraded", "slug", slug, "err", uerr)
 		}
 		return
@@ -2603,6 +2604,7 @@ func (s *Server) guardDeploymentConsumerStart(app *db.App, deployment *db.Deploy
 }
 
 func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-ShinyHub-Deployment-ID", "none")
 	slug := chi.URLParam(r, "slug")
 
 	app, ok := s.requireManageApp(w, r, slug)
@@ -2945,6 +2947,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, "could not record the deployment; the running app is untouched", err)
 		return
 	}
+	w.Header().Set("X-ShinyHub-Deployment-ID", strconv.FormatInt(pendingDep.ID, 10))
 	// Only an existing deployment fence is inherited. Running writers and
 	// failed schedule writes have independent fences; copying either would turn
 	// a refused, untouched attempt into a deployment that requires repair.
@@ -3639,7 +3642,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		// app's own log, not deployFailureMessage's generic classification text.
 		// deployments.failure_reason (reason, above) is a separate column the
 		// failed-first-deploy Overview box does not read.
-		diagnostic := s.deployFailureDiagnostic(slug, err)
+		diagnostic := s.deployFailureDiagnostic(slug, app.ID, pendingDep.ID, time.Time{}, err)
 		kind := deployfail.Classify(err)
 		if kind == deployfail.Capacity && !preservedCapacityBlock {
 			kind = deployfail.ServerError
@@ -4147,6 +4150,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-ShinyHub-Deployment-ID", "none")
 	slug := chi.URLParam(r, "slug")
 
 	app, ok := s.requireManageApp(w, r, slug)
@@ -4285,6 +4289,7 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, "could not record the rollback; the running app is untouched", err)
 		return
 	}
+	w.Header().Set("X-ShinyHub-Deployment-ID", strconv.FormatInt(pendingDep.ID, 10))
 	producerBarrierEntered := preexistingDeploymentQuarantine
 	if producerBarrierEntered {
 		if err := s.store.MarkDeploymentProducerBarrierEntered(pendingDep.ID); err != nil {
@@ -4481,7 +4486,7 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 		// diagnostic is apps.last_error: the raw boot error plus the tail of the
 		// app's own log, not deployFailureMessage's generic classification text
 		// (used below for the HTTP response and deployments.failure_reason).
-		diagnostic := s.deployFailureDiagnostic(slug, err)
+		diagnostic := s.deployFailureDiagnostic(slug, app.ID, pendingDep.ID, time.Time{}, err)
 		reason, kind := deployFailureMessage(err), deployfail.Classify(err)
 		if committing {
 			reason, kind = "could not record the rollback", deployfail.ServerError

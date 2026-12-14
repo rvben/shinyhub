@@ -113,6 +113,9 @@ func consumeFleetDeployEvents(resp *http.Response, slug string, out io.Writer) (
 			}
 			message += "; run: " + command
 			var failure error = &httpStatusError{Status: code, msg: message}
+			if code >= 500 && event.Phase != "capacity" && deployfail.Kind(event.FailureKind) != deployfail.Capacity {
+				failure = &fleetDeployAttemptError{error: failure, header: resp.Header}
+			}
 			if kind == deployfail.Capacity && !uncertain {
 				failure = &fleetCapacityError{msg: message, retryable: event.CapacityRetryable || legacyPressureRefusal(event.Message), retryAfter: time.Duration(event.RetryAfterSeconds) * time.Second}
 			}

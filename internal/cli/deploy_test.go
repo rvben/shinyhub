@@ -664,7 +664,7 @@ func TestPrintLogTail_PlainTextFixture(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	printLogTail(&cliConfig{Host: srv.URL, Token: "tok"}, "demo", &buf)
+	printLogTail(&cliConfig{Host: srv.URL, Token: "tok"}, "demo", &buf, nil)
 
 	out := buf.String()
 	if !strings.Contains(out, "Error in library(shiny)") {
@@ -843,8 +843,8 @@ func TestDeploy_FailurePrintsLogTail(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected the deploy to fail")
 	}
-	if !strings.Contains(out, "--- last log lines ---") {
-		t.Errorf("a deploy failure should print the log-tail header inline:\n%s", out)
+	if !strings.Contains(out, "unscoped app log") {
+		t.Errorf("the server omitted a deployment ID, so label these logs as unscoped:\n%s", out)
 	}
 	if !strings.Contains(out, "ModuleNotFoundError") {
 		t.Errorf("a deploy failure should surface the app's crash logs inline:\n%s", out)
@@ -875,7 +875,7 @@ func TestPrintLogTail_NoLogIsNotAFetchFailure(t *testing.T) {
 			defer srv.Close()
 			cfg := &cliConfig{Host: srv.URL, Token: "tok"}
 			for name, print := range map[string]func(io.Writer){
-				"printLogTail":               func(w io.Writer) { printLogTail(cfg, "demo", w) },
+				"printLogTail":               func(w io.Writer) { printLogTail(cfg, "demo", w, nil) },
 				"printLogTailForObservation": func(w io.Writer) { printLogTailForObservation(cfg, "demo", w, appHealthObservation{}) },
 			} {
 				var buf bytes.Buffer
@@ -898,7 +898,7 @@ func TestPrintLogTail_WarnsOnLogsEndpointFailure(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	printLogTail(&cliConfig{Host: srv.URL, Token: "tok"}, "demo", &buf)
+	printLogTail(&cliConfig{Host: srv.URL, Token: "tok"}, "demo", &buf, nil)
 
 	out := buf.String()
 	if !strings.Contains(out, "warning: could not fetch logs") {

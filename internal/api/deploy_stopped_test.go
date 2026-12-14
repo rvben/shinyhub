@@ -739,3 +739,36 @@ func TestDeploy_CommitFailureKeepsPreviouslyUpPoolServing(t *testing.T) {
 		})
 	}
 }
+
+func TestDeploymentRestoreFailureUsesOnlyNewRestoreOutput(t *testing.T) {
+	srv, store, token := newManifestE2EServer(t)
+	app := seedStoppedTestApp(t, store, "live", "stopped", 0)
+	if rec := postStoppedTestBundle(t, srv, token, "live", ""); rec.Code != 200 {
+		t.Fatal(rec.Body)
+	}
+	first := true
+	srv.SetDeployRunForTest(func(p deploy.Params) (*deploy.PoolResult, error) {
+		id, text := "11111111-1111-4111-8111-111111111111", "failed candidate"
+		if !first {
+			id, text = "22222222-2222-4222-8222-222222222222", "failed restoration"
+		}
+		first = false
+		if err := store.CreateAppLogRun(db.CreateAppLogRunParams{RunID: id, AppID: app.ID, DeploymentID: &p.DeploymentID, ReplicaIndex: 0, Status: "starting", StartedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AppendAppLogChunk(id, 0, 0, []byte(text+"\n"), db.AppLogRetentionBytes, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		return nil, errors.New("boot failed")
+	})
+	if rec := postStoppedTestBundle(t, srv, token, "live", ""); rec.Code != 500 {
+		t.Fatal(rec.Body)
+	}
+	got, err := store.GetApp("live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "degraded" || !strings.Contains(got.LastError, "failed restoration") || strings.Contains(got.LastError, "failed candidate") {
+		t.Fatalf("status %s, error %q", got.Status, got.LastError)
+	}
+}

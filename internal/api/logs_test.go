@@ -208,12 +208,20 @@ func TestHandleLogSourcesAndLogsExposeImmutableRunHistory(t *testing.T) {
 	u, _ := store.GetUserByUsername("owner")
 	store.CreateApp(db.CreateAppParams{Slug: "myapp", Name: "My App", OwnerID: u.ID})
 	app, _ := store.GetAppBySlug("myapp")
+	attempt, err := store.BeginDeployment(app.ID, "v1", "/bundle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving, err := store.BeginDeployment(app.ID, "v2", "/serving")
+	if err != nil {
+		t.Fatal(err)
+	}
 	olderID := "11111111-1111-4111-8111-111111111111"
 	newerID := "22222222-2222-4222-8222-222222222222"
 	base := time.Unix(1_700_000_000, 0)
 	for _, p := range []db.CreateAppLogRunParams{
-		{RunID: olderID, AppID: app.ID, ReplicaIndex: 0, AppVersion: "v1", Tier: "local", Status: "starting", StartedAt: base},
-		{RunID: newerID, AppID: app.ID, ReplicaIndex: 0, AppVersion: "v2", Tier: "local", Status: "starting", StartedAt: base.Add(time.Minute)},
+		{RunID: olderID, AppID: app.ID, DeploymentID: &attempt.ID, ReplicaIndex: 0, AppVersion: "v1", Tier: "local", Status: "starting", StartedAt: base},
+		{RunID: newerID, AppID: app.ID, DeploymentID: &serving.ID, ReplicaIndex: 0, AppVersion: "v2", Tier: "local", Status: "starting", StartedAt: base.Add(time.Minute)},
 	} {
 		if err := store.CreateAppLogRun(p); err != nil {
 			t.Fatal(err)
@@ -288,6 +296,23 @@ func TestHandleLogSourcesAndLogsExposeImmutableRunHistory(t *testing.T) {
 	if body.Sources[1].RunID != olderID || body.Sources[1].Current || body.Sources[1].Status != "crashed" {
 		t.Errorf("history=%+v", body.Sources[1])
 	}
+	const scoped = "/api/apps/myapp/logs/sources?deployment_id="
+	id := strconv.FormatInt(attempt.ID, 10)
+	for _, value := range []string{"", "0", "-1", "bad", id + "&deployment_id=" + id, id + "&development_session_id=test"} {
+		if got := request(scoped + value); got.Code != 400 {
+			t.Errorf("scope %q returned %d", value, got.Code)
+		}
+	}
+	for value, count := range map[string]int{id: 1, id + "0": 0} {
+		got := request(scoped + value)
+		body.Sources = nil
+		if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &body) != nil || len(body.Sources) != count {
+			t.Fatalf("scope %q: %d %s", value, got.Code, got.Body)
+		}
+		if count == 1 && (body.Sources[0].Current || body.Sources[0].RunID != olderID || body.Sources[0].Status != "crashed") {
+			t.Fatalf("scope returned live replica state: %s", got.Body)
+		}
+	}
 	rec = request("/api/apps/myapp/logs?replica=0&run=" + olderID + "&follow=false")
 	if rec.Code != http.StatusOK || rec.Body.String() != "old run only\n" {
 		t.Fatalf("old run status=%d body=%q", rec.Code, rec.Body.String())
@@ -295,6 +320,49 @@ func TestHandleLogSourcesAndLogsExposeImmutableRunHistory(t *testing.T) {
 	rec = request("/api/apps/myapp/logs?replica=1&run=" + olderID + "&follow=false")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("mismatched replica status=%d", rec.Code)
+	}
+	if err := store.UpsertReplica(db.UpsertReplicaParams{AppID: app.ID, Index: 0, Status: "running", DeploymentID: &serving.ID, AppVersion: "v2"}); err != nil {
+		t.Fatal(err)
+	}
+	const failed = "33333333-3333-4333-8333-333333333333"
+	if err := store.CreateAppLogRun(db.CreateAppLogRunParams{RunID: failed, AppID: app.ID, DeploymentID: &attempt.ID, ReplicaIndex: 0, Status: "starting", StartedAt: base.Add(2 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishAppLogRun(failed, "crashed", base.Add(3*time.Minute), false); err != nil {
+		t.Fatal(err)
+	}
+	body.Sources = nil
+	rec = request("/api/apps/myapp/logs/sources")
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Sources) != 3 || body.Sources[0].RunID != newerID || !body.Sources[0].Current || body.Sources[1].RunID != failed || body.Sources[1].Current || body.Sources[1].Status != "crashed" {
+		t.Errorf("failed candidate displaced live logs: %s", rec.Body)
+	}
+	// Failed replacements can push a long-lived serving run beyond the
+	// history page. The current stream still needs its immutable identity.
+	for i := range 100 {
+		runID := fmt.Sprintf("44444444-4444-4444-8444-%012d", i)
+		started := base.Add(time.Duration(i+4) * time.Minute)
+		if err := store.CreateAppLogRun(db.CreateAppLogRunParams{RunID: runID, AppID: app.ID, DeploymentID: &attempt.ID, ReplicaIndex: 0, Status: "starting", StartedAt: started}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.FinishAppLogRun(runID, "crashed", started.Add(time.Second), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body.Sources = nil
+	rec = request("/api/apps/myapp/logs/sources")
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Sources) == 0 || body.Sources[0].SourceID != newerID || !body.Sources[0].Current || body.Sources[0].RunID != newerID {
+		t.Errorf("current run missing beyond history page: first=%+v", body.Sources[:min(1, len(body.Sources))])
+	}
+	body.Sources = nil
+	rec = request("/api/apps/myapp/logs/sources?deployment_id=" + strconv.FormatInt(serving.ID, 10))
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || len(body.Sources) != 1 || body.Sources[0].RunID != newerID || body.Sources[0].Current {
+		t.Fatalf("deployment sources beyond history page: %s", rec.Body)
 	}
 }
 

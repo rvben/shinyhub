@@ -96,6 +96,19 @@ func (s *Server) handleLogSources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no log sources available")
 		return
 	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid log source query")
+		return
+	}
+	var deploymentID int64
+	if values, ok := query["deployment_id"]; ok {
+		deploymentID, err = strconv.ParseInt(values[0], 10, 64)
+		if err != nil || deploymentID <= 0 || len(values) != 1 || query.Has("development_session_id") {
+			writeError(w, http.StatusBadRequest, "specify one positive deployment_id without a development session")
+			return
+		}
+	}
 	deploymentIDs, filtered, filterErr := s.developmentDeploymentFilter(r, app.ID)
 	if filterErr != nil {
 		writeError(w, http.StatusBadRequest, filterErr.Error())
@@ -129,7 +142,7 @@ func (s *Server) handleLogSources(w http.ResponseWriter, r *http.Request) {
 		fileByRun[file.RunID] = file
 	}
 
-	runs, err := s.store.ListAppLogRuns(app.ID, 100)
+	runs, err := s.logSourceRuns(app.ID, deploymentID, replicaByIndex, liveByIndex)
 	if err != nil {
 		writeInternal(w, r, "internal server error", err)
 		return
@@ -149,8 +162,13 @@ func (s *Server) handleLogSources(w http.ResponseWriter, r *http.Request) {
 		if filtered && (run.DeploymentID == nil || !deploymentIDs[*run.DeploymentID]) {
 			continue
 		}
-		current := !seenCurrent[run.ReplicaIndex]
-		seenCurrent[run.ReplicaIndex] = true
+		// Replica numbers are reused. Attempt history must retain the recorded
+		// exit state even while a different deployment serves on this index.
+		current := deploymentID == 0 && !seenCurrent[run.ReplicaIndex] &&
+			matchesLogOwner(run, replicaByIndex[run.ReplicaIndex], liveByIndex[run.ReplicaIndex])
+		if current {
+			seenCurrent[run.ReplicaIndex] = true
+		}
 		started := run.StartedAt
 		externalLogs := decodeExternalLogs(run.ExternalLogs)
 		src := &logSourceResponse{
@@ -180,6 +198,11 @@ func (s *Server) handleLogSources(w http.ResponseWriter, r *http.Request) {
 		}
 		src.StreamAvailable = src.Provider != "fargate" && externalLogs == nil
 		out = append(out, src)
+	}
+
+	if deploymentID > 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"sources": out})
+		return
 	}
 
 	legacy, err := s.manager.LogSources(slug)
@@ -239,6 +262,46 @@ func (s *Server) handleLogSources(w http.ResponseWriter, r *http.Request) {
 		return out[i].UpdatedAt.After(out[j].UpdatedAt)
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
+}
+
+// History is bounded, but a long-lived serving run can predate the entire
+// page. Include its identity so the viewer never falls back to a reused slot.
+func (s *Server) logSourceRuns(appID, deploymentID int64, replicas map[int]*db.Replica, live map[int]*process.ProcessInfo) ([]*db.AppLogRun, error) {
+	const limit = 100
+	if deploymentID > 0 {
+		return s.store.ListDeploymentLogRuns(appID, deploymentID, limit)
+	}
+	runs, err := s.store.ListAppLogRuns(appID, limit)
+	if err != nil || len(runs) < limit {
+		return runs, err
+	}
+	unfinished, err := s.store.ListUnfinishedAppLogRuns(appID)
+	if err != nil {
+		return nil, err
+	}
+	included := make(map[string]bool, len(runs))
+	for _, run := range runs {
+		included[run.RunID] = true
+	}
+	for _, run := range unfinished {
+		idx := run.ReplicaIndex
+		if !included[run.RunID] && (replicas[idx] != nil || live[idx] != nil) && matchesLogOwner(run, replicas[idx], live[idx]) {
+			runs = append(runs, run)
+		}
+	}
+	return runs, nil
+}
+
+func (s *Server) runLogReader(slug string, run *db.AppLogRun) (appLogReader, bool, error) {
+	_, shared, err := s.store.AppLogEndOffset(run.RunID)
+	if err != nil {
+		return nil, false, err
+	}
+	if shared || (s.store.IsPostgres() && run.Provider != "fargate") {
+		return s.store.NewAppLogReader(run.RunID), true, nil
+	}
+	reader, ok := s.manager.LogRunReader(slug, run.ReplicaIndex, run.RunID)
+	return reader, ok, nil
 }
 
 func decodeExternalLogs(raw string) *process.ExternalLogs {
@@ -301,6 +364,23 @@ func cloudWatchConsoleHost(resource, region string) string {
 		return ""
 	}
 	return region + suffix
+}
+
+// Prefer the concrete execution. Recovery may only have its deployment,
+// and older runs without either identity rely on newest-first ordering.
+func matchesLogOwner(run *db.AppLogRun, rep *db.Replica, live *process.ProcessInfo) bool {
+	if live != nil {
+		if live.LogRunID != "" {
+			return live.LogRunID == run.RunID
+		}
+		if live.DeploymentID != 0 {
+			return run.DeploymentID != nil && *run.DeploymentID == live.DeploymentID
+		}
+	}
+	if rep != nil && rep.DeploymentID != nil {
+		return run.DeploymentID != nil && *run.DeploymentID == *rep.DeploymentID
+	}
+	return true
 }
 
 func applyCurrentLogSourceState(src *logSourceResponse, rep *db.Replica, live *process.ProcessInfo) {
@@ -451,15 +531,10 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "no log available")
 				return
 			}
-			_, hasSharedLog, statsErr := s.store.AppLogEndOffset(runID)
-			if statsErr != nil {
-				writeInternal(w, r, "internal server error", statsErr)
+			lr, hasReader, err = s.runLogReader(slug, run)
+			if err != nil {
+				writeInternal(w, r, "internal server error", err)
 				return
-			}
-			if hasSharedLog || (s.store.IsPostgres() && run.Provider != "fargate") {
-				lr, hasReader = s.store.NewAppLogReader(runID), true
-			} else {
-				lr, hasReader = s.manager.LogRunReader(slug, idx, runID)
 			}
 		}
 	} else if s.store.IsPostgres() {

@@ -23,8 +23,12 @@ func TestAppLogRunsRoundTripAndOrder(t *testing.T) {
 	app, _ := store.GetAppBySlug("demo")
 	older := time.Unix(1_700_000_000, 0)
 	newer := older.Add(time.Minute)
+	attempt, err := store.BeginDeployment(app.ID, "v1", "/bundle")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, p := range []db.CreateAppLogRunParams{
-		{RunID: "11111111-1111-4111-8111-111111111111", AppID: app.ID, ReplicaIndex: 0, AppVersion: "v1", Tier: "local", Status: "starting", StartedAt: older},
+		{RunID: "11111111-1111-4111-8111-111111111111", AppID: app.ID, DeploymentID: &attempt.ID, ReplicaIndex: 0, AppVersion: "v1", Tier: "local", Status: "starting", StartedAt: older},
 		{RunID: "22222222-2222-4222-8222-222222222222", AppID: app.ID, ReplicaIndex: 0, AppVersion: "v2", Tier: "burst", Status: "starting", StartedAt: newer},
 	} {
 		if err := store.CreateAppLogRun(p); err != nil {
@@ -41,6 +45,13 @@ func TestAppLogRunsRoundTripAndOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	scoped, err := store.ListDeploymentLogRuns(app.ID, attempt.ID, 1)
+	if err != nil || len(scoped) != 1 || scoped[0].AppVersion != "v1" {
+		t.Fatalf("filter before limit: %+v, %v", scoped, err)
+	}
+	if got, err := store.ListDeploymentLogRuns(app.ID+1, attempt.ID, 1); err != nil || len(got) != 0 {
+		t.Fatalf("unrelated app: %+v, %v", got, err)
+	}
 	runs, err := store.ListAppLogRuns(app.ID, 100)
 	if err != nil {
 		t.Fatal(err)

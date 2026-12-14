@@ -4,8 +4,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/db"
@@ -25,7 +29,23 @@ func TestDeploy_FirstFailureRecordsLastError(t *testing.T) {
 	srv, store := newQuotaTestServer(t, appsDir, 0)
 	bootErr := errors.New("all replicas failed health check: replica 0: health: app at http://127.0.0.1:1/ crashed on startup before becoming healthy: " +
 		`Traceback (most recent call last): File "app.py", line 1, in <module>: raise RuntimeError("boom at import")`)
-	srv.SetDeployRunForTest(func(deploy.Params) (*deploy.PoolResult, error) {
+	var attemptID int64
+	srv.SetDeployRunForTest(func(p deploy.Params) (*deploy.PoolResult, error) {
+		attemptID = p.DeploymentID
+		app, err := store.GetAppBySlug("boom")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const runID = "11111111-1111-4111-8111-111111111111"
+		if err := store.CreateAppLogRun(db.CreateAppLogRunParams{RunID: runID, AppID: app.ID, DeploymentID: &attemptID, ReplicaIndex: 1, Status: "starting", StartedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AppendAppLogChunk(runID, 0, 0, []byte("candidate traceback\n"), db.AppLogRetentionBytes, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(appsDir, "boom", "app-0.log"), []byte("unrelated log\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		return nil, bootErr
 	})
 
@@ -56,6 +76,12 @@ func TestDeploy_FirstFailureRecordsLastError(t *testing.T) {
 	}
 	if app.LastDeploymentStatus != "failed" {
 		t.Fatalf("app.last_deployment_status = %q, want %q", app.LastDeploymentStatus, "failed")
+	}
+	if got := rec.Result().Header.Get("X-ShinyHub-Deployment-ID"); got != strconv.FormatInt(attemptID, 10) || attemptID <= 0 {
+		t.Errorf("got attempt %q, want %d", got, attemptID)
+	}
+	if !strings.Contains(app.LastError, "candidate traceback") || strings.Contains(app.LastError, "unrelated log") {
+		t.Errorf("wrong attempt diagnostic: %s", app.LastError)
 	}
 	if app.LastError == "" {
 		t.Fatal("app.last_error is empty; the Overview tab's failed-first-deploy box has no error text to show")

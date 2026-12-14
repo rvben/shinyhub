@@ -81,7 +81,8 @@ type applyResult struct {
 	// logTail holds the failing app's last process-log lines, populated only
 	// when a deploy-bearing action fails (e.g. the app crashed on startup), so
 	// the operator sees the cause without a second round-trip to the host.
-	logTail []string
+	logTail      []string
+	logTailScope string
 	// warnings carries structured copies of operator-facing deploy advisories.
 	// They are still printed live, but JSON callers must not have to scrape
 	// stderr to discover skipped hooks, inert settings, or a kept-stopped app.
@@ -582,7 +583,7 @@ func renderApplyReportWithContext(out io.Writer, ctx applyReportContext, o apply
 				fmt.Fprintf(out, "    %s\n", s.dim(fmt.Sprintf("-> shinyhub schedule logs %s %s --run %d", r.slug, scheduleLog.Schedule, scheduleLog.RunID)))
 			}
 			if len(r.logTail) > 0 {
-				fmt.Fprintf(out, "    %s\n", s.dim(fmt.Sprintf("last %d lines of app log:", len(r.logTail))))
+				fmt.Fprintf(out, "    %s\n", s.dim(fmt.Sprintf("last %d lines of %s:", len(r.logTail), r.logTailScope)))
 				for _, l := range r.logTail {
 					fmt.Fprintf(out, "      %s\n", s.dim(l))
 				}
@@ -651,6 +652,7 @@ type jsonResult struct {
 	Reason         string               `json:"reason,omitempty"`
 	Warnings       []string             `json:"warnings,omitempty"`
 	LogTail        []string             `json:"log_tail,omitempty"`
+	LogTailScope   string               `json:"log_tail_scope,omitempty"`
 	ScheduleLogs   []scheduleFailureLog `json:"schedule_logs,omitempty"`
 }
 
@@ -729,6 +731,7 @@ func resultToJSON(r applyResult) *jsonResult {
 		Attempts:      r.attempts,
 		DurationMS:    r.duration.Milliseconds(),
 		LogTail:       r.logTail,
+		LogTailScope:  r.logTailScope,
 		ScheduleLogs:  r.scheduleLogs,
 		Reason:        r.note,
 		Warnings:      r.warnings,

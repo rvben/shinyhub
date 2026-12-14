@@ -50,13 +50,14 @@ func (s *Store) CreateAppLogRun(p CreateAppLogRunParams) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 	// A hard control-plane stop can prevent the exit callback from closing the
-	// prior record. A new start is definitive evidence that the old execution no
-	// longer owns this slot, so close it atomically before inserting its successor.
+	// prior record. Only supersede a slot within the same deployment. During
+	// handoff another deployment can still serve traffic at the same index.
 	if _, err := tx.Exec(`
 		UPDATE app_log_runs
 		SET status = 'interrupted', finished_at = ?
-		WHERE app_id = ? AND replica_index = ? AND finished_at IS NULL`,
-		p.StartedAt.UnixMilli(), p.AppID, p.ReplicaIndex); err != nil {
+		WHERE app_id = ? AND replica_index = ? AND finished_at IS NULL
+		  AND (deployment_id = ? OR (deployment_id IS NULL AND CAST(? AS BIGINT) IS NULL))`,
+		p.StartedAt.UnixMilli(), p.AppID, p.ReplicaIndex, p.DeploymentID, p.DeploymentID); err != nil {
 		return fmt.Errorf("supersede app log run: %w", err)
 	}
 	_, err = tx.Exec(`
@@ -123,6 +124,16 @@ func (s *Store) FinishAppLogRunWithExit(runID, status string, finishedAt time.Ti
 // ListAppLogRuns returns newest-first execution history, bounded for UI/API use.
 func (s *Store) ListAppLogRuns(appID int64, limit int) ([]*AppLogRun, error) {
 	defer s.timed("ListAppLogRuns")()
+	return s.listAppLogRuns(appID, nil, limit)
+}
+
+// ListDeploymentLogRuns filters by app and attempt before limiting history.
+func (s *Store) ListDeploymentLogRuns(appID, deploymentID int64, limit int) ([]*AppLogRun, error) {
+	defer s.timed("ListDeploymentLogRuns")()
+	return s.listAppLogRuns(appID, &deploymentID, limit)
+}
+
+func (s *Store) listAppLogRuns(appID int64, deploymentID *int64, limit int) ([]*AppLogRun, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -131,9 +142,9 @@ func (s *Store) ListAppLogRuns(appID int64, limit int) ([]*AppLogRun, error) {
 		       provider, external_logs, status, started_at, finished_at, oom_killed,
 		       exit_code, exit_signal, exit_reason
 		FROM app_log_runs
-		WHERE app_id = ?
+		WHERE app_id = ? AND (CAST(? AS BIGINT) IS NULL OR deployment_id = ?)
 		ORDER BY started_at DESC, run_id DESC
-		LIMIT ?`, appID, limit)
+		LIMIT ?`, appID, deploymentID, deploymentID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list app log runs: %w", err)
 	}

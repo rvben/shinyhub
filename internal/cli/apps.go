@@ -670,6 +670,8 @@ type appsLogsFlags struct {
 
 type appLogSource struct {
 	RunID        string     `json:"run_id"`
+	DeploymentID *int64     `json:"deployment_id,omitempty"`
+	HasLog       *bool      `json:"has_log,omitempty"`
 	Replica      int        `json:"replica"`
 	Current      bool       `json:"current"`
 	Status       string     `json:"status"`
@@ -870,7 +872,15 @@ func runAppsLogs(cmd *cobra.Command, args []string, f *appsLogsFlags) error {
 }
 
 func fetchAppLogSources(cfg *cliConfig, slug string) ([]appLogSource, error) {
-	req, err := http.NewRequest("GET", cfg.Host+"/api/apps/"+slug+"/logs/sources", nil)
+	return fetchLogSources(cfg, slug, nil)
+}
+
+func fetchLogSources(cfg *cliConfig, slug string, deploymentID *int64) ([]appLogSource, error) {
+	endpoint := cfg.Host + "/api/apps/" + slug + "/logs/sources"
+	if deploymentID != nil {
+		endpoint += "?deployment_id=" + strconv.FormatInt(*deploymentID, 10)
+	}
+	req, err := http.NewRequest("GET", endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}

@@ -243,8 +243,12 @@ func deployWithRetry(cfg *cliConfig, slug string, spec bundleBuildSpec, visibili
 			return "", attempts, committed, deployRuns, failed, err
 		}
 		if committed {
+			// A health-only retry observes the same upload. Retain its identity
+			// so a final failed check can still select that deployment's log.
+			var deployment *fleetDeployAttemptError
+			errors.As(err, &deployment)
 			for attempts++; attempts <= total; attempts++ {
-				promoted, err = completeCommittedDeploy(cfg, slug, out, opt.healthTimeout)
+				promoted, err = completeCommittedDeploy(cfg, slug, out, opt.healthTimeout, deployment)
 				if err == nil {
 					return promoted, attempts, true, deployRuns, failed, nil
 				}
@@ -259,8 +263,11 @@ func deployWithRetry(cfg *cliConfig, slug string, spec bundleBuildSpec, visibili
 	return "", total, committed, deployRuns, failed, err
 }
 
-func completeCommittedDeploy(cfg *cliConfig, slug string, out io.Writer, timeout time.Duration) (string, error) {
+func completeCommittedDeploy(cfg *cliConfig, slug string, out io.Writer, timeout time.Duration, deployment *fleetDeployAttemptError) (string, error) {
 	if err := verifyFleetHealthy(cfg, slug, out, timeout); err != nil {
+		if deployment != nil {
+			return "", &fleetDeployAttemptError{error: err, header: deployment.header}
+		}
 		return "", err
 	}
 	return readPromotedDigest(cfg, slug)
@@ -580,9 +587,13 @@ func convergeAppFromSpec(cfg *cliConfig, d fleet.AppDiff, entry fleet.AppEntry, 
 		// attributed to the deploy. A post-deploy failure (config patch, deploy-triggered run)
 		// uses fail directly and must NOT inherit a deploy attempt's kind.
 		res.deployFailed = true
-		if res.status == statusFailed && !isDiskQuotaError(err) && finalFailureKind(res) != deployfail.Capacity {
-			if tail, lerr := fetchLogTail(cfg, d.Slug, logTailLines); lerr == nil {
-				res.logTail = tail
+		var failure *fleetDeployAttemptError
+		if res.status == statusFailed && errors.As(err, &failure) && !failure.digestRead {
+			tail, label, logErr := deploymentLogTail(cfg, d.Slug, failure.header)
+			if logErr != nil {
+				res.warnings = append(res.warnings, "deployment log tail unavailable: "+logErr.Error())
+			} else if len(tail) > 0 {
+				res.logTail, res.logTailScope = tail, label
 			}
 		}
 		return res

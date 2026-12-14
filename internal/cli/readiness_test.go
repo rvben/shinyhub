@@ -145,7 +145,7 @@ func TestWaitForHealthy_CancellationInterruptsPollDelay(t *testing.T) {
 	progress := &dotSignalWriter{dot: make(chan struct{})}
 	go func() {
 		done <- waitForHealthyWithContext(ctx,
-			&cliConfig{Host: srv.URL, Token: "tok"}, "demo", time.Minute, progress)
+			&cliConfig{Host: srv.URL, Token: "tok"}, "demo", time.Minute, progress, nil)
 	}()
 
 	// The dot is emitted immediately before the long retry delay. Waiting for it
