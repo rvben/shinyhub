@@ -32,7 +32,6 @@ import (
 	"github.com/rvben/shinyhub/internal/deploy"
 	"github.com/rvben/shinyhub/internal/deployevent"
 	"github.com/rvben/shinyhub/internal/deployfail"
-	"github.com/rvben/shinyhub/internal/entitlementpolicy"
 	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
@@ -1635,12 +1634,22 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Apply core settings in a single transaction so a storage failure mid-write
-	// never leaves the row half-updated. The managed_by marker is a separate
-	// follow-up write (SetAppManagedBy) that runs after this transaction commits;
-	// the post-patch refetch exposes the final consistent state to the caller.
+	// Settings, project creation and any owed redeploy commit together.
 	patched, err := s.store.PatchAppSettings(db.PatchAppSettingsParams{
 		Slug:                         slug,
+		SetManagedBy:                 setManagedBy,
+		ManagedBy:                    newManagedBy,
+		SetDescription:               setDescription,
+		Description:                  newDescription,
+		SetIconEmoji:                 setIconEmoji,
+		IconEmoji:                    newIconEmoji,
+		SetEphemeralDataAck:          setEphemeralDataAck,
+		EphemeralDataAck:             newEphemeralDataAck,
+		SetAutoscale:                 setAutoscale,
+		AutoscaleEnabled:             autoEnabled,
+		AutoscaleMinReplicas:         autoMin,
+		AutoscaleMaxReplicas:         autoMax,
+		AutoscaleTarget:              autoTarget,
 		SetHibernate:                 setHibernateTimeout,
 		HibernateMinutes:             hibernateTimeout,
 		SetName:                      setName,
@@ -1684,6 +1693,10 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		RetryResourceUpdate:          app.Status == "degraded" && strings.HasPrefix(app.LastError, "apply resource limits:") && (setMemoryLimitMB || setCPUQuotaPercent),
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrEntitlementOwnership) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if errors.Is(err, db.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not found")
 			return
@@ -1693,13 +1706,9 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	priorStatus, priorReplicas := patched.PriorStatus, patched.PriorReplicas
-	// The settings and the owed redeploy committed together, so the redeploy
-	// is launched on every return path from here, the late-write 500s below
-	// included: a committed pool change always gets its cycle. The in-flight
-	// marker is set synchronously so the first GET after this PATCH observes
-	// the redeploy even though the row still reads "running"; the goroutine
-	// clears it. Deferred after releaseSettings, so it runs first and the
-	// goroutine then waits for this handler to release the deploy lock.
+	// Register the committed redeploy before any post-commit work can
+	// fail. Publish the in-flight marker synchronously and launch the
+	// worker on return, just before releasing the deploy lock.
 	launchRedeploy := true
 	if seq := patched.RedeploySeq; seq > 0 {
 		s.markRedeployInFlight(slug)
@@ -1711,92 +1720,17 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
+	// Reconciliation operates on already committed settings. Report any
+	// failure after applying and auditing the other saved changes.
+	var usagePolicyErr error
 	if setUsageIdentityMode {
 		newOverride := ""
 		if newUsageIdentityMode != nil {
 			newOverride = *newUsageIdentityMode
 		}
-		if _, err := s.usagePolicy.ApplyCommittedAppPolicy(s.store, app.ID, slug, newOverride); err != nil {
-			reqLog(r).Error("reconcile committed usage privacy policy", "slug", slug, "err", err)
-			writeInternal(w, r, "usage privacy policy committed but retained-data reconciliation failed", err)
-			return
-		}
-	}
-	if setManagedBy {
-		var err error
-		if newManagedBy != nil && entitlementpolicy.ValidOwner(*newManagedBy) {
-			err = s.store.SetAppFleetOwner(app.ID, *newManagedBy)
-		} else {
-			err = s.store.SetAppManagedBy(slug, newManagedBy)
-		}
-		if errors.Is(err, db.ErrEntitlementOwnership) {
-			writeError(w, http.StatusConflict, err.Error())
-			return
-		}
-		if err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "not found")
-				return
-			}
-			writeInternal(w, r, "internal server error", err)
-			return
-		}
-	}
-
-	if setDescription {
-		if err := s.store.SetAppDescription(slug, newDescription); err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "not found")
-				return
-			}
-			writeInternal(w, r, "internal server error", err)
-			return
-		}
-	}
-
-	if setIconEmoji {
-		// Non-empty is explicit intent to replace any uploaded image; "" clears
-		// the emoji only, so a retained image resurfaces in the display order.
-		var ierr error
-		if newIconEmoji == "" {
-			ierr = s.store.SetAppIconEmoji(slug, "")
-		} else {
-			ierr = s.store.SetAppIconEmojiExclusive(slug, newIconEmoji)
-		}
-		if ierr != nil {
-			writeInternal(w, r, "internal error", ierr)
-			return
-		}
-		s.auditIcon(r, db.AuditAppIconEmoji, slug, map[string]any{"emoji": newIconEmoji})
-	}
-
-	if setEphemeralDataAck {
-		if err := s.store.UpdateAppEphemeralDataAck(app.ID, newEphemeralDataAck); err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "not found")
-				return
-			}
-			writeInternal(w, r, "internal server error", err)
-			return
-		}
-	}
-
-	// Autoscale config is independent of the pool shape, so it never triggers a
-	// redeploy; the controller picks up the change on its next scan.
-	if setAutoscale {
-		if err := s.store.SetAppAutoscale(db.SetAppAutoscaleParams{
-			AppID:       app.ID,
-			Enabled:     autoEnabled,
-			MinReplicas: autoMin,
-			MaxReplicas: autoMax,
-			Target:      autoTarget,
-		}); err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "not found")
-				return
-			}
-			writeInternal(w, r, "internal server error", err)
-			return
+		_, usagePolicyErr = s.usagePolicy.ApplyCommittedAppPolicy(s.store, app.ID, slug, newOverride)
+		if usagePolicyErr != nil {
+			reqLog(r).Error("reconcile committed usage privacy policy", "slug", slug, "err", usagePolicyErr)
 		}
 	}
 
@@ -1829,6 +1763,44 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 	workerMaxWorkersChanged := setWorkerMaxWorkers && oldWorkerMaxWorkers != newWorkerMaxWorkers
 	workerWarmSparesChanged := setWorkerWarmSpares && oldWorkerWarmSpares != newWorkerWarmSpares
 	workerMaxSessionLifetimeChanged := setWorkerMaxSessionLifetime && oldWorkerMaxSessionLifetime != newWorkerMaxSessionLifetime
+
+	if setIconEmoji {
+		s.auditIcon(r, db.AuditAppIconEmoji, slug, map[string]any{"emoji": newIconEmoji})
+	}
+	// Audit any non-resource field touch (these log even with
+	// an empty detail). For resource limits, the pool shape (replicas/placement),
+	// worker dials and the session cap, audit only a real change, so a no-op
+	// PATCH (e.g. --replicas set to the value it already is) neither redeploys
+	// nor logs a phantom update_app event.
+	nonResourceTouched := availabilityChanged || setHibernateTimeout || setName || setDescription || setProjectSlug || setIdentityHeaders || setUsageIdentityMode ||
+		replicasChanged || maxSessionsChanged || setRenderSeconds || setMinWarmReplicas || setManagedBy ||
+		placementChanged || setAutoscale ||
+		workerIsolationChanged || workerGroupedSizeChanged || workerMaxWorkersChanged || workerWarmSparesChanged || workerMaxSessionLifetimeChanged ||
+		setEphemeralDataAck
+	if u := auth.UserFromContext(r.Context()); u != nil && (nonResourceTouched || memChanged || cpuChanged) {
+		detail := patchAppAuditDetail(
+			setMinWarmReplicas, newMinWarmReplicas,
+			setRenderSeconds, newRenderSeconds,
+			memChanged, oldMemoryLimitMB, memoryLimitMB,
+			cpuChanged, oldCPUQuotaPercent, cpuQuotaPercent,
+			workerIsolationChanged, oldWorkerIsolation, newWorkerIsolation,
+			workerGroupedSizeChanged, oldWorkerGroupedSize, newWorkerGroupedSize,
+			workerMaxWorkersChanged, oldWorkerMaxWorkers, newWorkerMaxWorkers,
+			workerWarmSparesChanged, oldWorkerWarmSpares, newWorkerWarmSpares,
+			workerMaxSessionLifetimeChanged, oldWorkerMaxSessionLifetime, newWorkerMaxSessionLifetime,
+			setProjectSlug, oldProjectSlug, newProjectSlug,
+			setUsageIdentityMode, oldUsageIdentityMode, newUsageIdentityMode,
+			replicasChanged, priorReplicas, newReplicas,
+			placementChanged, oldPlacementMap, newPlacementMap,
+			maxSessionsChanged, oldMaxSessions, newMaxSessions, metadataChanges)
+		s.logAuditEvent(r, db.AuditEventParams{
+			UserID: &u.ID, Action: "update_app", ResourceType: "app",
+			ResourceID: slug, Detail: detail, IPAddress: s.ClientIP(r), RunID: s.knownFleetRunID(r),
+		})
+	}
+	if patched.ProjectCreated {
+		s.audit(r, db.AuditProjectCreate, "project", newProjectSlug, `{"implicit":true}`)
+	}
 
 	// Post-commit side effects. These only take effect once the settings are
 	// durably persisted.
@@ -1887,11 +1859,13 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 	var resourceUpdateErr error
 	if (resourceChanged || retryResources) && !isolationModeChanged && !placementChanged && s.manager != nil &&
 		(priorStatus == "running" || priorStatus == "degraded") {
-		updatedMemory := app.MemoryLimitMB
+		// The transaction may have waited for a concurrent resource update.
+		// Preserve the same limits here that the database merge preserved.
+		updatedMemory := oldMemoryLimitMB
 		if setMemoryLimitMB {
 			updatedMemory = memoryLimitMB
 		}
-		updatedCPU := app.CPUQuotaPercent
+		updatedCPU := oldCPUQuotaPercent
 		if setCPUQuotaPercent {
 			updatedCPU = cpuQuotaPercent
 		}
@@ -1948,6 +1922,11 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if usagePolicyErr != nil {
+		writeInternal(w, r, "usage privacy policy committed but retained-data reconciliation failed", usagePolicyErr)
+		return
+	}
+
 	var fetchErr error
 	app, fetchErr = s.store.GetAppBySlug(slug)
 	if fetchErr != nil {
@@ -1957,40 +1936,6 @@ func (s *Server) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		}
 		writeInternal(w, r, "internal server error", fetchErr)
 		return
-	}
-	// Audit any non-resource field touch exactly as before (these log even with
-	// an empty detail). For resource limits, the pool shape (replicas/placement),
-	// worker dials and the session cap, audit only a real change, so a no-op
-	// PATCH (e.g. --replicas set to the value it already is) neither redeploys
-	// nor logs a phantom update_app event.
-	nonResourceTouched := availabilityChanged || setHibernateTimeout || setName || setDescription || setProjectSlug || setIdentityHeaders || setUsageIdentityMode ||
-		replicasChanged || maxSessionsChanged || setRenderSeconds || setMinWarmReplicas || setManagedBy ||
-		placementChanged || setAutoscale ||
-		workerIsolationChanged || workerGroupedSizeChanged || workerMaxWorkersChanged || workerWarmSparesChanged || workerMaxSessionLifetimeChanged ||
-		setEphemeralDataAck
-	if u := auth.UserFromContext(r.Context()); u != nil && (nonResourceTouched || memChanged || cpuChanged) {
-		detail := patchAppAuditDetail(
-			setMinWarmReplicas, newMinWarmReplicas,
-			setRenderSeconds, newRenderSeconds,
-			memChanged, oldMemoryLimitMB, memoryLimitMB,
-			cpuChanged, oldCPUQuotaPercent, cpuQuotaPercent,
-			workerIsolationChanged, oldWorkerIsolation, newWorkerIsolation,
-			workerGroupedSizeChanged, oldWorkerGroupedSize, newWorkerGroupedSize,
-			workerMaxWorkersChanged, oldWorkerMaxWorkers, newWorkerMaxWorkers,
-			workerWarmSparesChanged, oldWorkerWarmSpares, newWorkerWarmSpares,
-			workerMaxSessionLifetimeChanged, oldWorkerMaxSessionLifetime, newWorkerMaxSessionLifetime,
-			setProjectSlug, oldProjectSlug, newProjectSlug,
-			setUsageIdentityMode, oldUsageIdentityMode, newUsageIdentityMode,
-			replicasChanged, priorReplicas, newReplicas,
-			placementChanged, oldPlacementMap, newPlacementMap,
-			maxSessionsChanged, oldMaxSessions, newMaxSessions, metadataChanges)
-		s.logAuditEvent(r, db.AuditEventParams{
-			UserID: &u.ID, Action: "update_app", ResourceType: "app",
-			ResourceID: slug, Detail: detail, IPAddress: s.ClientIP(r), RunID: s.knownFleetRunID(r),
-		})
-	}
-	if patched.ProjectCreated {
-		s.audit(r, db.AuditProjectCreate, "project", newProjectSlug, `{"implicit":true}`)
 	}
 	effectiveRenderSeconds := app.RenderSeconds
 	if setRenderSeconds {

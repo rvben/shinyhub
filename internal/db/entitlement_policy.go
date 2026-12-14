@@ -239,6 +239,15 @@ func (s *Store) SetAppFleetOwner(appID int64, newOwner string) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if err := s.setAppFleetOwnerTx(tx, appID, newOwner); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// The caller holds the entitlement mutation lock for both the policy check
+// and the ownership change.
+func (s *Store) setAppFleetOwnerTx(tx writeTx, appID int64, newOwner string) error {
 	var current string
 	query := `SELECT COALESCE(managed_by, '') FROM apps WHERE id = ?`
 	if s.IsPostgres() {
@@ -265,5 +274,5 @@ func (s *Store) SetAppFleetOwner(appID int64, newOwner string) error {
 	if _, err := tx.Exec(`UPDATE apps SET managed_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, newOwner, appID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }

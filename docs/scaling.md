@@ -35,9 +35,15 @@ replicas × max_sessions_per_replica = concurrent new sessions served before 503
 shinyhub apps set <slug> --replicas 3 --max-sessions-per-replica 10
 ```
 
-Either flag may be set on its own; `--max-sessions-per-replica 0` resets the
-cap to the runtime default. Both knobs are validated client-side (replicas
-`>= 1`, cap `0..1000`) and applied atomically by `PATCH /api/apps/<slug>`.
+Either flag may be set on its own. `--max-sessions-per-replica 0` resets the
+cap to the runtime default. The CLI validates both values (replicas
+`>= 1`, cap `0..1000`).
+
+`PATCH /api/apps/<slug>` saves all requested settings, any new project and
+the request to resize in one database transaction. If a settings write fails,
+none of those changes persist. Applying limits to running workers and
+updating retained usage records happen after the transaction commits.
+An error during either step leaves the saved settings in place.
 
 Increasing replicas starts only the additional processes and preserves existing
 sessions. Decreasing replicas drains the highest-index replicas before stopping

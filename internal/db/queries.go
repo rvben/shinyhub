@@ -17,6 +17,7 @@ import (
 
 	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/availability"
+	"github.com/rvben/shinyhub/internal/entitlementpolicy"
 	"github.com/rvben/shinyhub/internal/provenance"
 )
 
@@ -3838,7 +3839,11 @@ func (s *Store) TransferAppOwner(appID, fromOwnerID, toOwnerID int64) error {
 // SetAppDescription updates the app's optional one-line description (shown on
 // the Launchpad). An empty string clears it.
 func (s *Store) SetAppDescription(slug, description string) error {
-	result, err := s.db.Exec(
+	return setAppDescription(s.db, slug, description)
+}
+
+func setAppDescription(q sqlExecer, slug, description string) error {
+	result, err := q.Exec(
 		`UPDATE apps SET description = ?, updated_at = CURRENT_TIMESTAMP WHERE slug = ?`, description, slug)
 	if err != nil {
 		return fmt.Errorf("set app description: %w", err)
@@ -3949,7 +3954,11 @@ func (s *Store) ClearAppIcon(slug string) error {
 // "clear the emoji" path; it accepts "" deliberately. Use ClearAppIcon to
 // remove the icon in every form. Returns ErrNotFound if no app has the slug.
 func (s *Store) SetAppIconEmoji(slug, emoji string) error {
-	result, err := s.db.Exec(
+	return setAppIconEmoji(s.db, slug, emoji)
+}
+
+func setAppIconEmoji(q sqlExecer, slug, emoji string) error {
+	result, err := q.Exec(
 		`UPDATE apps SET icon_emoji = ?, updated_at = CURRENT_TIMESTAMP WHERE slug = ?`,
 		emoji, slug)
 	if err != nil {
@@ -3970,10 +3979,14 @@ func (s *Store) SetAppIconEmoji(slug, emoji string) error {
 // rejects an empty emoji rather than trusting callers to route a clear to
 // SetAppIconEmoji: routing a clear here would silently destroy image bytes.
 func (s *Store) SetAppIconEmojiExclusive(slug, emoji string) error {
+	return setAppIconEmojiExclusive(s.db, slug, emoji)
+}
+
+func setAppIconEmojiExclusive(q sqlExecer, slug, emoji string) error {
 	if emoji == "" {
 		return fmt.Errorf("set app icon emoji exclusive: empty emoji would discard the stored image; use SetAppIconEmoji to clear")
 	}
-	result, err := s.db.Exec(
+	result, err := q.Exec(
 		`UPDATE apps SET icon_emoji = ?, icon_mime = '', icon_data = NULL, updated_at = CURRENT_TIMESTAMP WHERE slug = ?`,
 		emoji, slug)
 	if err != nil {
@@ -4011,7 +4024,11 @@ func (s *Store) GetAppIcon(slug string) (mime string, data []byte, err error) {
 
 // SetAppManagedBy sets or clears (nil) the fleet ownership marker.
 func (s *Store) SetAppManagedBy(slug string, managedBy *string) error {
-	result, err := s.db.Exec(
+	return setAppManagedBy(s.db, slug, managedBy)
+}
+
+func setAppManagedBy(q sqlExecer, slug string, managedBy *string) error {
+	result, err := q.Exec(
 		`UPDATE apps SET managed_by = ?, updated_at = CURRENT_TIMESTAMP WHERE slug = ?`, managedBy, slug)
 	if err != nil {
 		return fmt.Errorf("set app managed_by: %w", err)
@@ -5732,7 +5749,11 @@ func (s *Store) UpdateAppMinWarmReplicas(appID int64, n int) error {
 // acknowledgement that this app's data may be ephemeral, task-local storage.
 // It is the escape hatch consulted by the durable-data guard.
 func (s *Store) UpdateAppEphemeralDataAck(appID int64, ack bool) error {
-	res, err := s.db.Exec(
+	return updateAppEphemeralDataAck(s.db, appID, ack)
+}
+
+func updateAppEphemeralDataAck(q sqlExecer, appID int64, ack bool) error {
+	res, err := q.Exec(
 		`UPDATE apps SET ephemeral_data_ack = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
 		boolToInt(ack), appID,
 	)
@@ -5779,7 +5800,11 @@ type SetAppAutoscaleParams struct {
 // bounds and target (min >= 1, max <= runtime ceiling, min <= max, target in
 // (0,1]) is the API layer's responsibility; this only writes the values.
 func (s *Store) SetAppAutoscale(p SetAppAutoscaleParams) error {
-	res, err := s.db.Exec(
+	return setAppAutoscale(s.db, p)
+}
+
+func setAppAutoscale(q sqlExecer, p SetAppAutoscaleParams) error {
+	res, err := q.Exec(
 		`UPDATE apps SET autoscale_enabled = ?, autoscale_min_replicas = ?,
 		        autoscale_max_replicas = ?, autoscale_target = ?,
 		        updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
@@ -6123,6 +6148,20 @@ func (s *Store) ApplyAppManifestSettings(p ApplyAppManifestSettingsParams) (bool
 type PatchAppSettingsParams struct {
 	Slug string
 
+	SetManagedBy         bool
+	ManagedBy            *string
+	SetDescription       bool
+	Description          string
+	SetIconEmoji         bool
+	IconEmoji            string
+	SetEphemeralDataAck  bool
+	EphemeralDataAck     bool
+	SetAutoscale         bool
+	AutoscaleEnabled     bool
+	AutoscaleMinReplicas int
+	AutoscaleMaxReplicas int
+	AutoscaleTarget      float64
+
 	SetHibernate     bool
 	HibernateMinutes *int // nil = NULL (reset to default)
 
@@ -6235,9 +6274,14 @@ func (s *Store) patchAppSettings(p PatchAppSettingsParams) (res PatchAppSettings
 	// fleet apply PATCHes several apps concurrently: one writer advances the
 	// WAL while the others still hold read snapshots, and those upgrades fail
 	// immediately with SQLITE_BUSY_SNAPSHOT despite busy_timeout. beginWrite
-	// takes BEGIN IMMEDIATE on SQLite, serializing writers before the read; on
-	// Postgres it remains a normal transaction.
-	tx, err := s.d.beginWrite(context.Background(), s.rawDB(), 0)
+	// takes BEGIN IMMEDIATE on SQLite, serializing writers before the read.
+	// PostgreSQL ownership changes take the entitlement lock before any
+	// app row lock, in the same order as entitlement policy writers.
+	var lockKey int64
+	if p.SetManagedBy {
+		lockKey = entitlementMutationLockKey
+	}
+	tx, err := s.d.beginWrite(context.Background(), s.rawDB(), lockKey)
 	if err != nil {
 		return res, fmt.Errorf("begin: %w", err)
 	}
@@ -6246,13 +6290,16 @@ func (s *Store) patchAppSettings(p PatchAppSettingsParams) (res PatchAppSettings
 	var appID int64
 	var curMem, curCPU sql.NullInt64
 	var prior App
-	if err := tx.QueryRow(
-		`SELECT id, status, replicas, memory_limit_mb, cpu_quota_percent, replica_placement,
+	query := `SELECT id, status, replicas, memory_limit_mb, cpu_quota_percent, replica_placement,
 		        worker_isolation, worker_grouped_size, worker_max_workers, worker_max_session_lifetime_secs,
 		        redeploy_full_seq, last_redeploy_seq
-		   FROM apps WHERE slug = ?`,
-		p.Slug,
-	).Scan(&appID, &res.PriorStatus, &res.PriorReplicas, &curMem, &curCPU, &prior.ReplicaPlacement,
+		   FROM apps WHERE slug = ?`
+	// Wait for earlier writers before reading the values that a partial
+	// update preserves. SQLite already holds the write lock.
+	if s.IsPostgres() {
+		query += " FOR UPDATE"
+	}
+	if err := tx.QueryRow(query, p.Slug).Scan(&appID, &res.PriorStatus, &res.PriorReplicas, &curMem, &curCPU, &prior.ReplicaPlacement,
 		&prior.WorkerIsolation, &prior.WorkerGroupedSize, &prior.WorkerMaxWorkers, &prior.WorkerMaxSessionLifetimeSecs,
 		&res.PriorRedeployFullSeq, &res.PriorLastRedeploySeq); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -6426,6 +6473,47 @@ func (s *Store) patchAppSettings(p PatchAppSettingsParams) (res PatchAppSettings
 	}
 	if p.SetProjectSlug && p.ProjectSlug != "" {
 		if res.ProjectCreated, err = upsertProject(tx, Project{Slug: p.ProjectSlug}); err != nil {
+			return res, err
+		}
+	}
+
+	if p.SetManagedBy {
+		if p.ManagedBy != nil && entitlementpolicy.ValidOwner(*p.ManagedBy) {
+			err = s.setAppFleetOwnerTx(tx, appID, *p.ManagedBy)
+		} else {
+			err = setAppManagedBy(tx, p.Slug, p.ManagedBy)
+		}
+		if err != nil {
+			return res, err
+		}
+	}
+	if p.SetDescription {
+		if err := setAppDescription(tx, p.Slug, p.Description); err != nil {
+			return res, err
+		}
+	}
+	if p.SetIconEmoji {
+		// Choosing an emoji replaces the uploaded image. Clearing only the
+		// emoji lets a retained image resurface.
+		if p.IconEmoji == "" {
+			err = setAppIconEmoji(tx, p.Slug, "")
+		} else {
+			err = setAppIconEmojiExclusive(tx, p.Slug, p.IconEmoji)
+		}
+		if err != nil {
+			return res, err
+		}
+	}
+	if p.SetEphemeralDataAck {
+		if err := updateAppEphemeralDataAck(tx, appID, p.EphemeralDataAck); err != nil {
+			return res, err
+		}
+	}
+	if p.SetAutoscale {
+		if err := setAppAutoscale(tx, SetAppAutoscaleParams{
+			AppID: appID, Enabled: p.AutoscaleEnabled, MinReplicas: p.AutoscaleMinReplicas,
+			MaxReplicas: p.AutoscaleMaxReplicas, Target: p.AutoscaleTarget,
+		}); err != nil {
 			return res, err
 		}
 	}

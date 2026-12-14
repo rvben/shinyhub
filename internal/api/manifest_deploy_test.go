@@ -183,14 +183,20 @@ func (f *manifestFakeRuntime) HostProvidesAppData() bool   { return true }
 func (f *manifestFakeRuntime) InheritsLifetimeFiles() bool { return true }
 
 // buildManifestE2EServer constructs the shared scaffolding used by all
-// manifest E2E server variants: temp appsDir, in-memory store, admin user +
+// manifest E2E server variants: temp appsDir, an isolated store, admin user +
 // JWT, config, process manager with the fake runtime, Server, and a no-op
 // health-check deploy runner. SetJobs is intentionally NOT called here so
 // each variant can wire the scheduler it needs (nil vs real jobs.Manager).
 func buildManifestE2EServer(t *testing.T, runtime config.RuntimeConfig) (srv *Server, store *db.Store, token string, mgr *process.Manager, appsDir string, fakeRuntime *manifestFakeRuntime) {
 	t.Helper()
-	appsDir = t.TempDir()
 	store = dbtest.New(t)
+	srv, token, mgr, appsDir, fakeRuntime = buildManifestE2EServerWithStore(t, runtime, store)
+	return srv, store, token, mgr, appsDir, fakeRuntime
+}
+
+func buildManifestE2EServerWithStore(t *testing.T, runtime config.RuntimeConfig, store *db.Store) (srv *Server, token string, mgr *process.Manager, appsDir string, fakeRuntime *manifestFakeRuntime) {
+	t.Helper()
+	appsDir = t.TempDir()
 
 	hash, _ := testHashPassword("pass")
 	if err := store.CreateUser(db.CreateUserParams{
@@ -222,7 +228,7 @@ func buildManifestE2EServer(t *testing.T, runtime config.RuntimeConfig) (srv *Se
 		p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
 		return deploy.Run(p)
 	})
-	return srv, store, token, mgr, appsDir, fakeRuntime
+	return srv, token, mgr, appsDir, fakeRuntime
 }
 
 // newManifestE2EServer wires a Server with a fake runtime, no-op sync hooks,
