@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
 	"github.com/rvben/shinyhub/internal/deployevent"
+	"github.com/rvben/shinyhub/internal/jobs"
 	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/usage"
 )
@@ -327,8 +329,16 @@ func TestManifestRestoreFailureBlocksStoppedAppStart(t *testing.T) {
 }
 
 func TestManifestRestoreFailureSurvivesInterruptedQuarantine(t *testing.T) {
-	srv, store, token, mgr, _, _ := buildManifestE2EServer(t, config.RuntimeConfig{})
+	t.Run("server recovery", func(t *testing.T) { testInterruptedQuarantine(t, false) })
+	t.Run("corrective deploy before restart", func(t *testing.T) { testInterruptedQuarantine(t, true) })
+}
+
+func testInterruptedQuarantine(t *testing.T, redeploy bool) {
+	t.Helper()
+	srv, store, token, _ := newManifestE2EServerWithJobs(t)
 	defer srv.Close()
+	mgr := srv.manager
+	mgr.SetConsumerLifetimeResolver(srv.jobs.AcquireConsumerLifetime)
 	const slug = "recover-interrupted"
 	defer mgr.Stop(slug)
 	app := createGenerationTestApp(t, store, slug, 1, 128)
@@ -355,11 +365,94 @@ func TestManifestRestoreFailureSurvivesInterruptedQuarantine(t *testing.T) {
 	if restart.Code != http.StatusConflict || mgr.HasRunning(slug) {
 		t.Fatalf("restart while pending: %d %.150s", restart.Code, restart.Body.String())
 	}
+	// The operation lock is free again, but the settings still belong to
+	// the failed candidate. An automatic restart must stop before launch.
+	watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 3, DefaultWorkerIsolation: "multiplex"},
+		mgr, srv.proxy, store, func(_ context.Context, slug, _ string, index int) (*deploy.Result, error) {
+			t.Errorf("watcher tried to restart %s replica %d with unconfirmed settings", slug, index)
+			return nil, deploy.ErrBundleRejected
+		})
+	watcher.SetOperationInFlight(srv.DeployInFlight)
+	watcher.SetTryAppOperation(srv.TryAcquireAppOperation)
+	watcher.SetConsumerBootGate(srv.jobs.AcquireCompatibleConsumerBootGate)
+	watcher.RunOnce()
+	if release, err := srv.jobs.AcquireCompatibleConsumerBootGate(app.ID); !errors.Is(err, jobs.ErrAppCompatibilityQuarantined) {
+		if release != nil {
+			release()
+		}
+		t.Errorf("consumer boot while settings pending: %v", err)
+	}
+	if redeploy {
+		if repair := deployManifest(t, srv, token, slug, "[app]\nmemory_limit_mb=128\n"); repair.Code != http.StatusOK {
+			t.Fatalf("corrective deployment: %d %s", repair.Code, repair.Body)
+		}
+		if blocked, err := store.AppCompatibilityQuarantined(app.ID); err != nil || blocked {
+			t.Fatalf("quarantine after repair: blocked=%t err=%v", blocked, err)
+		}
+		if pending, err := store.HasPendingDeployment(app.ID); err != nil || pending {
+			t.Fatalf("pending after repair: pending=%t err=%v", pending, err)
+		}
+		got, err := store.GetAppByID(app.ID)
+		if err != nil || got.MemoryLimitMB == nil || *got.MemoryLimitMB != 128 || !mgr.HasRunning(slug) || !srv.proxy.PoolHasAny(slug) {
+			t.Fatalf("corrected app did not return to service: %+v err=%v", got, err)
+		}
+		return
+	}
 	if err := lifecycle.ReconcileInflightDeployments(store); err != nil {
 		t.Fatal(err)
 	}
 	producer, settings, err := store.DeploymentRepairRequirements(app.ID)
 	if err != nil || producer || !settings {
 		t.Fatalf("startup repair: producer=%t settings=%t err=%v", producer, settings, err)
+	}
+	history, err := store.ListDeploymentsBySlug(slug)
+	if err != nil || len(history) != 2 || !strings.Contains(history[0].FailureReason, "settings") {
+		t.Errorf("missing settings repair reason: %+v, %v", history, err)
+	}
+	failed, err := store.GetAppByID(app.ID)
+	if err != nil || failed.Status != "failed" || !strings.Contains(failed.LastError, "settings") {
+		t.Errorf("missing app settings diagnostic: %+v, %v", failed, err)
+	}
+}
+
+func TestInterruptedSettingsPreserveLifecycleIntent(t *testing.T) {
+	for _, status := range []string{"stopped", "failed", "hibernated"} {
+		t.Run(status, func(t *testing.T) {
+			srv, store, _, _, _, _ := buildManifestE2EServer(t, config.RuntimeConfig{})
+			defer srv.Close()
+			app := createGenerationTestApp(t, store, "settings-intent", 1, 128)
+			if err := store.UpdateAppStatus(db.UpdateAppStatusParams{
+				Slug: app.Slug, Status: status, OperatorStopped: status == "stopped", LastError: "older failure",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			dep, err := store.BeginDeployment(app.ID, "interrupted", t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.ApplyAppManifestSettings(db.ApplyAppManifestSettingsParams{
+				AppID: app.ID, Slug: app.Slug, PendingDeploymentID: dep.ID, SetMaxSessionsPerReplica: true, MaxSessionsPerReplica: 5,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := lifecycle.ReconcileInflightDeployments(store); err != nil {
+				t.Fatal(err)
+			}
+			got, err := store.GetAppByID(app.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(got.LastError, "settings") {
+				t.Errorf("missing settings diagnostic: %q", got.LastError)
+			}
+			if status == "stopped" {
+				a, err := store.GetAppAvailability(t.Context(), app.Slug)
+				if err != nil || !a.OperatorStopped || a.Status != "stopped" {
+					t.Fatalf("lost stop intent: %+v %v", a, err)
+				}
+			} else if got.Status != "failed" || (status == "hibernated" && got.ProducerRecoveryStatus != status) {
+				t.Fatalf("status=%s recovery=%s", got.Status, got.ProducerRecoveryStatus)
+			}
+		})
 	}
 }

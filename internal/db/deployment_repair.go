@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -22,6 +23,38 @@ const deploymentActivationBlockSQL = `failed.status IN ('pending', 'failed')
 const producerBarrierSQL = `(failed.producer_barrier_entered = 1 OR failed.prior_schedule_snapshot_recorded = 0)`
 const deploymentRepairConditionSQL = deploymentActivationBlockSQL + ` AND (failed.status = 'failed' OR ` + producerBarrierSQL + `)`
 const producerRepairConditionSQL = deploymentActivationBlockSQL + ` AND ` + producerBarrierSQL
+
+const settingsRepairReason = "Runtime settings could not be confirmed. Check the app settings and redeploy before resuming traffic."
+
+// FailInterruptedDeployment records an interrupted stop-first deployment
+// after schedule recovery. Stopped and already failed apps may never change
+// status during reconciliation, so record their diagnostic in the same write.
+func (s *Store) FailInterruptedDeployment(id int64) error {
+	tx, err := s.d.beginWrite(context.Background(), s.rawDB(), 0)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var appID int64
+	var settings int
+	err = tx.QueryRow(`UPDATE deployments SET status='failed',
+		failure_reason=CASE WHEN settings_repair_required=1 THEN ? ELSE '' END
+		WHERE id=? AND status='pending' RETURNING app_id, settings_repair_required`,
+		settingsRepairReason, id).Scan(&appID, &settings)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if settings != 0 {
+		if _, err := tx.Exec(`UPDATE apps SET last_error=?, updated_at=CURRENT_TIMESTAMP
+			WHERE id=? AND status IN ('stopped','failed')`, settingsRepairReason, appID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
 
 // DeploymentRepairRequiredForApps reports only deployment compatibility fences,
 // not running or failed schedule writers. This is a page-sized API read; keeping

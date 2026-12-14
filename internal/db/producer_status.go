@@ -137,6 +137,17 @@ func producerQuarantineDiagnosticTx(ctx context.Context, tx writeTx, appID int64
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("read running producer diagnostic: %w", err)
 	}
+	var settings int
+	err = tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (
+ SELECT 1 FROM deployments failed WHERE failed.app_id = ? AND failed.settings_repair_required = 1
+ AND `+deploymentRepairConditionSQL+` AND NOT `+producerBarrierSQL+`
+) THEN 1 ELSE 0 END`, appID).Scan(&settings)
+	if err != nil {
+		return "", fmt.Errorf("read settings repair diagnostic: %w", err)
+	}
+	if settings != 0 {
+		return settingsRepairReason, nil
+	}
 	return "compatibility remains quarantined by a data-affecting deployment; complete a corrective deployment to repair compatibility", nil
 }
 

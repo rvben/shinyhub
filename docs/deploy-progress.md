@@ -32,11 +32,14 @@ data, the app stays offline until a corrective deployment succeeds.
 If startup or recording the deployment fails, ShinyHub restores the previous
 runtime settings in one transaction before restarting the old version.
 Display metadata, project membership and availability monitoring keep
-their committed values. If ShinyHub cannot
-confirm the settings were restored, it reports a recovery failure and keeps
-the app offline. Starts and rollbacks use the saved settings, so ShinyHub
-blocks both until a deployment succeeds. Check the saved settings and
-redeploy with the intended values. A failed repair leaves the app offline.
+their committed values. If ShinyHub cannot confirm the settings were
+restored, it keeps the app offline. This also blocks automatic restarts,
+even if the deployment was interrupted before ShinyHub could record the
+failure. ShinyHub blocks starts and rollbacks until a deployment succeeds.
+Once the database accepts writes again, check the saved settings and
+redeploy with the intended values. You can do this before restarting
+ShinyHub. If ShinyHub has restarted, check the deployment history for
+the settings warning. A failed repair leaves the app offline.
 An app you stopped stays stopped after a successful repair unless you
 request a start.
 

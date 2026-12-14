@@ -3079,6 +3079,10 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			unsupportedReason = "a previous generation still has pending process cleanup"
 		case producerBarrierEntered || prestartPlan.deploymentRepairRequired || len(prestartPlan.producers) > 0:
 			unsupportedReason = prestartPlan.downtimeReason(manifest, slug)
+		case settingsRepair && !activeProcessPresent && !activeRoutePresent:
+			// A failed settings restore can leave a degraded status without
+			// a serving pool. Keep the stop-first checks for this repair.
+			unsupportedReason = "there is no serving pool to hand off during settings repair"
 		case !supportedHandoffIsolation(currentIsolation) || !supportedHandoffIsolation(targetIsolation):
 			unsupportedReason = fmt.Sprintf("worker isolation is %q (target: %q); parallel handoff supports grouped and multiplex isolation only", currentIsolation, targetIsolation)
 		case manifest != nil && !s.manifestHandoffSafe(app, prevActive, manifest):
@@ -3552,7 +3556,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	} else {
 		if err = s.store.RecordDeploymentScheduleSnapshot(pendingDep.ID, app.ID); err == nil {
 			if !keepDown {
-				releaseConsumerBoot, gateErr := s.acquireConsumerBootGate(app.ID)
+				releaseConsumerBoot, gateErr := s.acquireCandidateBootGate(app.ID, pendingDep.ID)
 				if gateErr != nil {
 					err = fmt.Errorf("acquire consumer publication fence: %w", gateErr)
 				} else {

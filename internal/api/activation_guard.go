@@ -96,7 +96,25 @@ func (s *Server) tryAcquireActivationBootGate(appID int64) (func(), error) {
 	return s.jobs.TryAcquireCompatibleConsumerBootGate(appID)
 }
 
-// acquireRawConsumerBootGate is reserved for candidate convergence, which
+// acquireCandidateBootGate checks a single-stage deployment under the same
+// publication lock as an ordinary start, allowing its own pending settings.
+func (s *Server) acquireCandidateBootGate(appID, deploymentID int64) (func(), error) {
+	release, err := s.acquireRawConsumerBootGate(appID)
+	if err != nil {
+		return nil, err
+	}
+	blocked, err := s.store.CandidateBootQuarantined(appID, deploymentID)
+	if err != nil || blocked {
+		release()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errCompatibilityQuarantined
+	}
+	return release, nil
+}
+
+// acquireRawConsumerBootGate is reserved for candidate activation, which
 // must be able to enter the fence precisely in order to repair an existing
 // quarantine before promotion.
 func (s *Server) acquireRawConsumerBootGate(appID int64) (func(), error) {

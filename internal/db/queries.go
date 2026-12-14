@@ -2892,7 +2892,13 @@ func (s *Store) MarkDeploymentProducerBarrierEntered(id int64) error {
 // uncertain. Repair is tracked per schedule, so a success from producer B
 // cannot accidentally clear producer A's partial-write risk.
 func (s *Store) AppCompatibilityQuarantined(appID int64) (bool, error) {
-	return s.appCompatibilityQuarantinedExceptRun(appID, 0)
+	return s.appCompatibilityQuarantined(appID, 0, 0)
+}
+
+// CandidateBootQuarantined allows only the deploying candidate to use its
+// own pending settings. Failed deployments and producer barriers still block.
+func (s *Store) CandidateBootQuarantined(appID, deploymentID int64) (bool, error) {
+	return s.appCompatibilityQuarantined(appID, 0, deploymentID)
 }
 
 // AppDeploymentCompatibilityQuarantined isolates a failed/pending producer
@@ -2923,7 +2929,7 @@ func (s *Store) DeploymentRepairRequirements(appID int64) (producer, settings bo
 // it must be excluded from its own validation while every other uncertain
 // writer remains a blocker.
 func (s *Store) AppCompatibilityQuarantinedExceptRun(appID, runID int64) (bool, error) {
-	return s.appCompatibilityQuarantinedExceptRun(appID, runID)
+	return s.appCompatibilityQuarantined(appID, runID, 0)
 }
 
 // AppDataCompatibilityQuarantined isolates schedule-writer uncertainty from a
@@ -2949,12 +2955,13 @@ func (s *Store) AppDataCompatibilityQuarantined(appID int64) (bool, error) {
 	return quarantined != 0, nil
 }
 
-func (s *Store) appCompatibilityQuarantinedExceptRun(appID, runID int64) (bool, error) {
+func (s *Store) appCompatibilityQuarantined(appID, runID, candidateID int64) (bool, error) {
 	var quarantined int
 	err := s.db.QueryRow(`
 		SELECT CASE WHEN EXISTS (
 			SELECT 1 FROM deployments failed
-			WHERE failed.app_id = ? AND `+deploymentRepairConditionSQL+`
+			WHERE failed.app_id = ? AND `+deploymentActivationBlockSQL+`
+			  AND (failed.id <> ? OR failed.status = 'failed' OR `+producerBarrierSQL+`)
 		) OR EXISTS (
 			SELECT 1 FROM schedule_runs r
 			JOIN app_schedules sc ON sc.id = r.schedule_id
@@ -2964,7 +2971,7 @@ func (s *Store) appCompatibilityQuarantinedExceptRun(appID, runID int64) (bool, 
 			SELECT 1 FROM schedule_data_uncertainty uncertainty
 			JOIN app_schedules sc ON sc.id = uncertainty.schedule_id
 			WHERE sc.app_id = ?
-		) THEN 1 ELSE 0 END`, appID, appID, runID, appID).Scan(&quarantined)
+		) THEN 1 ELSE 0 END`, appID, candidateID, appID, runID, appID).Scan(&quarantined)
 	if err != nil {
 		return false, fmt.Errorf("check app %d compatibility quarantine: %w", appID, err)
 	}
@@ -3011,15 +3018,8 @@ func (s *Store) GetAppDataPublication(appID int64) (*AppDataPublication, error) 
 	return &p, nil
 }
 
-// compatibilityQuarantineReason is recorded as apps.last_error by
-// EnforceCompatibilityQuarantines. It covers all three EXISTS clauses below:
-// an interrupted deployment/producer barrier, a schedule run still "running"
-// (so it never confirmed completion), and a recorded data-uncertainty row.
-// One fixed message is honest because the shared symptom is the same in all
-// three - the server cannot prove the app's data is compatible with what is
-// about to run - even though the UPDATE has no per-app specific detail to
-// report.
-const compatibilityQuarantineReason = "the server restarted while a data-affecting deployment or schedule run was in progress; compatibility with existing data could not be confirmed, so the app was quarantined"
+// Startup uses this fallback when there is no more specific diagnostic.
+const compatibilityQuarantineReason = "The server restarted before the app's runtime settings or shared data could be confirmed. Check deployment and schedule history before restarting."
 
 // EnforceCompatibilityQuarantines repairs app soft status from every durable
 // compatibility fence. Startup runs it before process or scheduler recovery.

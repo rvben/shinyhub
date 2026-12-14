@@ -3,8 +3,37 @@ package db_test
 import (
 	"testing"
 
+	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/schedulespec"
 )
+
+func TestPendingSettingsExceptionIsLimitedToCandidate(t *testing.T) {
+	store := mustOpenDB(t)
+	owner := mustCreateUser(t, store, "owner", "developer")
+	app := mustCreateApp(t, store, "settings", owner.ID)
+	prior := promoteConvergenceDeployment(t, store, app.ID, "prior", "sha256:prior")
+	dep, err := store.BeginDeployment(app.ID, "candidate", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyAppManifestSettings(db.ApplyAppManifestSettingsParams{
+		AppID: app.ID, Slug: app.Slug, PendingDeploymentID: dep.ID, SetMaxSessionsPerReplica: true, MaxSessionsPerReplica: 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(id int64, want bool) {
+		t.Helper()
+		if blocked, err := store.CandidateBootQuarantined(app.ID, id); err != nil || blocked != want {
+			t.Fatalf("deployment %d blocked=%t want=%t err=%v", id, blocked, want, err)
+		}
+	}
+	check(prior.ID, true)
+	check(dep.ID, false)
+	if err := store.MarkDeploymentProducerBarrierEntered(dep.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(dep.ID, true)
+}
 
 func TestDeploymentRepairBatchMatchesAdmission(t *testing.T) {
 	for _, scenario := range []string{"healthy", "failed-without-barrier", "failed-barrier", "pending-barrier", "legacy", "later-success"} {

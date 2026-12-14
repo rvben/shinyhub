@@ -66,7 +66,7 @@ func ReconcileInflightDeployments(store *db.Store) error {
 				"id", d.ID, "app_id", d.AppID, "version", d.Version)
 			continue
 		}
-		if err := store.FailDeployment(d.ID); err != nil {
+		if err := store.FailInterruptedDeployment(d.ID); err != nil {
 			return fmt.Errorf("deploy reconcile: fail interrupted deployment %d: %w", d.ID, err)
 		}
 		slog.Warn("deploy reconcile: failed interrupted deployment", "id", d.ID, "app_id", d.AppID, "version", d.Version)
