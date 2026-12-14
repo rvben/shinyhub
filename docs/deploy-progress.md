@@ -22,6 +22,18 @@ Typical phases are:
 If a deployment fails, the error names the failed phase and keeps the server's
 stable `failure_kind`. When a previous version exists, progress also says
 whether recovery restored it, left the app stopped, or could not recover it.
+
+If a deployment stops the old workers before starting the new ones and startup
+fails, ShinyHub restores the previous runtime settings in one transaction
+before restarting the old version. Display metadata, project membership and
+availability monitoring keep their committed values. If ShinyHub cannot
+confirm the settings were restored, it reports a recovery failure and keeps
+the app offline. Starts and rollbacks use the saved settings, so ShinyHub
+blocks both until a deployment succeeds. Check the saved settings and
+redeploy with the intended values. A failed repair leaves the app offline.
+An app you stopped stays stopped after a successful repair unless you
+request a start.
+
 Secrets, environment values, package-index credentials, and hook output are not
 copied into the progress stream. App logs and `deploy-hooks.log` remain the
 detailed diagnostic sources. `deploy-hooks.log` records each hook's command,

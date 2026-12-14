@@ -20,7 +20,7 @@ func TestApplyManifestAppSettings_UpdatesAllThreeFieldsAtomically(t *testing.T) 
 	app, _ := store.GetAppBySlug("alpha")
 	r := newAuthedManifestRequest(t, ownerID, "POST", "/api/apps/alpha/deploy")
 
-	err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{
+	_, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{
 		HibernateTimeoutMinutes: ptrIntAPI(0),
 		Replicas:                ptrIntAPI(3),
 		MaxSessionsPerReplica:   ptrIntAPI(20),
@@ -70,7 +70,7 @@ func TestApplyManifestAppSettings_RenderSecondsPersistsAndAppliesLive(t *testing
 	r := newAuthedManifestRequest(t, ownerID, "POST", "/api/apps/alpha/deploy")
 
 	rs := 1.3
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{RenderSeconds: &rs}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{RenderSeconds: &rs}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -89,10 +89,10 @@ func TestApplyManifestAppSettings_HibernateResetSentinel(t *testing.T) {
 	r := newAuthedManifestRequest(t, ownerID, "POST", "/api/apps/alpha/deploy")
 
 	// Set a concrete value first.
-	_ = srv.applyManifestAppSettings(r, app, deploy.AppSettings{HibernateTimeoutMinutes: ptrIntAPI(7)})
+	_, _ = srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{HibernateTimeoutMinutes: ptrIntAPI(7)})
 
 	app, _ = store.GetAppBySlug("alpha")
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{HibernateResetToDefault: true}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{HibernateResetToDefault: true}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := store.GetAppBySlug("alpha")
@@ -107,7 +107,7 @@ func TestApplyManifestAppSettings_AbsentFieldsLeftAlone(t *testing.T) {
 	r := newAuthedManifestRequest(t, ownerID, "POST", "/api/apps/alpha/deploy")
 
 	// Set all three.
-	_ = srv.applyManifestAppSettings(r, app, deploy.AppSettings{
+	_, _ = srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{
 		HibernateTimeoutMinutes: ptrIntAPI(7),
 		Replicas:                ptrIntAPI(2),
 		MaxSessionsPerReplica:   ptrIntAPI(15),
@@ -115,7 +115,7 @@ func TestApplyManifestAppSettings_AbsentFieldsLeftAlone(t *testing.T) {
 	app, _ = store.GetAppBySlug("alpha")
 
 	// Update only replicas; hibernate and max_sessions must be untouched.
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{Replicas: ptrIntAPI(4)}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{Replicas: ptrIntAPI(4)}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := store.GetAppBySlug("alpha")
@@ -369,7 +369,7 @@ func TestApplyManifestAppSettings_IdentityHeadersAlwaysReconciled(t *testing.T) 
 	r := newAuthedManifestRequest(t, ownerID, "POST", "/api/apps/alpha/deploy")
 
 	// Declared: identity_headers = false => column must be written non-nil false.
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{IdentityHeaders: &f}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{IdentityHeaders: &f}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := store.GetAppBySlug("alpha")
@@ -379,7 +379,7 @@ func TestApplyManifestAppSettings_IdentityHeadersAlwaysReconciled(t *testing.T) 
 
 	// Absent on next apply (empty AppSettings) => column must revert to NULL.
 	app, _ = store.GetAppBySlug("alpha")
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = store.GetAppBySlug("alpha")
@@ -398,7 +398,7 @@ func TestApplyManifestAppSettings_ZeroAppNoAuditEvent(t *testing.T) {
 	app, _ := store.GetAppBySlug("alpha")
 	r := newAuthedManifestRequest(t, ownerID, "POST", "/api/apps/alpha/deploy")
 
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -453,7 +453,7 @@ func TestApplyManifestAppSettings_MinWarmReplicasPersisted(t *testing.T) {
 	app, _ := store.GetAppBySlug("alpha")
 	r := newAuthedManifestRequest(t, ownerID, "POST", "/api/apps/alpha/deploy")
 
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{
 		MinWarmReplicas: ptrIntAPI(2),
 	}); err != nil {
 		t.Fatal(err)
@@ -480,7 +480,7 @@ func TestApplyManifestAppSettings_MinWarmReplicasAbsentLeavesStoredValue(t *test
 	app, _ = store.GetAppBySlug("alpha")
 
 	// Apply with min_warm_replicas absent; the stored value must be untouched.
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -608,7 +608,7 @@ func TestApplyManifestAppSettings_SetsProject(t *testing.T) {
 	r := newAuthedManifestRequest(t, ownerID, "POST", "/api/apps/alpha/deploy")
 
 	project := "analytics"
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{Project: &project}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{Project: &project}); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	got, err := store.GetAppBySlug("alpha")
@@ -625,7 +625,7 @@ func TestApplyManifestAppSettings_SetsProject(t *testing.T) {
 
 	// A silent manifest leaves the stored project alone. This is the whole point
 	// of Project being a *string: absent and "" are different instructions.
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{}); err != nil {
 		t.Fatalf("apply empty: %v", err)
 	}
 	if got, _ = store.GetAppBySlug("alpha"); got.ProjectSlug != "analytics" {
@@ -634,7 +634,7 @@ func TestApplyManifestAppSettings_SetsProject(t *testing.T) {
 
 	// A declared "" clears it.
 	empty := ""
-	if err := srv.applyManifestAppSettings(r, app, deploy.AppSettings{Project: &empty}); err != nil {
+	if _, err := srv.applyManifestAppSettings(r, app, 0, deploy.AppSettings{Project: &empty}); err != nil {
 		t.Fatalf("apply clear: %v", err)
 	}
 	if got, _ = store.GetAppBySlug("alpha"); got.ProjectSlug != "" {

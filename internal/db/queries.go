@@ -2686,7 +2686,7 @@ func (s *Store) promoteDeployment(id int64, appStatus *UpdateAppStatusParams) er
 	}
 	if status == DeploymentPending {
 		res, err := tx.Exec(
-			`UPDATE deployments SET status = ? WHERE id = ? AND status = ?`,
+			`UPDATE deployments SET status = ?, settings_repair_required = 0 WHERE id = ? AND status = ?`,
 			DeploymentSucceeded, id, DeploymentPending)
 		if err != nil {
 			return fmt.Errorf("promote deployment %d: %w", id, err)
@@ -2874,16 +2874,22 @@ func (s *Store) AppCompatibilityQuarantined(appID int64) (bool, error) {
 // deployment must explicitly republish from its target bundle before it may
 // become the success that clears this predicate.
 func (s *Store) AppDeploymentCompatibilityQuarantined(appID int64) (bool, error) {
-	var quarantined int
-	err := s.db.QueryRow(`
-		SELECT CASE WHEN EXISTS (
-			SELECT 1 FROM deployments failed
-			WHERE failed.app_id = ? AND `+deploymentRepairConditionSQL+`
-		) THEN 1 ELSE 0 END`, appID).Scan(&quarantined)
+	producer, _, err := s.DeploymentRepairRequirements(appID)
+	return producer, err
+}
+
+// DeploymentRepairRequirements distinguishes the work a new deployment must
+// perform from the gate that keeps previous consumers offline.
+func (s *Store) DeploymentRepairRequirements(appID int64) (producer, settings bool, err error) {
+	var data, runtime int
+	err = s.db.QueryRow(`SELECT
+ COALESCE(MAX(CASE WHEN `+producerBarrierSQL+` THEN 1 ELSE 0 END),0),
+ COALESCE(MAX(failed.settings_repair_required),0)
+ FROM deployments failed WHERE failed.app_id=? AND `+deploymentActivationBlockSQL, appID).Scan(&data, &runtime)
 	if err != nil {
-		return false, fmt.Errorf("check app %d deployment compatibility quarantine: %w", appID, err)
+		return false, false, fmt.Errorf("check app %d deployment compatibility quarantine: %w", appID, err)
 	}
-	return quarantined != 0, nil
+	return data != 0, runtime != 0, nil
 }
 
 // AppCompatibilityQuarantinedExceptRun is the physical-writer admission check.
@@ -3126,7 +3132,7 @@ func (s *Store) QuarantineAndFailDeploymentWithAppStatus(id int64, reason, lastE
         last_error = CASE WHEN status = 'deleting' THEN last_error ELSE ? END, crashed_at = 0, updated_at = CURRENT_TIMESTAMP
 		WHERE id = (SELECT app_id FROM deployments
 		            WHERE id = ? AND status = ? AND
-		                  (producer_barrier_entered = 1 OR prior_schedule_snapshot_recorded = 0))`, appStatus, appStatus, appStatus, lastError, id, DeploymentPending)
+		                  (producer_barrier_entered = 1 OR prior_schedule_snapshot_recorded = 0 OR settings_repair_required = 1))`, appStatus, appStatus, appStatus, lastError, id, DeploymentPending)
 	if err != nil {
 		return fmt.Errorf("quarantine deployment %d app: %w", id, err)
 	}
@@ -5841,6 +5847,10 @@ func (s *Store) SetAppRenderSeconds(id int64, seconds float64) error {
 // to apply. Callers set the Set* booleans to true for each field they want
 // written; absent fields are left untouched.
 type ApplyAppManifestSettingsParams struct {
+	// PendingDeploymentID binds a stop-first settings write to its pending
+	// deployment. Recovery must not activate prior consumers after a crash.
+	PendingDeploymentID int64
+
 	AppID int64
 	Slug  string
 
@@ -5927,15 +5937,9 @@ type ApplyAppManifestSettingsParams struct {
 	ProjectSlug    string
 }
 
-// ApplyAppManifestSettings applies any subset of (hibernate, replicas,
-// max_sessions_per_replica) in a single SQLite transaction. Replica
-// shrink (DELETE FROM replicas WHERE app_id = ? AND idx >= ?) runs in
-// the same transaction so a mid-apply failure rolls back both the count
-// change and the row prune — avoids the latent bug where two separate
-// writes can drift.
-//
-// Caller contract: manager.Stop(slug) has already run; no live
-// process holds a replica index that may be deleted.
+// ApplyAppManifestSettings commits the selected settings, replica pruning
+// and project creation together. It reports whether it created a project.
+// Callers must stop consumers before pruning their replica identities.
 func (s *Store) ApplyAppManifestSettings(p ApplyAppManifestSettingsParams) (bool, error) {
 	tx, err := s.d.beginWrite(context.Background(), s.rawDB(), 0)
 	if err != nil {
@@ -6131,13 +6135,39 @@ func (s *Store) ApplyAppManifestSettings(p ApplyAppManifestSettingsParams) (bool
 		}
 	}
 
+	var created bool
+	if p.SetProjectSlug && p.ProjectSlug != "" {
+		created, err = upsertProject(tx, Project{Slug: p.ProjectSlug})
+		if err != nil {
+			return false, err
+		}
+	}
+	if p.PendingDeploymentID != 0 {
+		res, err := tx.Exec(`UPDATE deployments SET settings_repair_required=1 WHERE id=? AND app_id=? AND status='pending'`, p.PendingDeploymentID, p.AppID)
+		if err != nil {
+			return false, fmt.Errorf("record pending manifest settings: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return false, fmt.Errorf("deployment %d is not pending for app %d", p.PendingDeploymentID, p.AppID)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit: %w", err)
 	}
-	if p.SetProjectSlug {
-		return s.EnsureProject(p.ProjectSlug)
+	return created, nil
+}
+
+// ConfirmManifestSettingsRestored releases the repair requirement only after
+// both the previous settings and the live usage policy have been restored.
+func (s *Store) ConfirmManifestSettingsRestored(id int64) error {
+	res, err := s.db.Exec(`UPDATE deployments SET settings_repair_required=0 WHERE id=? AND status='pending'`, id)
+	if err != nil {
+		return fmt.Errorf("confirm restored manifest settings: %w", err)
 	}
-	return false, nil
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("deployment %d is not pending", id)
+	}
+	return nil
 }
 
 // PatchAppSettingsParams carries the user-PATCHable app fields. Callers set

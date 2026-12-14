@@ -49,7 +49,7 @@ func (s *Server) guardActivationLifecycleWithDrain(appID int64, operation string
 }
 
 func (s *Server) guardCompatibilityQuarantine(appID int64, operation string) error {
-	state, err := s.store.AppCompatibilityState(appID)
+	state, err := s.store.AppActivationCompatibilityState(appID)
 	if err != nil {
 		return fmt.Errorf("%s: check compatibility quarantine: %w", operation, err)
 	}
@@ -116,7 +116,7 @@ func keepServingGuidance(schedules []string) string {
 }
 
 func deploymentRepairGuidance(dep *db.DeploymentSummary) string {
-	detail := fmt.Sprintf("unresolved deployment producer barrier from deployment %d (%s, %s) at %s", dep.ID, dep.Version, dep.Status, dep.CreatedAt.UTC().Format(time.RFC3339))
+	detail := fmt.Sprintf("unresolved compatibility check from deployment %d (%s, %s) at %s", dep.ID, dep.Version, dep.Status, dep.CreatedAt.UTC().Format(time.RFC3339))
 	if dep.FailureReason != "" {
 		detail += ": " + dep.FailureReason
 	}

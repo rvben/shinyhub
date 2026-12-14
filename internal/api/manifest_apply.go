@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/rvben/shinyhub/internal/config"
@@ -189,180 +190,116 @@ func (s *Server) validateManifestActivationTopology(app *db.App, manifest *deplo
 	return nil
 }
 
-// applyManifestAppSettings (Phase A) writes [app] settings to the DB in a
-// single transaction. Replica shrink (delete obsolete replica rows) is
-// part of that transaction.
-//
-// Caller contract:
-//   - requireManageApp has already authorized r.
-//   - validateManifestForServer has already returned nil.
-//   - manager.Stop(app.Slug) has already run, or manifestHandoffSafe has
-//     confirmed that reconciliation leaves the live app settings unchanged.
-//     No live process may hold a replica index that reconciliation deletes.
-//
-// identity_headers is reconciled UNCONDITIONALLY (even when m.IsZero()): nil
-// reverts the column to NULL so removing the key from the manifest restores
-// the app to the global default. This function is only called when a manifest
-// is present; the call site in apps.go gates on manifest != nil.
-//
-// Returns wrapped DB errors on storage failure (handler → 500 + degraded).
-func (s *Server) applyManifestAppSettings(r *http.Request, app *db.App, m deploy.AppSettings) error {
+// manifestRuntimeSettings selects the same fields for the forward and reverse
+// writes. The direction determines both the values and the replica prune bound.
+// Identity headers reset to the hub default when omitted from a bundle.
+func manifestRuntimeSettings(from, to *db.App, m deploy.AppSettings) db.ApplyAppManifestSettingsParams {
+	w := m.Worker
+	return db.ApplyAppManifestSettingsParams{
+		AppID:                        to.ID,
+		Slug:                         to.Slug,
+		SetHibernate:                 m.HibernateTimeoutMinutes != nil || m.HibernateResetToDefault,
+		HibernateMinutes:             to.HibernateTimeoutMinutes,
+		SetReplicas:                  m.Replicas != nil,
+		Replicas:                     to.Replicas,
+		PreviousReplicas:             from.Replicas,
+		SetMaxSessionsPerReplica:     m.MaxSessionsPerReplica != nil,
+		MaxSessionsPerReplica:        to.MaxSessionsPerReplica,
+		SetRenderSeconds:             m.RenderSeconds != nil,
+		RenderSeconds:                to.RenderSeconds,
+		SetIdentityHeaders:           true,
+		IdentityHeaders:              to.IdentityHeaders,
+		SetUsageIdentityMode:         !reflect.DeepEqual(from.UsageIdentityMode, to.UsageIdentityMode),
+		UsageIdentityMode:            to.UsageIdentityMode,
+		SetMinWarmReplicas:           m.MinWarmReplicas != nil,
+		MinWarmReplicas:              to.MinWarmReplicas,
+		SetMemoryLimitMB:             m.MemoryLimitMB != nil,
+		MemoryLimitMB:                to.MemoryLimitMB,
+		SetCPUQuotaPercent:           m.CPUQuotaPercent != nil,
+		CPUQuotaPercent:              to.CPUQuotaPercent,
+		SetAutoscale:                 m.Autoscale != nil,
+		AutoscaleEnabled:             to.AutoscaleEnabled,
+		AutoscaleMinReplicas:         to.AutoscaleMinReplicas,
+		AutoscaleMaxReplicas:         to.AutoscaleMaxReplicas,
+		AutoscaleTarget:              to.AutoscaleTarget,
+		SetWorkerIsolation:           w != nil && w.Isolation != nil,
+		WorkerIsolation:              to.WorkerIsolation,
+		SetWorkerGroupedSize:         w != nil && w.GroupedSize != nil,
+		WorkerGroupedSize:            to.WorkerGroupedSize,
+		SetWorkerMaxWorkers:          w != nil && w.MaxWorkers != nil,
+		WorkerMaxWorkers:             to.WorkerMaxWorkers,
+		SetWorkerWarmSpares:          w != nil && w.WarmSpares != nil,
+		WorkerWarmSpares:             to.WorkerWarmSpares,
+		SetWorkerMaxSessionLifetime:  w != nil && w.MaxSessionLifetimeSecs != nil,
+		WorkerMaxSessionLifetimeSecs: to.WorkerMaxSessionLifetimeSecs,
+	}
+}
+
+// applyManifestAppSettings returns the committed candidate even if retained
+// usage reconciliation fails, so the caller can restore the prior settings.
+func (s *Server) applyManifestAppSettings(r *http.Request, app *db.App, deploymentID int64, m deploy.AppSettings) (*db.App, error) {
 	if m.Worker != nil || m.Replicas != nil {
 		if err := s.guardGenerationDrain(app.Slug); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if m.InheritLivePolicy {
-		if m.IdentityHeaders == nil {
-			m.IdentityHeaders = app.IdentityHeaders
-		}
-		if m.UsageIdentityMode == nil {
-			m.UsageIdentityMode = app.UsageIdentityMode
-		}
+	candidate := projectManifestApp(app, m)
+	p := manifestRuntimeSettings(app, candidate, m)
+	p.PendingDeploymentID = deploymentID
+	if p.SetUsageIdentityMode && s.usagePolicy == nil {
+		return nil, errors.New("usage privacy policy unavailable")
 	}
-	usagePolicyChanged := (app.UsageIdentityMode == nil) != (m.UsageIdentityMode == nil) ||
-		(app.UsageIdentityMode != nil && m.UsageIdentityMode != nil && *app.UsageIdentityMode != *m.UsageIdentityMode)
-	if usagePolicyChanged && s.usagePolicy == nil {
-		return errors.New("usage privacy policy unavailable")
+	// Monitoring and display metadata persist independently of worker startup.
+	p.SetAvailability, p.Availability = m.Availability != nil, candidate.Availability
+	p.SetIconEmoji, p.IconEmoji = m.Icon != nil, candidate.IconEmoji
+	p.SetName, p.Name = m.Name != nil, candidate.Name
+	p.SetDescription, p.Description = m.Description != nil, candidate.Description
+	p.SetProjectSlug, p.ProjectSlug = m.Project != nil, candidate.ProjectSlug
+	if _, err := s.store.ApplyAppManifestSettings(p); err != nil {
+		return nil, fmt.Errorf("apply app settings: %w", err)
 	}
-	// Autoscale reconciles atomically only when the block is declared; the
-	// zero values below are inert because SetAutoscale gates the DB write.
-	// Resolve worker fields: nil pointer means "absent, leave stored value unchanged".
-	var workerIsolation string
-	var workerGroupedSize, workerMaxWorkers, workerWarmSpares, workerMaxSessionLifetimeSecs int
-	if m.Worker != nil {
-		if m.Worker.Isolation != nil {
-			workerIsolation = *m.Worker.Isolation
-		}
-		if m.Worker.GroupedSize != nil {
-			workerGroupedSize = *m.Worker.GroupedSize
-		}
-		if m.Worker.MaxWorkers != nil {
-			workerMaxWorkers = *m.Worker.MaxWorkers
-		}
-		if m.Worker.WarmSpares != nil {
-			workerWarmSpares = *m.Worker.WarmSpares
-		}
-		if m.Worker.MaxSessionLifetimeSecs != nil {
-			workerMaxSessionLifetimeSecs = *m.Worker.MaxSessionLifetimeSecs
-		}
-	}
-	var asEnabled bool
-	var asMin, asMax int
-	var asTarget float64
-	if m.Autoscale != nil {
-		// Enabled is guaranteed non-nil here: LoadManifest rejects a declared
-		// autoscale block that omits it.
-		asEnabled = m.Autoscale.Enabled != nil && *m.Autoscale.Enabled
-		asMin = m.Autoscale.MinReplicas
-		asMax = m.Autoscale.MaxReplicas
-		asTarget = m.Autoscale.Target
-	}
-	if _, err := s.store.ApplyAppManifestSettings(db.ApplyAppManifestSettingsParams{
-		AppID:                        app.ID,
-		Slug:                         app.Slug,
-		SetHibernate:                 m.HibernateTimeoutMinutes != nil || m.HibernateResetToDefault,
-		HibernateMinutes:             m.HibernateTimeoutMinutes, // nil => NULL (reset to default)
-		SetReplicas:                  m.Replicas != nil,
-		Replicas:                     derefOrZero(m.Replicas),
-		PreviousReplicas:             app.Replicas,
-		SetMaxSessionsPerReplica:     m.MaxSessionsPerReplica != nil,
-		MaxSessionsPerReplica:        derefOrZero(m.MaxSessionsPerReplica),
-		SetAvailability:              m.Availability != nil,
-		Availability:                 derefStringOrEmpty(m.Availability),
-		SetRenderSeconds:             m.RenderSeconds != nil,
-		RenderSeconds:                derefFloatOrZero(m.RenderSeconds),
-		SetIdentityHeaders:           true,
-		IdentityHeaders:              m.IdentityHeaders,
-		SetUsageIdentityMode:         usagePolicyChanged,
-		UsageIdentityMode:            m.UsageIdentityMode,
-		SetMinWarmReplicas:           m.MinWarmReplicas != nil,
-		MinWarmReplicas:              derefOrZero(m.MinWarmReplicas),
-		SetMemoryLimitMB:             m.MemoryLimitMB != nil,
-		MemoryLimitMB:                m.MemoryLimitMB,
-		SetCPUQuotaPercent:           m.CPUQuotaPercent != nil,
-		CPUQuotaPercent:              m.CPUQuotaPercent,
-		SetAutoscale:                 m.Autoscale != nil,
-		AutoscaleEnabled:             asEnabled,
-		AutoscaleMinReplicas:         asMin,
-		AutoscaleMaxReplicas:         asMax,
-		AutoscaleTarget:              asTarget,
-		SetWorkerIsolation:           m.Worker != nil && m.Worker.Isolation != nil,
-		WorkerIsolation:              workerIsolation,
-		SetWorkerGroupedSize:         m.Worker != nil && m.Worker.GroupedSize != nil,
-		WorkerGroupedSize:            workerGroupedSize,
-		SetWorkerMaxWorkers:          m.Worker != nil && m.Worker.MaxWorkers != nil,
-		WorkerMaxWorkers:             workerMaxWorkers,
-		SetWorkerWarmSpares:          m.Worker != nil && m.Worker.WarmSpares != nil,
-		WorkerWarmSpares:             workerWarmSpares,
-		SetWorkerMaxSessionLifetime:  m.Worker != nil && m.Worker.MaxSessionLifetimeSecs != nil,
-		WorkerMaxSessionLifetimeSecs: workerMaxSessionLifetimeSecs,
-		SetIconEmoji:                 m.Icon != nil,
-		IconEmoji:                    derefStringOrEmpty(m.Icon),
-		SetName:                      m.Name != nil,
-		Name:                         derefStringOrEmpty(m.Name),
-		SetDescription:               m.Description != nil,
-		Description:                  derefStringOrEmpty(m.Description),
-		SetProjectSlug:               m.Project != nil,
-		ProjectSlug:                  derefStringOrEmpty(m.Project),
-	}); err != nil {
-		return fmt.Errorf("apply app settings: %w", err)
-	}
-	if usagePolicyChanged {
-		newOverride := ""
-		if m.UsageIdentityMode != nil {
-			newOverride = *m.UsageIdentityMode
-		}
-		if _, err := s.usagePolicy.ApplyCommittedAppPolicy(s.store, app.ID, app.Slug, newOverride); err != nil {
-			return fmt.Errorf("usage privacy policy committed but retained-data reconciliation failed: %w", err)
-		}
-	}
-
-	if m.MaxSessionsPerReplica != nil && s.proxy != nil {
-		s.proxy.SetPoolCap(app.Slug,
-			deploy.ResolveMaxSessionsPerReplica(*m.MaxSessionsPerReplica, s.cfg.Runtime.DefaultMaxSessionsPerReplica))
-	}
-	if m.RenderSeconds != nil && s.proxy != nil {
-		s.proxy.ApplyRenderPacing(app.Slug, *m.RenderSeconds)
-	}
-	// SetPoolMode: propagate any worker-isolation change from the manifest so
-	// the live pool adopts the new routing strategy immediately. The subsequent
-	// deploy.Run (triggered by the caller's redeploy path) will set it again,
-	// but this call covers apps that are stopped or not yet deployed.
-	// Use the resolved manifest values (not app, which is the pre-write snapshot).
-	if m.Worker != nil && (m.Worker.Isolation != nil || m.Worker.GroupedSize != nil || m.Worker.MaxWorkers != nil || m.Worker.WarmSpares != nil) && s.proxy != nil {
-		effectiveIsolation := app.WorkerIsolation
-		if workerIsolation != "" {
-			effectiveIsolation = workerIsolation
-		}
-		effectiveGroupedSize := app.WorkerGroupedSize
-		if workerGroupedSize != 0 {
-			effectiveGroupedSize = workerGroupedSize
-		}
-		effectiveMaxWorkers := app.WorkerMaxWorkers
-		if workerMaxWorkers != 0 {
-			effectiveMaxWorkers = workerMaxWorkers
-		}
-		effectiveWarmSpares := app.WorkerWarmSpares
-		if m.Worker.WarmSpares != nil {
-			effectiveWarmSpares = workerWarmSpares
-		}
-		s.proxy.SetPoolMode(app.Slug,
-			config.WorkerIsolationMode(deploy.ResolveWorkerIsolation(effectiveIsolation, s.cfg.Runtime.DefaultWorkerIsolation)),
-			effectiveGroupedSize, effectiveMaxWorkers)
-		s.proxy.SetPoolWarmSpares(app.Slug, effectiveWarmSpares)
-	}
-	// Unconditional: a removed key must revert the live pool too (an
-	// atomic store; unconditional costs nothing).
-	if s.proxy != nil {
-		s.proxy.SetPoolIdentityHeaders(app.Slug,
-			deploy.ResolveIdentityHeaders(m.IdentityHeaders, s.cfg.Auth.IdentityHeadersEnabled()))
-	}
-
 	if !m.IsZero() {
 		s.audit(r, "update_app", "app", app.Slug, manifestAppDetail(m))
 	}
+	return candidate, s.publishManifestRuntime(p)
+}
+
+// publishManifestRuntime updates live policy only after the settings commit.
+func (s *Server) publishManifestRuntime(p db.ApplyAppManifestSettingsParams) error {
+	if p.SetUsageIdentityMode {
+		if _, err := s.usagePolicy.ApplyCommittedAppPolicy(s.store, p.AppID, p.Slug, derefStringOrEmpty(p.UsageIdentityMode)); err != nil {
+			return fmt.Errorf("usage privacy policy committed but retained-data reconciliation failed: %w", err)
+		}
+	}
+	if s.proxy == nil {
+		return nil
+	}
+	if p.SetMaxSessionsPerReplica {
+		s.proxy.SetPoolCap(p.Slug, deploy.ResolveMaxSessionsPerReplica(p.MaxSessionsPerReplica, s.cfg.Runtime.DefaultMaxSessionsPerReplica))
+	}
+	if p.SetRenderSeconds {
+		s.proxy.ApplyRenderPacing(p.Slug, p.RenderSeconds)
+	}
+	if p.SetWorkerIsolation || p.SetWorkerGroupedSize || p.SetWorkerMaxWorkers || p.SetWorkerWarmSpares {
+		s.proxy.SetPoolMode(p.Slug, config.WorkerIsolationMode(deploy.ResolveWorkerIsolation(p.WorkerIsolation, s.cfg.Runtime.DefaultWorkerIsolation)), p.WorkerGroupedSize, p.WorkerMaxWorkers)
+		s.proxy.SetPoolWarmSpares(p.Slug, p.WorkerWarmSpares)
+	}
+	s.proxy.SetPoolIdentityHeaders(p.Slug, deploy.ResolveIdentityHeaders(p.IdentityHeaders, s.cfg.Auth.IdentityHeadersEnabled()))
 	return nil
+}
+
+func (s *Server) restoreManifestRuntime(candidate, previous *db.App, deploymentID int64, m deploy.AppSettings) error {
+	if err := s.confirmAppConsumersStopped(candidate); err != nil {
+		return fmt.Errorf("confirm candidate stopped: %w", err)
+	}
+	p := manifestRuntimeSettings(candidate, previous, m)
+	if _, err := s.store.ApplyAppManifestSettings(p); err != nil {
+		return err
+	}
+	if err := s.publishManifestRuntime(p); err != nil {
+		return err
+	}
+	return s.store.ConfirmManifestSettingsRestored(deploymentID)
 }
 
 // ManifestScheduleResult records the outcome of one [[schedule]] upsert so
@@ -525,20 +462,6 @@ func (s *Server) reloadScheduler(id int64, slug, name string) error {
 		return err
 	}
 	return nil
-}
-
-func derefOrZero(p *int) int {
-	if p == nil {
-		return 0
-	}
-	return *p
-}
-
-func derefFloatOrZero(p *float64) float64 {
-	if p == nil {
-		return 0
-	}
-	return *p
 }
 
 func derefStringOrEmpty(p *string) string {

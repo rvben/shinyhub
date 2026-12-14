@@ -8,14 +8,20 @@ import (
 	"strings"
 )
 
-// deploymentRepairConditionSQL applies to a deployments row aliased as failed.
-// Admission, startup recovery and API observations must use the same fence.
-const deploymentRepairConditionSQL = `failed.status IN ('pending', 'failed')
-	AND (failed.producer_barrier_entered = 1 OR failed.prior_schedule_snapshot_recorded = 0)
-	AND failed.id > COALESCE((
-		SELECT MAX(ok.id) FROM deployments ok
-		WHERE ok.app_id = failed.app_id AND ok.status = 'succeeded'
-	), 0)`
+// A pending stop-first deployment owns its settings until promotion or
+// compensation. Other activation requests must respect that ownership even
+// if recording the failure was interrupted. The deploying worker itself may
+// boot, and the dashboard only reports settings repair after failure.
+const deploymentActivationBlockSQL = `failed.status IN ('pending', 'failed')
+ AND (failed.producer_barrier_entered = 1 OR failed.prior_schedule_snapshot_recorded = 0 OR failed.settings_repair_required = 1)
+ AND failed.id > COALESCE((
+  SELECT MAX(ok.id) FROM deployments ok
+  WHERE ok.app_id = failed.app_id AND ok.status = 'succeeded'
+ ), 0)`
+
+const producerBarrierSQL = `(failed.producer_barrier_entered = 1 OR failed.prior_schedule_snapshot_recorded = 0)`
+const deploymentRepairConditionSQL = deploymentActivationBlockSQL + ` AND (failed.status = 'failed' OR ` + producerBarrierSQL + `)`
+const producerRepairConditionSQL = deploymentActivationBlockSQL + ` AND ` + producerBarrierSQL
 
 // DeploymentRepairRequiredForApps reports only deployment compatibility fences,
 // not running or failed schedule writers. This is a page-sized API read; keeping
@@ -140,14 +146,13 @@ func (s *Store) ProducerCompatibilityForApps(appIDs []int64) (map[int64]AppProdu
 	return result, rows.Err()
 }
 
-// AppDeploymentRepairBlocker returns the oldest unresolved deployment fence.
-// Later refused attempts may inherit it, so the latest deployment need not be
-// the cause. A successful deployment clears all older fences.
+// AppDeploymentRepairBlocker returns the oldest unresolved producer barrier.
+// Settings repair alone must allow a deployment without any data producers.
 func (s *Store) AppDeploymentRepairBlocker(appID int64) (*DeploymentSummary, error) {
 	var dep DeploymentSummary
 	err := s.db.QueryRow(`SELECT failed.id, failed.version, failed.status,
  COALESCE(failed.failure_reason, ''), failed.created_at FROM deployments failed
- WHERE failed.app_id = ? AND `+deploymentRepairConditionSQL+`
+ WHERE failed.app_id = ? AND `+producerRepairConditionSQL+`
  ORDER BY failed.id LIMIT 1`, appID).Scan(&dep.ID, &dep.Version, &dep.Status, &dep.FailureReason, &dep.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -171,10 +176,20 @@ func (s CompatibilityState) Quarantined() bool {
 }
 
 func (s *Store) AppCompatibilityState(appID int64) (CompatibilityState, error) {
+	return s.appCompatibilityState(appID, deploymentRepairConditionSQL)
+}
+
+// AppActivationCompatibilityState includes pending settings owned by another
+// deployment. The caller holds the app operation lock before starting workers.
+func (s *Store) AppActivationCompatibilityState(appID int64) (CompatibilityState, error) {
+	return s.appCompatibilityState(appID, deploymentActivationBlockSQL)
+}
+
+func (s *Store) appCompatibilityState(appID int64, deploymentCondition string) (CompatibilityState, error) {
 	state := CompatibilityState{AppProducerCompatibility: AppProducerCompatibility{RepairProducers: []string{}, RunningProducers: []string{}, AvoidableRepairProducers: []string{}}}
 	rows, err := s.db.Query(`SELECT 'deployment', failed.id, failed.version, failed.status,
  COALESCE(failed.failure_reason, ''), failed.created_at FROM deployments failed
- WHERE failed.app_id = ? AND `+deploymentRepairConditionSQL+`
+ WHERE failed.app_id = ? AND `+deploymentCondition+`
  UNION ALL
  SELECT 'repair', sc.id, sc.name, CASE WHEN `+avoidableRepairConditionSQL+` THEN 'avoidable' ELSE '' END, '', NULL FROM app_schedules sc
  WHERE sc.app_id = ? AND EXISTS (SELECT 1 FROM schedule_data_uncertainty u WHERE u.schedule_id = sc.id)

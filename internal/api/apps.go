@@ -2900,7 +2900,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	if existing, lerr := s.store.GetServingDeployment(app.ID); lerr == nil {
 		prevActive = existing
 	}
-	preexistingDeploymentQuarantine, err := s.store.AppDeploymentCompatibilityQuarantined(app.ID)
+	preexistingDeploymentQuarantine, settingsRepair, err := s.store.DeploymentRepairRequirements(app.ID)
 	if err != nil {
 		writeInternal(w, r, "check compatibility quarantine", err)
 		return
@@ -3088,7 +3088,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		defer releaseGenerationLaunch()
 		projected := *app
 		if manifest != nil {
-			projected = *projectHandoffApp(app, manifest.App)
+			projected = *projectManifestApp(app, manifest.App)
 		}
 		if manifest != nil && manifest.App.Replicas != nil {
 			projected.Replicas = *manifest.App.Replicas
@@ -3292,64 +3292,32 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Snapshot the pre-manifest [app] settings. If Phase A applies manifest
-	// changes but the new pool then fails to start, restorePreviousPool brings
-	// the OLD bundle back; the persisted settings (replicas / max_sessions /
-	// hibernate) must be reverted to match it, otherwise the running old
-	// bundle is governed by the new bundle's intended settings.
+	// A handoff stages settings until promotion. A stop-first deploy commits
+	// them before boot and needs the prior runtime policy for recovery.
 	preManifestApp := *app
-	manifestApplied := false
-
-	// Phase A: apply [app] manifest settings atomically before starting the new
-	// pool. Handoff admission proved these settings already match; otherwise
-	// manager.Stop ran so no process holds a replica index that may be pruned.
-	// Validation already passed above; any error here is a
-	// storage failure that leaves the app in an inconsistent state — mark it
-	// degraded so the operator notices.
 	var manifestSummary ManifestApplied
+	var manifestPolicyErr error
 	if manifest != nil {
-		// applyManifestAppSettings reconciles identity_headers unconditionally
-		// (even when manifest.App.IsZero()) so that removing the key from the
-		// manifest reverts the column to NULL. The other fields (hibernate,
-		// replicas, max_sessions) keep declared-only semantics inside the
-		// function; IsZero manifests produce no DB writes for those fields and
-		// no audit event.
-		if err := func() error {
-			if generationHandoff {
-				app = projectHandoffApp(app, manifest.App)
-				return nil
+		if generationHandoff {
+			app = projectManifestApp(app, manifest.App)
+		} else {
+			candidate, applyErr := s.applyManifestAppSettings(r, app, pendingDep.ID, manifest.App)
+			if candidate == nil {
+				slog.Error("manifest [app] apply failed", "slug", slug, "err", applyErr)
+				s.failDeployment(pendingDep.ID, "manifest apply failed")
+				if producerBarrierEntered || settingsRepair {
+					_ = s.manager.Stop(slug)
+				} else {
+					s.restoreAfterFailedDeploy(r, slug, app, prevActive, keepDown, keepHibernated, fmt.Sprintf("manifest apply failed: %v", applyErr))
+				}
+				writeInternal(w, r, "manifest apply failed", applyErr)
+				return
 			}
-			return s.applyManifestAppSettings(r, app, manifest.App)
-		}(); err != nil {
-			slog.Error("manifest [app] apply failed", "slug", slug, "err", err)
-			s.failDeployment(pendingDep.ID, "")
-			if producerBarrierEntered {
-				_ = s.manager.Stop(slug)
-			} else if !generationHandoff {
-				s.restoreAfterFailedDeploy(r, slug, app, prevActive, keepDown, keepHibernated, fmt.Sprintf("manifest apply failed: %v", err))
-			}
-			writeInternal(w, r, "manifest apply failed", err)
-			return
+			app, manifestPolicyErr = candidate, applyErr
 		}
-		manifestApplied = !generationHandoff
 		manifestSummary.App = manifestAppliedSummary(manifest.App)
 		manifestSummary.Warnings = append(manifestSummary.Warnings, manifest.OnFailureDefaultNotes()...)
-		// Read from preManifestApp, not the post-Phase-A refresh below: this
-		// must reflect whether an image was uploaded BEFORE this deploy, and
-		// the refresh could in principle observe a value the manifest write
-		// itself just changed.
-		manifestSummary.IconShadowedUpload = manifest.App.Icon != nil &&
-			*manifest.App.Icon != "" && preManifestApp.IconMime != ""
-		// Refresh so deploy.Run sees the updated replicas / max_sessions.
-		if fresh, ferr := s.store.GetAppBySlug(slug); !generationHandoff && ferr == nil {
-			app = fresh
-		}
-		// A manifest that declares a keep-warm floor or the isolation mode
-		// may have just produced a floor that elastic isolation ignores. The
-		// check runs against the refreshed row so it sees the manifest's
-		// value combined with whatever the other knob already held, and it
-		// is scoped to manifests that touch one of the two so an unrelated
-		// redeploy does not repeat the advisory forever.
+		manifestSummary.IconShadowedUpload = manifest.App.Icon != nil && *manifest.App.Icon != "" && preManifestApp.IconMime != ""
 		if manifest.App.MinWarmReplicas != nil || (manifest.App.Worker != nil && manifest.App.Worker.Isolation != nil) {
 			iso := config.WorkerIsolationMode(deploy.ResolveWorkerIsolation(app.WorkerIsolation, s.cfg.Runtime.DefaultWorkerIsolation))
 			if warn := config.MinWarmReplicasInertWarning(app.MinWarmReplicas, iso); warn != "" {
@@ -3440,8 +3408,10 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	// satisfied now can be invalidated by a writer admitted on a retiring server;
 	// activation therefore revalidates after acquiring the cross-process
 	// publication fence and may need to republish before consumer startup.
-	needsPreactivationConfig := generationHandoff || prestartPlan.deploymentRepairRequired || len(prestartPlan.gateIDs) > 0 || (manifest != nil && len(manifest.Schedules) > 0)
-	if needsPreactivationConfig {
+	needsPreactivationConfig := generationHandoff || settingsRepair || prestartPlan.deploymentRepairRequired || len(prestartPlan.gateIDs) > 0 || (manifest != nil && len(manifest.Schedules) > 0)
+	if manifestPolicyErr != nil {
+		err = manifestPolicyErr
+	} else if needsPreactivationConfig {
 		prepared := deployParams
 		prepared.PrepareOnly = true
 		prepared.PreparationIntent = deploy.PrepareActivateNext
@@ -3569,7 +3539,10 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			}
 			s.stopAndForgetCandidate(slug, pendingDep.ID)
 		}
-		declarationRestoreErr := s.restorePrestartDeclarations(prestartPlan, app)
+		var declarationRestoreErr error
+		if manifestPolicyErr == nil {
+			declarationRestoreErr = s.restorePrestartDeclarations(prestartPlan, app)
+		}
 		if declarationRestoreErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore previous schedule declarations: %w", declarationRestoreErr))
 		}
@@ -3589,7 +3562,25 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			kind = deployfail.ServerError
 		}
 		slog.Error("deploy_run_failed", "slug", slug, "err", err)
-		if producerBarrierEntered {
+		if manifestPolicyErr != nil {
+			reason = "deploy failed: could not reconcile the app usage policy"
+			kind = deployfail.ServerError
+		}
+		var settingsRestoreErr error
+		const settingsFailure = "Could not restore the previous runtime settings. Check the app settings and redeploy before resuming traffic."
+		if manifest != nil && !generationHandoff {
+			settingsRestoreErr = s.restoreManifestRuntime(app, &preManifestApp, pendingDep.ID, manifest.App)
+			if settingsRestoreErr != nil {
+				slog.Error("deploy: restore manifest runtime settings", "slug", slug, "err", settingsRestoreErr)
+				if s.proxy != nil {
+					s.proxy.Deregister(slug)
+				}
+				reason = settingsFailure + " " + reason
+				diagnostic = settingsFailure + " " + diagnostic
+				kind = deployfail.ServerError
+			}
+		}
+		if producerBarrierEntered || settingsRestoreErr != nil {
 			quarantineStatus := "failed"
 			if keepDown && !keepHibernated {
 				quarantineStatus = "stopped"
@@ -3611,83 +3602,14 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 				_ = s.updateDeployStatus(r, db.UpdateAppStatusParams{PreserveRecoveryIntent: keepHibernated, Slug: slug, Status: "failed", LastError: diagnostic})
 			}
 		}
-		// Revert manifest [app] settings so the restored old pool runs under
-		// the settings it was deployed with, not the failed bundle's.
-		if manifestApplied {
-			if _, rerr := s.store.PatchAppSettings(db.PatchAppSettingsParams{
-				Slug:                         slug,
-				SetHibernate:                 true,
-				HibernateMinutes:             preManifestApp.HibernateTimeoutMinutes,
-				SetReplicas:                  true,
-				Replicas:                     preManifestApp.Replicas,
-				SetMaxSessions:               true,
-				MaxSessions:                  preManifestApp.MaxSessionsPerReplica,
-				SetMemoryLimitMB:             true,
-				MemoryLimitMB:                preManifestApp.MemoryLimitMB,
-				SetCPUQuotaPercent:           true,
-				CPUQuotaPercent:              preManifestApp.CPUQuotaPercent,
-				SetWorkerIsolation:           true,
-				WorkerIsolation:              preManifestApp.WorkerIsolation,
-				SetWorkerGroupedSize:         true,
-				WorkerGroupedSize:            preManifestApp.WorkerGroupedSize,
-				SetWorkerMaxWorkers:          true,
-				WorkerMaxWorkers:             preManifestApp.WorkerMaxWorkers,
-				SetWorkerWarmSpares:          true,
-				WorkerWarmSpares:             preManifestApp.WorkerWarmSpares,
-				SetWorkerMaxSessionLifetime:  true,
-				WorkerMaxSessionLifetimeSecs: preManifestApp.WorkerMaxSessionLifetimeSecs,
-			}); rerr != nil {
-				slog.Error("deploy: revert manifest [app] settings after failed deploy", "slug", slug, "err", rerr)
-			}
-			if s.proxy != nil {
-				s.proxy.SetPoolCap(slug,
-					deploy.ResolveMaxSessionsPerReplica(preManifestApp.MaxSessionsPerReplica, s.cfg.Runtime.DefaultMaxSessionsPerReplica))
-				// Restore the pre-manifest pool mode so a revert brings the proxy
-				// back to the mode the old pool was running under.
-				s.proxy.SetPoolMode(slug,
-					config.WorkerIsolationMode(deploy.ResolveWorkerIsolation(preManifestApp.WorkerIsolation, s.cfg.Runtime.DefaultWorkerIsolation)),
-					preManifestApp.WorkerGroupedSize, preManifestApp.WorkerMaxWorkers)
-				s.proxy.SetPoolWarmSpares(slug, preManifestApp.WorkerWarmSpares)
-			}
-			if _, rerr := s.store.ApplyAppManifestSettings(db.ApplyAppManifestSettingsParams{
-				AppID: preManifestApp.ID, Slug: slug,
-				SetIdentityHeaders: true, IdentityHeaders: preManifestApp.IdentityHeaders,
-				SetUsageIdentityMode: true, UsageIdentityMode: preManifestApp.UsageIdentityMode,
-				// Restore the pre-manifest autoscale policy. Unconditional like
-				// identity_headers: a no-op when the failed manifest declared no
-				// autoscale (writes back the same values), correct when it did.
-				SetAutoscale:         true,
-				AutoscaleEnabled:     preManifestApp.AutoscaleEnabled,
-				AutoscaleMinReplicas: preManifestApp.AutoscaleMinReplicas,
-				AutoscaleMaxReplicas: preManifestApp.AutoscaleMaxReplicas,
-				AutoscaleTarget:      preManifestApp.AutoscaleTarget,
-				// Restore the pre-manifest render pacing. Unconditional like
-				// identity_headers/autoscale: a no-op when the failed manifest
-				// declared no render_seconds, correct when it did.
-				SetRenderSeconds: true,
-				RenderSeconds:    preManifestApp.RenderSeconds,
-			}); rerr != nil {
-				slog.Error("deploy: revert identity_headers after failed deploy", "slug", slug, "err", rerr)
-			} else if s.usagePolicy != nil {
-				override := ""
-				if preManifestApp.UsageIdentityMode != nil {
-					override = *preManifestApp.UsageIdentityMode
-				}
-				if _, perr := s.usagePolicy.ApplyCommittedAppPolicy(s.store, preManifestApp.ID, slug, override); perr != nil {
-					slog.Error("deploy: reconcile restored usage privacy policy", "slug", slug, "err", perr)
-				}
-			}
-			if s.proxy != nil {
-				s.proxy.SetPoolIdentityHeaders(slug,
-					deploy.ResolveIdentityHeaders(preManifestApp.IdentityHeaders, s.cfg.Auth.IdentityHeadersEnabled()))
-				// Restore the pre-manifest render pacing on the live pool so the
-				// rolled-back bundle is governed by its own pacing, not the
-				// failed manifest's.
-				s.proxy.ApplyRenderPacing(slug, preManifestApp.RenderSeconds)
-			}
-		}
 		recoveryMessage := "Recovery finished"
-		if producerBarrierEntered || declarationRestoreErr != nil {
+		recoveryStatus := deployevent.StatusCompleted
+		if settingsRestoreErr != nil {
+			recoveryMessage = settingsFailure
+			recoveryStatus = deployevent.StatusFailed
+		} else if settingsRepair {
+			recoveryMessage = "App remains offline until a deployment repairs the runtime settings"
+		} else if producerBarrierEntered || declarationRestoreErr != nil {
 			// A producer may have replaced shared data. Restoring the previous
 			// consumer would recreate code/data skew.
 			// Fail closed with no serving replicas and require a corrected deploy.
@@ -3715,7 +3637,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		deployResponse.event(deployevent.Phase("recovery", deployevent.StatusCompleted, recoveryMessage))
+		deployResponse.event(deployevent.Phase("recovery", recoveryStatus, recoveryMessage))
 		s.recordDeploy("failure")
 		if preservedCapacityBlock {
 			if deployResponse.stream {
@@ -4224,16 +4146,12 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(deployments) < 2 {
-			// The succeeded-only history has no earlier bundle to roll back to.
-			// If the most recent deploy ATTEMPT failed it was never promoted (a
-			// failed deploy triggers restorePreviousPool), so the app is already
-			// running the last succeeded deployment. Say so explicitly instead of
-			// a bare "no previous deployment", which misleads an operator who sees
-			// the failed attempt at the top of `apps deployments`.
+			// Deployment history establishes the last promoted bundle, not
+			// whether the app is currently serving it.
 			if all, aerr := s.store.ListDeploymentsBySlug(slug); aerr == nil &&
 				len(all) > 0 && all[0].Status == db.DeploymentFailed && len(deployments) == 1 {
 				writeError(w, http.StatusConflict, fmt.Sprintf(
-					"the most recent deployment failed and was not promoted; %s is already running the last succeeded deployment (#%d). Use --to <id> to redeploy a specific version.",
+					"the most recent deployment failed and was not promoted. The last succeeded deployment of %s is #%d. Check the app status before retrying.",
 					slug, deployments[0].ID))
 				return
 			}
@@ -4310,9 +4228,15 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 	if existing, lerr := s.store.GetServingDeployment(app.ID); lerr == nil {
 		prevActive = existing
 	}
-	preexistingDeploymentQuarantine, err := s.store.AppDeploymentCompatibilityQuarantined(app.ID)
+	preexistingDeploymentQuarantine, settingsRepair, err := s.store.DeploymentRepairRequirements(app.ID)
 	if err != nil {
 		writeInternal(w, r, "check compatibility quarantine", err)
+		return
+	}
+	// Rollback selects a stored bundle but uses the current app settings.
+	// Only a new deployment can confirm the intended runtime settings.
+	if settingsRepair {
+		writeError(w, http.StatusConflict, "runtime settings require repair before rollback. Check the app settings and redeploy the desired bundle")
 		return
 	}
 	pendingDep, err := s.store.BeginDeploymentWithOrigin(app.ID, prev.Version, prev.BundleDir, runID, &prev.ID, origin)

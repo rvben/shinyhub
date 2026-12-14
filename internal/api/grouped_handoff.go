@@ -327,10 +327,19 @@ func (s *Server) manifestHandoffReason(app *db.App, previous *db.Deployment, man
 	return "manifest whose configuration cannot be reconciled during a parallel handoff: " + strings.Join(s.manifestHandoffReasons(app, previous, manifest), "; ")
 }
 
-// projectHandoffApp overlays only fields admitted above, without publishing
-// settings to the serving pool while the candidate is still being prepared.
-func projectHandoffApp(app *db.App, m deploy.AppSettings) *db.App {
+// projectManifestApp computes the candidate settings without publishing them.
+// A handoff admits only changes that can be staged until cutover.
+func projectManifestApp(app *db.App, m deploy.AppSettings) *db.App {
 	projected := *app
+	if m.Replicas != nil {
+		projected.Replicas = *m.Replicas
+	}
+	if !m.InheritLivePolicy || m.IdentityHeaders != nil {
+		projected.IdentityHeaders = m.IdentityHeaders
+	}
+	if !m.InheritLivePolicy || m.UsageIdentityMode != nil {
+		projected.UsageIdentityMode = m.UsageIdentityMode
+	}
 	if w := m.Worker; w != nil {
 		if w.Isolation != nil {
 			projected.WorkerIsolation = *w.Isolation
