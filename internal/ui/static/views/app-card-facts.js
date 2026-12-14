@@ -17,6 +17,21 @@ function fact(text, tone = '', title = '') {
   return { text, tone, title };
 }
 
+// Read the target and ready count from the same poll. Autoscaling can
+// change the target while the catalog stays open.
+export function cardCapacity(app, live) {
+  // Metrics omit the mode for multiplex. Only a lifecycle response lacks
+  // the replica rows and needs the catalog's isolation policy.
+  const mode = Array.isArray(live?.replicas) ? live.worker_isolation
+    : app.effective_worker_isolation || app.worker_isolation;
+  if (mode === 'grouped' || mode === 'per_session') return null;
+  const configured = Number.isSafeInteger(live?.replicas_desired) && live.replicas_desired >= 0
+    ? live.replicas_desired : Math.max(1, Number(app.replicas) || 1);
+  const ready = Array.isArray(live?.replicas)
+    ? live.replicas.filter(replica => replica.status === 'running').length : null;
+  return { configured, ready };
+}
+
 export function appCardFacts(app, live = null, now = Date.now()) {
   const releaseNumber = Number(app.release_number) || 0;
   // last_deployed_at dates the newest attempt, including a failure. It is a
@@ -48,16 +63,18 @@ export function appCardFacts(app, live = null, now = Date.now()) {
   }
 
   const status = (live && live.status) || app.status || '';
-  const configured = Math.max(1, Number(app.replicas) || 1);
-  const replicas = live && Array.isArray(live.replicas) ? live.replicas : null;
-  if (app.autoscale_enabled && Number(app.autoscale_min_replicas) === 0
+  const capacity = cardCapacity(app, live);
+  if (!capacity) {
+    const workers = live?.workers_running;
+    if (Number.isSafeInteger(workers) && workers >= 0) facts.push(fact(workers === 1 ? '1 worker' : `${workers} workers`));
+  } else if (app.autoscale_enabled && Number(app.autoscale_min_replicas) === 0
       && (status === 'hibernated' || status === 'idle')) {
     facts.push(fact('Scales to zero'));
-  } else if (replicas && (status === 'running' || status === 'degraded')) {
-    const ready = replicas.filter(replica => replica.status === 'running').length;
+  } else if (capacity.ready != null && (status === 'running' || status === 'degraded')) {
+    const { ready, configured } = capacity;
     if (configured > 1 || ready !== configured) facts.push(fact(`${ready}/${configured} ready`));
-  } else if (configured > 1) {
-    facts.push(fact(`${configured} instances`));
+  } else if (capacity.configured > 1) {
+    facts.push(fact(`${capacity.configured} instances`));
   }
 
   return facts.slice(0, 3);

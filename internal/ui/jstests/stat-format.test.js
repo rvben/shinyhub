@@ -290,3 +290,12 @@ test('elastic sessions include assigned clients while their workers start or res
   ] }, 1);
   assert.equal(stats.sessions, '5');
 });
+
+test('degraded apps report measurements from surviving replicas only', () => {
+  const lost = { status: 'lost', sessions: -1, metrics_available: false };
+  const live = { status: 'running', cpu_percent: 25, rss_bytes: 128 << 20, sessions: 4, metrics_available: true };
+  const stats = headerStats({ status: 'degraded', replicas: [live, lost], replicas_running: 1, cpu_cores: 0.25 }, 2);
+  assert.deepEqual([stats.cpu, stats.ram, stats.sessions, stats.replicas], ['0.25 cores', '128 MB', '4', '1 / 2']);
+  const down = headerStats({ status: 'degraded', replicas: [lost], replicas_running: 0, metrics_available: false }, 1);
+  assert.deepEqual([down.cpu, down.ram, down.sessions], ['—', '—', '—']);
+});

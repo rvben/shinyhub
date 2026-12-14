@@ -832,7 +832,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const facts = document.createElement('div');
       facts.className = 'app-card-facts';
       facts.dataset.slug = app.slug;
-      renderCardFacts(facts, app);
+      renderCardFacts(facts, app, appLiveViews.get(app.slug));
 
       let governance = null;
       if (app.managed_by) {
@@ -1078,6 +1078,11 @@ document.addEventListener('DOMContentLoaded', () => {
     detailApp = null;
     appContextNavigation?.clear();
     closeEnvForm(true);
+    // The next session reuses these controls, even if a save is still
+    // pending or its response is what ended the current session.
+    for (const rec of Object.values(settingsSections)) {
+      if (rec.lockedStates) unlockSettingsSection(rec);
+    }
     clearSettingsDirty();
     settingsSlug = null;
     settingsRevision++;
@@ -2759,26 +2764,33 @@ document.addEventListener('DOMContentLoaded', () => {
     const target = section.querySelector('.error:not([hidden])') || section.querySelector('h2, legend');
     target?.setAttribute('tabindex', '-1'); target?.focus({ preventScroll: true });
   }
+  function unlockSettingsSection(rec) {
+    rec.btn.closest('.settings-block').removeAttribute('aria-busy');
+    for (const [el, disabled] of rec.lockedStates) el.disabled = disabled;
+    rec.lockedStates = null;
+    rec.saving = false;
+  }
   async function saveSettingsSection(name, action) {
     const rec = settingsSections[name];
     if (!rec || rec.saving) return;
     const section = rec.btn.closest('.settings-block');
     const controls = [...section.querySelectorAll('input, select, textarea, button')].filter(el => !el.closest('.settings-immediate'));
     const slug = settingsSlug, revision = settingsRevision;
-    rec.lockedStates = new Map(controls.map(el => [el, el.disabled]));
+    const lock = new Map(controls.map(el => [el, el.disabled]));
+    rec.lockedStates = lock;
     section.setAttribute('aria-busy', 'true');
     rec.saving = true;
     rec.els.forEach(el => { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-errormessage'); });
     controls.forEach(el => { el.disabled = true; });
     try { await action(); }
     finally {
-      if (settingsSlug === slug && settingsRevision === revision) {
-        section.removeAttribute('aria-busy');
-        for (const [el, disabled] of rec.lockedStates) el.disabled = disabled;
-        rec.lockedStates = null; rec.saving = false;
-        recomputeDirty(name);
-        focusSettingsFeedback(rec);
-      } else { section.removeAttribute('aria-busy'); rec.lockedStates = null; rec.saving = false; }
+      if (rec.lockedStates === lock) {
+        unlockSettingsSection(rec);
+        if (settingsSlug === slug && settingsRevision === revision) {
+          recomputeDirty(name);
+          focusSettingsFeedback(rec);
+        }
+      }
     }
   }
 
@@ -3198,12 +3210,14 @@ document.addEventListener('DOMContentLoaded', () => {
     snapshotSettingsSection('resources');
     snapshotSettingsSection('hibernate');
     originalScalingSettings = scalingSettingsSnapshot(document);
-    snapshotSettingsSection('scaling');
     const scaling = settingsSections.scaling;
     scaling.appID = app.id;
     scaling.placement = app.replica_placement;
     scaling.sequence = 0;
     scaling.awaiting = null;
+    scaling.retry = null;
+    document.getElementById('scaling-retry').hidden = true;
+    snapshotSettingsSection('scaling');
     syncResizeFeedback(app);
     snapshotSettingsSection('render');
   }

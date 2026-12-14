@@ -110,7 +110,7 @@ export function aggregateMetrics(m) {
   const reported = Math.max(0, ...[m?.replicas_running, m?.workers_running].filter(Number.isSafeInteger));
   const missingRows = replicas !== null && reported > runningCount;
   return {
-    running,
+    running: running || (m?.status === 'degraded' && runningCount > 0),
     metricsAvailable,
     metricsTransient,
     memoryAvailable: memoryAvailable && !missingRows,

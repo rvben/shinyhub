@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { appCardFacts } from '../static/views/app-card-facts.js';
 import { appAttention, attentionApps, renderAppAttention } from '../static/views/app-attention.js';
 
 test('strict admission includes actionable exceptions and excludes routine state', () => {
@@ -69,4 +70,25 @@ test('renderAppAttention builds a labelled recovery rail with safe links', () =>
 test('renderAppAttention returns null for a healthy fleet', () => {
   const doc = new JSDOM('<!doctype html><body></body>').window.document;
   assert.equal(renderAppAttention(doc, [{ status: 'running', deploy_count: 2 }]), null);
+});
+
+test('card and attention use the live resize target from the same poll', () => {
+  const app = { status: 'running', deploy_count: 2, replicas: 3 };
+  const live = { status: 'running', replicas_desired: 2, replicas: [{ status: 'running' }, { status: 'running' }] };
+  assert.equal(appAttention(app, live), null);
+  assert.equal(appCardFacts(app, live).at(-1).text, '2/2 ready');
+  live.replicas_desired = 4;
+  assert.equal(appAttention(app, live).detail, '2 of 4 replicas are ready.');
+  assert.equal(appCardFacts(app, live).at(-1).text, '2/4 ready');
+});
+
+test('elastic workers do not compete with a fixed replica target', () => {
+  const app = { status: 'running', deploy_count: 2, replicas: 1, effective_worker_isolation: 'grouped' };
+  const live = { status: 'running', worker_isolation: 'grouped', workers_running: 3, replicas_desired: 1,
+    replicas: [0, 1, 2].map(index => ({ index, status: 'running' })) };
+  assert.equal(appCardFacts(app, live).at(-1).text, '3 workers');
+  assert.equal(appAttention({ ...app, replicas: 4 }, live), null);
+  const fixed = { status: 'running', replicas_desired: 2, workers_running: 0, replicas: [{ status: 'running' }] };
+  assert.equal(appCardFacts(app, fixed).at(-1).text, '1/2 ready');
+  assert.equal(appAttention(app, fixed).label, 'Replica capacity reduced');
 });

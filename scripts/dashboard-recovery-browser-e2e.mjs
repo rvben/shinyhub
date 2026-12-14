@@ -371,6 +371,40 @@ try {
     console.log(`passed: stale detail tab ${status} ignored after ${signIn ? 'sign-in' : 'navigation'}`);
   }
 
+  // Sequence numbers belong to an app. A pending resize on the next app
+  // can have the same number as a failure on the previous one.
+  {
+    user = admin;
+    const tab = await browser.newPage({ reducedMotion: 'reduce' });
+    const first = { ...app, replicas: 2, resize_retry_seq: 7, redeploy_seq_launched: 7, last_redeploy: {seq: 7, outcome: 'failed'} };
+    const next = { ...app, id: 8, slug: 'summary', name: 'Summary', replicas: 4, resize_retry_seq: 0,
+      redeploy_seq_launched: 7, last_redeploy: {seq: 6, outcome: 'completed'} };
+    for (const row of [first, next]) {
+      await tab.route(origin + '/api/apps/' + row.slug, route => route.fulfill({ json: { app: row, can_manage: true } }));
+    }
+    await tab.goto(origin + '/apps/reports/settings/scaling');
+    const retry = tab.locator('#scaling-retry-btn');
+    await retry.waitFor();
+    assert.match(await tab.locator('#scaling-retry-detail').innerText(), /2 replicas/);
+    await tab.route(origin + resource, route => route.fulfill({ status: 401 }), { times: 1 });
+    await retry.click();
+    await tab.waitForFunction(() => document.body.dataset.auth === 'out');
+    await tab.locator('#login-username').fill(admin.username);
+    await tab.locator('#login-password').fill('fixture');
+    await tab.locator('#login-form button[type=submit]').click();
+    await retry.waitFor();
+    assert.equal(await retry.isEnabled(), true, 'retry still locked after signing in again');
+    await tab.evaluate(() => {
+      history.pushState({}, '', '/apps/summary/settings/scaling');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await tab.waitForFunction(() => document.getElementById('scaling-replicas').value === '4');
+    assert.equal(await tab.locator('#scaling-retry').isVisible(), false, 'previous app failure visible');
+    assert.equal(await retry.isVisible(), false, 'previous app retry visible');
+    await tab.close();
+    console.log('passed: resize retry belongs to the current app');
+  }
+
   // Navigate back while the app is still opening, then open a different
   // app. Finishing the first mount must not hide the second one.
   {

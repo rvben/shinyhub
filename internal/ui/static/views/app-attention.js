@@ -3,19 +3,13 @@
 // attention now, never routine stopped/hibernated state or a failed redeploy
 // whose previous release is still serving successfully without a repair fence.
 import { avatarView, renderAppAvatar } from './app-avatar.js';
+import { cardCapacity } from './app-card-facts.js';
 
 function successfulRelease(app) {
   return (Number(app.release_number) || 0) > 0
     || (Number(app.deploy_count) || 0) > 0
     || !!app.released_at
     || app.last_deployment_status === 'succeeded';
-}
-
-function readiness(app, live) {
-  if (!live || !Array.isArray(live.replicas)) return null;
-  const configured = Math.max(1, Number(app.replicas) || 1);
-  const ready = live.replicas.filter(replica => replica.status === 'running').length;
-  return { ready, configured };
 }
 
 function nameList(names) {
@@ -50,7 +44,7 @@ export function appAttention(app, live = null) {
   if (!app || app.deploying || (live && live.deploying)) return null;
 
   const status = (live && live.status) || app.status || '';
-  const capacity = readiness(app, live);
+  const capacity = Array.isArray(live?.replicas) ? cardCapacity(app, live) : null;
 
   if (app.deployment_repair_required) {
     return {
