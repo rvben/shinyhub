@@ -6,6 +6,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.27.0](https://github.com/rvben/shinyhub/compare/v0.26.9...v0.27.0) - 2026-12-14
+
+### Added
+
+- **appnav**: add favorites, recent apps and animated minimize to the switcher ([91cc355](https://github.com/rvben/shinyhub/commit/91cc3551fb3a4ddece1d3e7f09bbb7876d526f43))
+
+### Fixed
+
+- **dashboard**: show current capacity and clear stale controls across apps and sessions ([52e6ca0](https://github.com/rvben/shinyhub/commit/52e6ca0396b21bfaddb09ff8288f770e41926d49))
+- **appnav**: keep keyboard focus visible and prevent accidental reloads ([2c99204](https://github.com/rvben/shinyhub/commit/2c992044f802fd7f007f881cc2133b0c58603796))
+- **deploy**: keep workers offline until interrupted settings are repaired ([1aca976](https://github.com/rvben/shinyhub/commit/1aca97648676882e270091bd9801426103c46925))
+- **deploy**: reclaim rejected uploads before retrying quota checks ([ab7088a](https://github.com/rvben/shinyhub/commit/ab7088a5fe1e1c494dbfc4e8fdf4ac4d59886d38))
+- **deploy**: publish manifest group access with the serving version ([6cad547](https://github.com/rvben/shinyhub/commit/6cad547be323dbf807c74bd1747a61541341fe81))
+- **deploy**: keep stop-first workers private until promotion commits ([0cbbee6](https://github.com/rvben/shinyhub/commit/0cbbee6d41b274868606226941686c8d563d3d24))
+- **deploy**: restore runtime settings atomically after a failed deployment ([b111bc6](https://github.com/rvben/shinyhub/commit/b111bc69ea408db54a612ffa0b07ab1b070b253a))
+- **api**: commit app settings and resize requests atomically ([cd0b2b8](https://github.com/rvben/shinyhub/commit/cd0b2b8662564ded802e32cb13c504b1824cc932))
+- **api**: validate delayed settings changes against the latest app state ([05264c4](https://github.com/rvben/shinyhub/commit/05264c4f5a330dcca1abfde59090bf214ddbd8cd))
+- **metrics**: distinguish stale and incomplete readings from measured zeros ([64d3db0](https://github.com/rvben/shinyhub/commit/64d3db012d5127942a8bcb0fa095e0085a7ed3ac))
+- **cli**: keep every visible app in top during metrics outages ([a54da7c](https://github.com/rvben/shinyhub/commit/a54da7c49ce4806dbd69b067b3638d41ce228cdc))
+- **cli**: preserve plan details and clip wide text by terminal cells ([d96270b](https://github.com/rvben/shinyhub/commit/d96270bc96efe86d902914c2e86128f71f0e9a3c))
+- **build**: keep generated release files out of the Go VCS stamp ([540604e](https://github.com/rvben/shinyhub/commit/540604e36b3b24a382e723c6314bcc678a2e9f57))
+- **ui**: give narrow app cards a full title row and legible deploy action ([459a296](https://github.com/rvben/shinyhub/commit/459a2969642cfba12dc8e7f47313447e8329d6e4))
+- **test**: scope remote worker diagnostics and cleanup to one run ([f7e8000](https://github.com/rvben/shinyhub/commit/f7e8000af0892651ca57844103a93888c4d45e0e))
+- **db**: keep SQLite checkpoints from starving startup writes ([0977918](https://github.com/rvben/shinyhub/commit/0977918758a5d01c5c4375135ffc0227ca361035))
+- **scaling**: keep idle router heartbeats from waking parked workers ([181ed9c](https://github.com/rvben/shinyhub/commit/181ed9cee8e308ab55a4cd7a3ba2b447501a276f))
+- **scaling**: distinguish local requests before and after idle parking ([42a05eb](https://github.com/rvben/shinyhub/commit/42a05eb81f7c88b57a8b4aff6241552fd7380f4c))
+- **scaling**: restore raised warm replica minimums without traffic ([b95f946](https://github.com/rvben/shinyhub/commit/b95f946752fb3d2da44766eecbac0ec1944af713))
+- **dashboard**: ignore superseded app detail loads and tab changes ([f990f07](https://github.com/rvben/shinyhub/commit/f990f0729657e5e90440a7f7f25735249273d710))
+- **dashboard**: keep app actions scoped to the current session ([bc0ee2f](https://github.com/rvben/shinyhub/commit/bc0ee2f259edb87e03113603c2f97a99a0bf9d44))
+- **scaling**: recheck idle settings under the app lock ([8155ba9](https://github.com/rvben/shinyhub/commit/8155ba9f9942efe1b80479d1826de5f4f9ffff50))
+- **dashboard**: keep stale fleet and project reads out of new sessions ([8de7aaa](https://github.com/rvben/shinyhub/commit/8de7aaa03eb936c91441b2386d547aecc99f1185))
+- **scaling**: require a recorded drain before parking idle workers ([f845485](https://github.com/rvben/shinyhub/commit/f845485fb7f319e237ee14974fd783e67513abf5))
+- **dashboard**: show resize results before the next overview refresh ([cc5ef09](https://github.com/rvben/shinyhub/commit/cc5ef09c8d3557190012c86a1657d0751a90a296))
+- **autoscale**: recover interrupted drains without duplicating workers ([8a9f050](https://github.com/rvben/shinyhub/commit/8a9f0502b794c8a60d2744b3df0c355d5f02fcb6))
+- **resize**: require a recorded drain before stopping serving workers ([d221960](https://github.com/rvben/shinyhub/commit/d2219608710caabfa1ee05918334ecf1ae28aa34))
+- **resize**: recover interrupted manual shrinks after restart ([1957b2d](https://github.com/rvben/shinyhub/commit/1957b2d796adc11ab46aa8a7b49027a37b65c998))
+- **resize**: recover interrupted worker starts and allow retries ([66f724b](https://github.com/rvben/shinyhub/commit/66f724b03b829a47be858730c27fcd3634246f43))
+- **db**: preserve subsecond precision for SQLite deploy retries ([cd3a683](https://github.com/rvben/shinyhub/commit/cd3a683beac44ab94c35cd79a25af83fa825c2a5))
+- **dashboard**: surface failed resizes and retry the saved target ([9e229e2](https://github.com/rvben/shinyhub/commit/9e229e20d44de72df8b645be32c430efe8ee363f))
+- **resize**: recover manual pool changes after replica deletion fails ([de1ea2e](https://github.com/rvben/shinyhub/commit/de1ea2e570554175cac3f796fd7b0acfc91e912f))
+- **autoscale**: recover stopped workers after a failed scale-down ([84263ac](https://github.com/rvben/shinyhub/commit/84263ac5f078f80dd49ff76f23f731ab97947835))
+- **autoscale**: distinguish committed replica counts from audit targets ([6e690ef](https://github.com/rvben/shinyhub/commit/6e690ef5cd34ad451ce0cb095e3e10059d3cc26c))
+- **restart**: allow rolling restarts of prepared legacy bundles ([b4004a2](https://github.com/rvben/shinyhub/commit/b4004a2d4cf1dae0ec39af90f80a6e6ebbe63034))
+- **autoscale**: discard queued steps after policy changes or resizes ([158827b](https://github.com/rvben/shinyhub/commit/158827bdeead0684b3cb16337bbc5484c0b83a04))
+- **sqlite**: keep restores and setup on the configured database ([c26a780](https://github.com/rvben/shinyhub/commit/c26a780f6aade8e441e7deac56ba8d5ef7cd4e32))
+- **api**: keep release details stable across rolling restarts ([54eb3a4](https://github.com/rvben/shinyhub/commit/54eb3a427a69ad979dff1229e4a5a7906d64cd07))
+- **cli**: require a full response for data pull and bound error reads ([d397b78](https://github.com/rvben/shinyhub/commit/d397b785400e5d33909958ca7e24bb051faa4884))
+- **cli**: preserve files created during data pull ([8eebdaf](https://github.com/rvben/shinyhub/commit/8eebdaf539a5781befd608ee47841e6a0ebea312))
+- **autoscale**: discard queued steps after opt-out or app replacement ([a552092](https://github.com/rvben/shinyhub/commit/a552092b2ba25319856428f943f1ad102fcfb2b2))
+- **autoscale**: start cooldowns when capacity changes ([8a0ac0c](https://github.com/rvben/shinyhub/commit/8a0ac0c6a933462596bf2d56775b8f10bf5ab2aa))
+- **api**: match batch metrics visibility to the app catalog ([d83a670](https://github.com/rvben/shinyhub/commit/d83a670aa9a14dc2ff09c94154b2aa794fc33448))
+- **ui**: let slow metrics polls finish before polling again ([ace25cc](https://github.com/rvben/shinyhub/commit/ace25cc35f5ea46c1e70c2904edb8ece62efa86a))
+- **backup**: reject incomplete sources and unsafe archive destinations ([9d4c6e6](https://github.com/rvben/shinyhub/commit/9d4c6e6ef2aa831dd1b0848a04300c8c0b1ac4f7))
+
+### Performance
+
+- **cli**: reduce allocations when repainting fleet progress ([2d879a9](https://github.com/rvben/shinyhub/commit/2d879a983301dd74e7a71858090125d661dc8644))
+- **ui**: compress embedded dashboard assets in release builds ([540f921](https://github.com/rvben/shinyhub/commit/540f9212847f3798c9169c44a631481edd770ff6))
+- **db**: index bundle releases and deployment repair candidates ([62c1d22](https://github.com/rvben/shinyhub/commit/62c1d22fb48acd882499a7588a293a082b9896d4))
+- **api**: batch dashboard worker policy and replica reads ([f573ce7](https://github.com/rvben/shinyhub/commit/f573ce7dd7886c958367598fbea8d5e2c0ce1c15))
+
 ## [0.26.9](https://github.com/rvben/shinyhub/compare/v0.26.8...v0.26.9) - 2026-12-11
 
 ### Added
