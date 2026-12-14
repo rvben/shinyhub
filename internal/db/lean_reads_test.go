@@ -1,6 +1,8 @@
 package db_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -235,6 +237,46 @@ func TestServingWorkerIsolationMatchesTwoReadResolver(t *testing.T) {
 	mustExec(t, s, "UPDATE apps SET active_deployment_id = NULL WHERE id = ?", app.ID)
 	mustExec(t, s, "UPDATE deployments SET serving_activation_id = 1 WHERE id = ?", legacy.ID)
 	compare("newest succeeded row is a serving activation", "per_session")
+}
+
+func TestDeploymentBundleComparison(t *testing.T) {
+	s := mustOpenDB(t)
+	owner := mustCreateUser(t, s, "comparison-owner", "developer")
+	app := mustCreateApp(t, s, "comparison", owner.ID)
+	other := mustCreateApp(t, s, "comparison-other", owner.ID)
+	record := func(id int64, version, digest string) int64 {
+		t.Helper()
+		d := mustSucceed(t, s, id, version)
+		if err := s.SetDeploymentDigest(d.ID, digest); err != nil {
+			t.Fatal(err)
+		}
+		return d.ID
+	}
+	record(other.ID, "100", "sha256:repeat")
+	first := record(app.ID, "101", "sha256:repeat")
+	mustSucceed(t, s, app.ID, "102")
+	changed := record(app.ID, "103", "sha256:different")
+	record(app.ID, "104", "sha256:repeat")
+	mustFail(t, s, app.ID, "105")
+	for offset, want := range []int64{0, first, changed, 0, first} {
+		rows, total, err := s.ListDeploymentsBySlugPage(app.Slug, 1, offset)
+		if err != nil || len(rows) != 1 || total != 5 {
+			t.Fatalf("offset %d: total %d rows %d error %v", offset, total, len(rows), err)
+		}
+		data, err := json.Marshal(rows[0])
+		if err != nil || bytes.Contains(data, []byte("sha256:")) {
+			t.Fatalf("unexpected bundle metadata: %s (%v)", data, err)
+		}
+		var row struct {
+			First *int64 `json:"bundle_first_deployment_id"`
+		}
+		if err := json.Unmarshal(data, &row); err != nil {
+			t.Fatal(err)
+		}
+		if want == 0 && row.First != nil || want != 0 && (row.First == nil || *row.First != want) {
+			t.Fatalf("offset %d: expected first release deployment %d (0 means unavailable), got %s", offset, want, data)
+		}
+	}
 }
 
 // SQL pagination must cut the same rows, with the same release numbers, that

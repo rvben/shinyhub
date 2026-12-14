@@ -406,6 +406,7 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "release_number", Type: "integer", Desc: "Human-friendly v1/v2/… rank among succeeded deploys; null for failed/pending/blocked"},
 		{Name: "status", Type: "string", Desc: "pending, succeeded, failed, or blocked"},
 		{Name: "failure_reason", Type: "string", Desc: "Why a deployment failed or was blocked; empty for pending/succeeded"},
+		{Name: "bundle_first_deployment_id", Type: "integer", Desc: "First successful deployment of this bundle in this app. Null when the bundle identity is unknown or the attempt did not succeed."},
 		{Name: "created_at", Type: "string"},
 	}, EnvelopeFields: []fieldSpec{
 		{Name: "items", Type: "array"},

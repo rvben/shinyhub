@@ -11,7 +11,21 @@ export function capacityBanner(doc, envelope) {
   title.textContent = 'Update blocked by capacity';
   const body = doc.createElement('p');
   body.className = 'conn-banner-body';
-  body.textContent = `${update.reason}. Free or add capacity, then retry the deployment. This deployment will not retry automatically.`;
-  banner.append(title, body);
+  const reason = update.reason?.trim();
+  const advice = update.next_action?.trim() || 'Free or add capacity, then retry the deployment.';
+  const steps = advice.split('; ').filter(step => !reason?.endsWith(step));
+  const sentence = text => text[0].toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? '' : '.');
+  body.textContent = steps.filter(Boolean).map(sentence).join(' ');
+  const manual = doc.createElement('strong');
+  manual.textContent = 'This deployment will not retry automatically.';
+  body.append(' ', manual);
+  banner.append(title);
+  if (reason) {
+    const cause = doc.createElement('p');
+    cause.className = 'conn-banner-body';
+    cause.textContent = sentence(reason);
+    banner.append(cause);
+  }
+  banner.append(body);
   return banner;
 }

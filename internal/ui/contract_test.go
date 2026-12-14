@@ -3023,7 +3023,7 @@ func TestDataUploadWorksOnDeepLink(t *testing.T) {
 func TestDeploymentsMarkCurrent(t *testing.T) {
 	assertContains(t, "views/app-detail.js", "deploymentTimelineModels(rows)",
 		"the Deployments tab must derive the live deployment from status, not current_version")
-	assertContains(t, "views/deployment-row.js", "rows.findIndex(d => (d.status || 'succeeded') === 'succeeded')",
+	assertContains(t, "views/deployment-row.js", "rows.findIndex(d => d.status === 'succeeded')",
 		"the live deployment must be the newest succeeded one, so a failed latest attempt isn't mislabelled Current")
 	assertContains(t, "views/app-detail.js", "deployment-row-current",
 		"the current deployment row must be visually distinguished")
@@ -4374,20 +4374,17 @@ func TestDoubleSubmitGuardsOnDestructiveActions(t *testing.T) {
 	}
 }
 
-// TestRollbackFailureUsesToastNotAlert guards UX-9: a failed rollback (network
-// error or a non-OK response) used window.alert(), a blocking, unstyled
-// browser dialog inconsistent with every other error surface in the
-// dashboard. It must report through the same accessible flashToast used
-// elsewhere, which app.js exposes on ctx for exactly this purpose.
-func TestRollbackFailureUsesToastNotAlert(t *testing.T) {
-	assertContains(t, "app.js", "flashToast,",
-		"app.js must expose flashToast on the ctx object passed to mountAppDetail so app-detail.js can report failures without window.alert()")
+// Rollback errors persist alongside history. A transient toast can disappear
+// while an operator is checking which release is serving.
+func TestRollbackFailureUsesInlineAlert(t *testing.T) {
 	assertNotContains(t, "views/app-detail.js", "alert(",
-		"app-detail.js must not use window.alert() for rollback failures; use ctx.flashToast so failures match the rest of the dashboard's error UI")
-	assertContains(t, "views/app-detail.js", "ctx.flashToast('Could not confirm rollback. Refresh history before trying again.', 'error')",
-		"a network failure during rollback must be reported via ctx.flashToast, not a blocking alert()")
-	assertContains(t, "views/app-detail.js", "ctx.flashToast(msg, 'error')",
-		"a non-OK rollback response must be reported via ctx.flashToast, not a blocking alert()")
+		"rollback errors must never block the browser")
+	assertContains(t, "views/app-detail.js", `class="rollback-error error" role="alert" tabindex="-1"`,
+		"rollback errors need an announced, focusable destination")
+	assertContains(t, "views/app-detail.js", "showRollbackError('Could not confirm rollback. Refresh history before trying again.')",
+		"a lost connection leaves the outcome unconfirmed")
+	assertContains(t, "views/app-detail.js", "showRollbackError(msg)",
+		"a rejected rollback stays visible after the history refresh")
 }
 
 // The grid grouping decision lives in a unit-tested module, and app.js only

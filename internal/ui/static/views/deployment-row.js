@@ -44,7 +44,7 @@ export function deploymentTimeModel(value, now = Date.now()) {
 // *succeeded* deployment — you can't roll back to a failed or in-flight bundle.
 export function deploymentRowModel(d, { isCurrent = false, now = Date.now() } = {}) {
   const version = String(d.version);
-  const status = d.status || 'succeeded';
+  const status = d.status || 'unknown';
   const releaseNumber = status === 'succeeded' && typeof d.release_number === 'number' ? d.release_number : null;
   const created = d.created_at ? new Date(d.created_at) : null;
   const createdValid = created && Number.isFinite(created.getTime());
@@ -55,7 +55,9 @@ export function deploymentRowModel(d, { isCurrent = false, now = Date.now() } = 
     status,
     releaseNumber,
     releaseLabel: releaseNumber != null ? `v${releaseNumber}` : '',
-    failureReason: d.failure_reason || '',
+    failureReason: status === 'blocked'
+      ? (d.failure_reason || '').replace(/^capacity-blocked\/[^:]+: /, '')
+      : d.failure_reason || '',
     isCurrent,
     canRollback: status === 'succeeded' && !isCurrent,
     time: deploymentTimeModel(d.created_at, now),
@@ -188,7 +190,7 @@ export function provenanceModel(raw) {
 // marking would badge the wrong row. Rows arrive newest-first (id DESC), matching
 // the server's release ranking.
 export function deploymentListModels(rows, now = Date.now()) {
-  const liveIdx = rows.findIndex(d => (d.status || 'succeeded') === 'succeeded');
+  const liveIdx = rows.findIndex(d => d.status === 'succeeded');
   return rows.map((d, i) =>
     deploymentRowModel(d, { isCurrent: i === liveIdx, now }),
   );

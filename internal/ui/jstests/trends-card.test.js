@@ -341,3 +341,30 @@ test('pointer inspection links all charts and returns to the latest values when 
   canvas.dispatchEvent(new document.defaultView.Event('pointerleave'));
   assert.equal(canvas.getAttribute('aria-valuenow'),'2');assert.equal(card.querySelector('.trend-value').textContent,'0.125 cores');
 });
+
+test('inspect peak jumps all four charts to the most recent highest measured value', () => {
+  const d = doc();
+  const h = fullHistory();
+  h.series.cpu = [140, 140, null];
+  const card = renderTrendsCard(d, h, 2);
+  d.body.append(card);
+  const peak = card.querySelector('[data-metric="cpu"] .trend-peak');
+  assert.match(peak.textContent, /Peak 1.4 cores/);
+  peak.click();
+  assert.equal(card.dataset.inspectTimestamp, '2');
+  assert.match(card.querySelector('[data-metric="memory"] .trend-value').textContent, /150 MB/);
+  assert.equal(d.activeElement, card.querySelector('[data-history-chart="cpu"]'));
+  card.querySelector('.trends-latest').click();
+  assert.equal(card.querySelector('[data-metric="cpu"] .trend-value').textContent, 'No sample');
+  d.defaultView.close();
+});
+
+test('inspect peak distinguishes unmeasured, invalid, flat and zero samples', () => {
+  const h = fullHistory();
+  h.series.cpu = [null, '', false];
+  h.series.sessions = [0, 0, 0];
+  const card = renderTrendsCard(doc(), h);
+  assert.equal(card.querySelector('[data-metric="cpu"] .trend-value').textContent, 'No sample');
+  assert.equal(card.querySelector('[data-metric="cpu"] .trend-peak'), null);
+  assert.match(card.querySelector('[data-metric="sessions"] .trend-range').textContent, /Steady at 0/);
+});

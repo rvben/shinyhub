@@ -3,6 +3,30 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {createOverviewActivity, overviewActivityRows} from '../static/views/app-overview-activity.js';
 
+import {capacityBanner} from '../static/views/capacity-banner.js';
+
+test('a capacity block is labelled consistently and shows a readable cause', async () => {
+  const h = harness(async () => response([{...release, status:'blocked', failure_reason:'capacity-blocked/cpu: CPU pressure'}]), false);
+  try {
+    await flush();
+    assert.equal(h.panel.querySelector('.app-activity-outcome').textContent, 'Blocked');
+    assert.match(h.panel.textContent, /CPU pressure/);
+    assert.doesNotMatch(h.panel.textContent, /capacity-blocked/);
+  } finally { h.close(); }
+});
+
+test('blocked updates use the server recovery advice and explain manual retry', () => {
+  const doc = new JSDOM('').window.document;
+  for (const action of ['retry after pressure clears', 'increase server.update_capacity.max_surge_replicas']) {
+    const banner = capacityBanner(doc, {update_status:{state:'blocked_capacity', reason:'No room', next_action:action}});
+    assert.ok(banner.textContent.toLowerCase().includes(action));
+    assert.match(banner.textContent, /will not retry automatically/);
+    assert.doesNotMatch(banner.textContent, /Free or add capacity/);
+  }
+  assert.doesNotMatch(capacityBanner(doc, {update_status:{state:'blocked_capacity'}}).textContent, /undefined/);
+  doc.defaultView.close();
+});
+
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 const response = (items, status = 200) => ({ok:status === 200, status, json:async () => ({items})});
 const release = {id:1, release_number:2, status:'succeeded', created_at:'2026-11-03T10:00:00Z'};

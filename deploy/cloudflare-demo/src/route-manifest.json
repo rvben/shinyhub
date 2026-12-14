@@ -804,6 +804,7 @@
     "views/project-detail.js",
     "views/project-edit-body.js",
     "views/project-groups.js",
+    "views/release-comparison.js",
     "views/release-strip.js",
     "views/render-pacing.js",
     "views/render-window.js",

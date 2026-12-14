@@ -900,6 +900,24 @@ test('a failed redeploy explains that the previous release is still available', 
   } finally { h.restore(); }
 });
 
+test('a blocked update identifies the serving release separately and links to capacity guidance', async () => {
+  const app = { ...CRASHED_APP, status: 'running', deploy_count: 2, last_deployment_status: 'blocked' };
+  const h = await mountDetail({ app, detailEnvelope: () => ({ ...envelopeFor(app),
+    update_status: { state: 'blocked_capacity', reason: 'Waiting for draining predecessors' } }) });
+  try {
+    assert.match(h.doc.querySelector('#overview-health-title').textContent, /blocked/i);
+    assert.match(h.doc.querySelector('#overview-health-detail').textContent, /still serving/);
+    const action = h.doc.querySelector('#overview-health-action');
+    assert.equal(action.hidden, false);
+    assert.equal(action.getAttribute('href'), '#overview-alerts');
+    assert.ok(h.doc.querySelector('#overview-alerts .capacity-banner'));
+    await h.mounted.update({ slug: app.slug, tab: 'deployments' });
+    assert.equal(action.getAttribute('href'), `/apps/${app.slug}`);
+    await h.mounted.update({ slug: app.slug, tab: 'overview' });
+    assert.ok(h.doc.querySelector('#overview-alerts .capacity-banner'), 'capacity guidance survives a tab round trip');
+  } finally { h.restore(); }
+});
+
 test('crash recovery shows the actual error once and respects management permission', async () => {
   for (const canManage of [true, false]) {
     const app = { ...CRASHED_APP, status: 'crashed', deploy_count: 2, last_error: '<script>failure</script>' };
@@ -1039,7 +1057,7 @@ const DEPLOYMENT_HISTORY = [
   { id: 2, version: 'current-bundle', release_number: 2, status: 'succeeded', created_at: '2026-10-31T12:00:00Z' },
   { id: 1, version: 'old-bundle', release_number: 1, status: 'succeeded', created_at: '2026-10-30T12:00:00Z' },
 ];
-const deploymentResponse = body => ({ ok: true, status: 200, json: async () => body });
+const deploymentResponse = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
 const HISTORY_APP = { ...CRASHED_APP, status: 'running', deploy_count: 2 };
 
 async function deploymentHarness({ history = DEPLOYMENT_HISTORY, handle, ...options } = {}) {
@@ -1051,6 +1069,45 @@ async function deploymentHarness({ history = DEPLOYMENT_HISTORY, handle, ...opti
     } });
 }
 
+test('compare releases skips failed attempts and does not replay a rollback', async () => {
+  const history = [DEPLOYMENT_HISTORY[0], {...DEPLOYMENT_HISTORY[1], bundle_first_deployment_id:2},
+    {...DEPLOYMENT_HISTORY[2], bundle_first_deployment_id:1, provenance:{origin:{kind:'direct',channel:'cli',actor:'<img src=x>'}}}];
+  const h = await deploymentHarness({history, canManage:false});
+  try {
+    const compare = h.doc.querySelector('.release-compare');
+    assert.ok(compare);
+    assert.deepEqual([...compare.querySelectorAll('option')].map(el => el.value), ['1']);
+    assert.match(compare.textContent, /Current.*v2/s);
+    assert.match(compare.textContent, /Different bundle/);
+    assert.match(compare.textContent, /<img src=x>/);
+    assert.equal(compare.querySelector('img'), null);
+    assert.equal(h.doc.querySelector('.rollback-btn'), null);
+    assert.match(h.doc.querySelector('.deployment-impact').textContent, /v2 remains current/);
+  } finally { h.mounted.unmount(); h.restore(); }
+});
+
+test('compare releases preserves an explicit selection after a refresh and distinguishes an unknown bundle', async () => {
+  let history = [{...DEPLOYMENT_HISTORY[1], id:4, release_number:3, bundle_first_deployment_id:1, restored_from_release_number:1},
+    DEPLOYMENT_HISTORY[1], {...DEPLOYMENT_HISTORY[2], bundle_first_deployment_id:1}];
+  const h = await deploymentHarness({handle: path => path.includes('/deployments') ? deploymentResponse({items:history}) : undefined});
+  try {
+    const compare = h.doc.querySelector('.release-compare');
+    compare.open = true;
+    const select = compare.querySelector('select');
+    assert.match(compare.textContent, /Bundle comparison unavailable/);
+    select.value = '1';
+    select.dispatchEvent(new h.window.Event('change'));
+    assert.match(compare.textContent, /Same bundle/);
+    assert.match(compare.textContent, /Restored from v1/);
+    history = [DEPLOYMENT_HISTORY[0], ...history];
+    h.doc.querySelector('#detail-deployments-refresh').click();
+    await flush();
+    assert.equal(compare.open, true);
+    assert.equal(compare.querySelector('select').value, '1');
+    assert.equal(h.calls.some(path => path.endsWith('/rollback')), false);
+  } finally { h.mounted.unmount(); h.restore(); }
+});
+
 test('deployment history separates failed attempts from the current release and exposes exact timestamps', async () => {
   const h = await deploymentHarness();
   try {
@@ -1058,7 +1115,8 @@ test('deployment history separates failed attempts from the current release and 
     assert.equal(rows.length, 3);
     assert.equal(rows[0].querySelector('.deployment-failure-reason').textContent, 'Dependency installation failed');
     assert.equal(rows[0].querySelector('.deployment-number').textContent, '');
-    assert.equal(rows[0].querySelector('a').getAttribute('href'), '/apps/crash-app/logs');
+    assert.equal(rows[0].querySelector('a').getAttribute('href'), '/apps/crash-app/logs?deployment_id=3');
+    assert.equal(rows[0].querySelector('a').textContent, 'Attempt logs');
     assert.equal(rows[1].querySelector('.deployment-current-badge').textContent, 'Current');
     assert.equal(rows[1].querySelector('button'), null);
     assert.equal(rows[2].querySelector('button').getAttribute('aria-label'), 'Roll back to v1');
@@ -1136,6 +1194,48 @@ test('rollback names the release, locks competing actions, and stays on history 
     assert.equal(h.doc.querySelector('#detail-deploy-new').disabled, false);
     assert.equal(toasts[0][1], 'warning');
     assert.equal(h.calls.filter(path => path === '/api/apps/crash-app').length, 2, 'header metadata must be refreshed too');
+  } finally { h.mounted.unmount(); h.restore(); }
+});
+
+test('a rejected rollback remains visible above refreshed history without a stale warning or replay', async () => {
+  let posts = 0;
+  const h = await deploymentHarness({ handle: path => {
+    if (path.endsWith('/rollback')) { posts++; return Promise.resolve(deploymentResponse({ error: 'Bundle missing' }, 409)); }
+  } });
+  try {
+    h.window.confirm = () => true;
+    h.doc.querySelector('.rollback-btn').click();
+    await flush(); await flush();
+    const error = h.doc.querySelector('#detail-deployments-error');
+    assert.equal(error.hidden, false);
+    assert.match(error.textContent, /Bundle missing/);
+    assert.doesNotMatch(error.textContent, /last loaded history/);
+    assert.ok(error.compareDocumentPosition(h.doc.querySelector('#detail-deployments-list')) & h.window.Node.DOCUMENT_POSITION_FOLLOWING);
+    const retry = error.querySelector('button');
+    assert.equal(retry.textContent, 'Refresh history');
+    retry.click(); await flush();
+    assert.equal(error.hidden, true);
+    assert.equal(posts, 1);
+  } finally { h.mounted.unmount(); h.restore(); }
+});
+
+test('rollback errors take focus when the refresh replaces the initiating row', async () => {
+  let history = DEPLOYMENT_HISTORY;
+  const h = await deploymentHarness({ handle: path => {
+    if (path.includes('/deployments')) return Promise.resolve(deploymentResponse({ items: history }));
+    if (path.endsWith('/rollback')) {
+      history = [{ ...DEPLOYMENT_HISTORY[0], id: 4 }, ...history];
+      return Promise.resolve(deploymentResponse({ error: 'Bundle missing' }, 409));
+    }
+  } });
+  try {
+    h.window.confirm = () => true;
+    const origin = h.doc.querySelector('.rollback-btn');
+    origin.focus();
+    origin.click();
+    await flush(); await flush();
+    assert.equal(origin.isConnected, false);
+    assert.ok(h.doc.activeElement.matches('.rollback-error'), h.doc.activeElement.className);
   } finally { h.mounted.unmount(); h.restore(); }
 });
 
@@ -1398,7 +1498,8 @@ test('history without management permission has no empty Actions definition', as
       }
     }
     assert.equal(h.doc.querySelectorAll('.rollback-btn').length, 0);
-    assert.equal(h.doc.querySelectorAll('.deployment-action').length, 2, 'only the visual heading and failed-attempt log action remain');
+    assert.equal(h.doc.querySelectorAll('.deployment-action').length, 1, 'only the visual heading remains');
+    assert.equal(h.doc.querySelector('.deployment-logs-link'), null);
   } finally { h.mounted.unmount(); h.restore(); }
 });
 
@@ -1471,6 +1572,17 @@ test('a background history refresh preserves keyboard inspection and the selecte
     await flush();await flush();
     assert.equal(h.doc.querySelector('.trends-card').dataset.inspectActive,'false','refresh does not restart inspection after returning to latest');
     assert.equal(h.doc.activeElement,h.doc.querySelector('[data-history-chart="memory"]'));
+    const peak = '.trend-row[data-metric="memory"] .trend-peak';
+    h.doc.querySelector(peak).focus();
+    Date.now=()=>realNow()+124000;
+    h.route.onLiveMetrics(app.slug,{status:'running',replicas:[{status:'running'}]});
+    await flush();await flush();
+    assert.equal(h.doc.activeElement,h.doc.querySelector(peak),'retain peak focus on refresh');
+    history.series.rss = [300,300,300];
+    Date.now=()=>realNow()+155000;
+    h.route.onLiveMetrics(app.slug,{status:'running',replicas:[{status:'running'}]});
+    await flush();await flush();
+    assert.equal(h.doc.activeElement,h.doc.querySelector('[data-history-chart="memory"]'),'steady readings return focus to chart');
   } finally {Date.now=realNow;h.mounted.unmount();h.restore();}
 });
 

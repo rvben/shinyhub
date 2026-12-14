@@ -1331,6 +1331,104 @@ test('a paused live run can still resume after its final output is retained', as
   assert.equal(pause.disabled, true);
 });
 
+const failedRun = {
+  source_id: 'cf7c169b-cba3-4f69-be71-6b397f4c6756', run_id: 'cf7c169b-cba3-4f69-be71-6b397f4c6756',
+  replica: 1, deployment_id: 42, current: false, status: 'crashed', has_log: true,
+};
+
+function scopedLogs(t, discover, query = 'deployment_id=42') {
+  const dom = new JSDOM('<section id="panel"></section>', {
+    url: 'https://shinyhub.test/apps/demo/logs?' + query, pretendToBeVisual: true,
+  });
+  const panel = dom.window.document.querySelector('#panel');
+  const calls = [];
+  const cleanup = createLogsViewer({
+    panel, app: { slug: 'demo' }, refreshEveryMs: 60000,
+    initialSources: [{ replica: 1, current: true, status: 'running' }],
+    EventSourceClass: class { constructor(url) { calls.push(url); } close() {} },
+    api: async url => {
+      calls.push(url);
+      if (url.includes('/sources')) return {ok: true, json: async () => ({sources: discover()})};
+      return {ok: true, text: async () => url.includes('run=' + failedRun.run_id) ? 'candidate failed\n' : '200 OK\n'};
+    },
+  });
+  t.after(() => { cleanup(); dom.window.close(); });
+  return {panel, calls, window: dom.window};
+}
+
+test('attempt logs prefer a crash to a later stopped sibling and respect explicit selection', async t => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const runs = [{ ...failedRun, replica: 0, status: 'stopped', source_id: id, run_id: id }, failedRun];
+  for (const selected of [null, id]) {
+    const { panel } = scopedLogs(t, () => runs, selected ? 'deployment_id=42&log_source=' + selected : undefined);
+    await waitUntil(() => panel.querySelector('.log-entry-message'));
+    assert.equal(panel.querySelector('#logs-source').value, selected || failedRun.run_id);
+  }
+});
+
+test('attempt logs use the failed run of a reused replica and keep the deployment scope', async t => {
+  const {panel, calls, window} = scopedLogs(t, () => [failedRun]);
+  await waitUntil(() => panel.querySelector('.log-entry-message'));
+  assert.deepEqual(calls, [
+    '/api/apps/demo/logs/sources?deployment_id=42',
+    '/api/apps/demo/logs?replica=1&run=' + failedRun.run_id + '&tail=200&follow=false',
+  ]);
+  assert.match(panel.querySelector('.observability-scope').textContent, /attempt #42/i);
+  assert.equal(panel.querySelector('.observability-scope a').getAttribute('href'), '/apps/demo/logs');
+  assert.match(window.location.search, /deployment_id=42/);
+  assert.doesNotMatch(panel.textContent, /no live instances/i);
+  assert.equal(panel.querySelector('.logs-live-actions').hidden, true);
+  assert.doesNotMatch(panel.querySelector('#logs-source').textContent, /current replicas/i);
+  assert.match(panel.querySelector('#detail-logs-body').textContent, /candidate failed/);
+});
+
+test('attempt logs reject ignored filters, mutable sources and unavailable discovery without opening the live replica', async t => {
+  for (const discover of [
+    () => [{...failedRun, deployment_id: 41}],
+    () => [{...failedRun, current: true, status: 'running'}],
+    () => [{...failedRun, run_id: undefined}],
+    () => { throw new Error('offline'); },
+  ]) {
+    const {panel, calls} = scopedLogs(t, discover);
+    await waitUntil(() => panel.querySelector('.logs-status-text').textContent !== 'Discovering log sources…');
+    assert.deepEqual(calls, ['/api/apps/demo/logs/sources?deployment_id=42']);
+    assert.equal(panel.querySelector('#logs-error').hidden, false);
+    assert.equal(panel.querySelector('#logs-download').disabled, true);
+  }
+});
+
+test('attempt logs distinguish an empty history from failure and retry within the same scope', async t => {
+  let failed = true;
+  const {panel, calls} = scopedLogs(t, () => {
+    if (failed) throw new Error('offline');
+    return [];
+  });
+  await waitUntil(() => !panel.querySelector('#logs-error').hidden);
+  failed = false;
+  panel.querySelector('#logs-retry').click();
+  await waitUntil(() => !panel.querySelector('#logs-retry').disabled);
+  assert.deepEqual(calls, Array(2).fill('/api/apps/demo/logs/sources?deployment_id=42'));
+  assert.equal(panel.querySelector('#logs-error').hidden, true);
+  await waitUntil(() => /No retained log sources/.test(panel.querySelector('#detail-logs-body').textContent));
+});
+
+test('invalid or ambiguous deployment links never widen discovery to the entire app', t => {
+  for (const id of ['', '0', '-1', '1.2', '1e3', '9007199254740992', '42&deployment_id=43', '42&development_session_id=' + 'a'.repeat(32)]) {
+    const {panel, calls} = scopedLogs(t, () => [], 'deployment_id=' + id);
+    assert.deepEqual(calls, []);
+    assert.match(panel.textContent, /invalid deployment/i);
+    assert.equal(panel.querySelector('.observability-scope a').getAttribute('href'), '/apps/demo/logs');
+  }
+});
+
+test('remote development keeps its own log scope', async t => {
+  const query = 'development_session_id=' + 'a'.repeat(32);
+  const {panel, calls} = scopedLogs(t, () => [], query);
+  await waitUntil(() => panel.querySelector('#logs-source').disabled);
+  assert.deepEqual(calls, ['/api/apps/demo/logs/sources?' + query]);
+  assert.match(panel.querySelector('.observability-scope').textContent, /remote development session/);
+});
+
 test('failed discovery stays an error and Retry recovers without a page reload', async (t) => {
   const dom = new JSDOM('<section id="panel"></section>', { url: 'https://shinyhub.test/apps/demo/logs', pretendToBeVisual: true });
   const panel = dom.window.document.querySelector('#panel');

@@ -274,18 +274,24 @@ export function createLogsViewer({
 }) {
   const doc = panel.ownerDocument;
   const win = doc.defaultView || globalThis;
-  let developmentSessionID = '';
-  try {
-    const candidate = new URLSearchParams(win.location && win.location.search || '').get('development_session_id') || '';
-    if (/^[a-f0-9]{32}$/.test(candidate)) developmentSessionID = candidate;
-  } catch { /* location is optional in embedded/test contexts */ }
+  const params = new URLSearchParams(win.location?.search);
+  const session = params.get('development_session_id');
+  const developmentSessionID = /^[a-f0-9]{32}$/.test(session) ? session : '';
+  const attempt = params.get('deployment_id');
+  const deploymentID = attempt === null ? null : Number(attempt);
+  const allLogs = `<a href="/apps/${encodeURIComponent(app.slug)}/logs" data-nav>Show all logs</a>`;
+  if (attempt !== null && (!/^[1-9]\d*$/.test(attempt) || !Number.isSafeInteger(deploymentID)
+    || params.getAll('deployment_id').length !== 1 || session !== null)) {
+    panel.innerHTML = `<h2>Logs</h2><div class="observability-scope" role="alert">
+      <span>Invalid deployment link. Open the attempt from Deployments.</span>${allLogs}</div>`;
+    return () => {};
+  }
+  const scope = deploymentID ? `Deployment attempt #${deploymentID}`
+    : developmentSessionID ? 'Showing logs from one remote development session.' : '';
   panel.innerHTML = `
     <div class="logs-workspace">
       <header class="app-tab-heading"><h2>Logs</h2></header>
-      ${developmentSessionID ? `<div class="observability-scope" role="status">
-        <span>Showing logs from one remote development session.</span>
-        <a href="/apps/${encodeURIComponent(app.slug)}/logs" data-nav>Show all logs</a>
-      </div>` : ''}
+      ${scope ? `<div class="observability-scope" role="status"><span>${scope}</span>${allLogs}</div>` : ''}
       <div class="logs-toolbar" aria-label="Log controls">
         <div class="logs-toolbar-fields">
           <label class="logs-field">
@@ -312,7 +318,7 @@ export function createLogsViewer({
           </div>
         </div>
         <div class="logs-pane-actions">
-          <div class="logs-live-actions">
+          <div class="logs-live-actions"${deploymentID ? " hidden" : ""}>
             <button id="logs-jump" type="button" class="logs-jump btn-row" hidden>Jump to latest</button>
             <button id="logs-pause" type="button" class="btn-row" aria-pressed="false">Pause live</button>
           </div>
@@ -355,7 +361,8 @@ export function createLogsViewer({
   const feedback = panel.querySelector('#logs-feedback');
   const workspace = panel.querySelector('.logs-workspace');
 
-  let sources = normalizeLogSources(initialSources);
+  // The app envelope describes serving replicas, never a failed attempt.
+  let sources = deploymentID ? [] : normalizeLogSources(initialSources);
   let selected = 'all';
   let entries = [];
   let trimmed = 0;
@@ -426,12 +433,9 @@ export function createLogsViewer({
   win.addEventListener('resize', scheduleLayout);
   scheduleLayout();
 
-  try {
-    const requested = new URLSearchParams(win.location && win.location.search || '').get('log_source');
-    if (requested === 'all') selected = requested;
-    else if (/^\d+$/.test(requested || '')) selected = `replica-${requested}`;
-    else if (/^[a-z0-9-]+$/.test(requested || '')) selected = requested;
-  } catch { /* non-browser test environment */ }
+  const requested = params.get('log_source');
+  if (/^\d+$/.test(requested || '')) selected = `replica-${requested}`;
+  else if (/^[a-z0-9-]+$/.test(requested || '')) selected = requested;
 
   function scopedSources() {
     if (selected === 'all') return sources.filter((source) => source.current);
@@ -746,7 +750,7 @@ export function createLogsViewer({
     const liveCount = currentSources.filter(isLiveLogSource).length;
     all.value = 'all';
     all.textContent = sources.length ? `All current replicas (${liveCount} live)` : 'No log sources';
-    const options = [all];
+    const options = deploymentID && sources.length ? [] : [all];
     for (const [label, grouped] of [
       ['Current runs', currentSources],
       ['Run history', sources.filter((source) => !source.current)],
@@ -763,7 +767,10 @@ export function createLogsViewer({
       options.push(group);
     }
     sourceSelect.replaceChildren(...options);
-    if (currentSources.length === 0 && sources.length > 0 && (prior === 'all' || !sources.some(source => source.source_id === prior))) selected = sources[0].source_id;
+    if (currentSources.length === 0 && sources.length > 0 && (prior === 'all' || !sources.some(source => source.source_id === prior))) {
+      const crashed = deploymentID && sources.find(source => source.status === 'crashed' && source.has_log);
+      selected = (crashed || sources[0]).source_id;
+    }
     else selected = prior === 'all' || sources.some((s) => s.source_id === prior) ? prior : 'all';
     sourceSelect.value = selected;
     sourceSelect.disabled = !sources.length;
@@ -824,7 +831,7 @@ export function createLogsViewer({
         : externalSources.length === scoped.length && scoped.length
         ? `${scoped.length === 1 ? titleCase(scoped[0].status) : `${scoped.length} external sources`} · logs retained in AWS`
         : scoped.length
-        ? `${scoped.length} retained source${scoped.length === 1 ? '' : 's'} · no live instances`
+        ? `${scoped.length} retained source${scoped.length === 1 ? '' : 's'}${deploymentID ? '' : ' · no live instances'}`
         : 'No retained log sources';
     } else if (availableTotal === 0) {
       statusText.textContent = `${live.length} live source${live.length === 1 ? '' : 's'} · application logs external`;
@@ -1282,10 +1289,12 @@ export function createLogsViewer({
       updateURL();
       if (markChanges) {
         resetScope();
-        const message = priorSelection === 'all'
+        const message = deploymentID
+          ? (sources.length ? 'Showing the latest retained run for this attempt' : 'No retained log sources for this attempt')
+          : priorSelection === 'all'
           ? 'No current replica runs; showing the latest retained run'
           : 'Selected log run is no longer retained; showing all current replicas';
-        addEntry({ kind: 'event', replica: null, line: message });
+        if (!deploymentID) addEntry({ kind: 'event', replica: null, line: message });
         announce(`${message}.`);
       }
     }
@@ -1341,12 +1350,21 @@ export function createLogsViewer({
   async function discoverSources(markChanges) {
     const wasUnavailable = discoveryFailed || discovering;
     try {
-      const query = developmentSessionID ? `?development_session_id=${encodeURIComponent(developmentSessionID)}` : '';
+      const query = deploymentID ? `?deployment_id=${deploymentID}`
+        : developmentSessionID ? `?development_session_id=${encodeURIComponent(developmentSessionID)}` : '';
       const resp = await api(`/api/apps/${encodeURIComponent(app.slug)}/logs/sources${query}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const payload = await resp.json();
       if (destroyed) return false;
       if (!Array.isArray(payload?.sources)) throw new Error('Invalid log sources');
+      // Older servers can ignore the filter and return another generation
+      // running in the same slot. Never fetch a mutable slot in this view.
+      if (deploymentID && payload.sources.some(source => source?.deployment_id !== deploymentID
+        || source.current !== false || source.legacy || typeof source.run_id !== 'string'
+        || !source.run_id.trim() || source.run_id === 'legacy'
+        || source.run_id !== source.source_id || !Number.isSafeInteger(source.replica) || source.replica < 0)) {
+        throw new Error('Unverified deployment log sources');
+      }
       discoveryFailed = false;
       discovering = false;
       reconcileSources(payload.sources, markChanges);

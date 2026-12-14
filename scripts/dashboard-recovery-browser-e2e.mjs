@@ -54,6 +54,83 @@ const server = createServer(async (request, response) => {
   response.setHeader('content-type', 'text/html; charset=utf-8');
   response.end(html);
 });
+async function checkOperatorRecovery() {
+  // Hold the first live tick until a keyboard user has focused the sleeping app.
+  const wake = await browser.newPage({ reducedMotion: 'reduce' });
+  const sleeping = { id: 8, name: 'Reports', slug: 'reports', deploy_count: 1, status: 'hibernated', can_manage: true };
+  await wake.route(origin + '/api/apps', route => route.fulfill({ json: { items: [sleeping] } }));
+  let resume;
+  const tick = new Promise(resolve => { resume = resolve; });
+  await wake.route('**/api/apps/metrics**', async route => {
+    await tick;
+    await route.fulfill({ json: { metrics: { reports: { status: 'running', replicas: [] } } } });
+  });
+  await wake.goto(origin + '/apps');
+  const link = wake.locator('#sidebar-apps a[data-app-slug="reports"]');
+  await link.waitFor({ state: 'attached' });
+  assert.equal(await link.getAttribute('aria-label'), 'Reports, Sleeping');
+  await link.focus();
+  assert.ok(await link.evaluate(el => el === document.activeElement));
+  resume();
+  await wake.locator('.app-card .badge[data-slug="reports"]').filter({ hasText: 'Running' }).waitFor({ timeout: 15000 });
+  assert.equal(await link.getAttribute('aria-label'), 'Reports, Running');
+  assert.equal(await link.locator('.sb-dot-running').getAttribute('title'), 'Running');
+  assert.ok(await link.evaluate(el => el === document.activeElement));
+  await wake.close();
+
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+  const app = { ...sleeping, status: 'running', replicas: 1 };
+  const last = Math.floor(Date.now() / 1000);
+  const ts = Array.from({ length: 31 }, (_, i) => last - 300 + 10 * i);
+  const readings = ts.map(() => 1);
+  await phone.route(origin + '/api/apps/reports', route => route.fulfill({ json: { app, can_manage: true } }));
+  await phone.route(origin + '/api/apps/reports/metrics/history', route => route.fulfill({ json: {
+    interval_seconds: 10, window_seconds: 300, generated_at: new Date().toISOString(),
+    series: { ts, cpu: readings, rss: readings, sessions: readings, instances: readings },
+  } }));
+  await phone.goto(origin + '/apps/reports');
+  const chart = phone.locator('.trend-canvas').last();
+  await chart.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  const bounds = await chart.boundingBox();
+  await phone.touchscreen.tap(bounds.x + bounds.width / 3, bounds.y + 5);
+  const readout = phone.locator('.trends-readout');
+  assert.match(await readout.innerText(), /At /);
+  const box = await readout.boundingBox();
+  const bar = await phone.locator('#mobile-topbar').boundingBox();
+  assert.ok(box.y >= bar.y + bar.height && box.y + box.height <= bounds.y, 'selected sample time and Latest must remain visible above the last chart');
+  await phone.locator('.trends-latest').tap();
+  assert.match(await readout.innerText(), /Latest sample/);
+  // A rollback and the following history read can fail independently.
+  const historyURL = origin + '/api/apps/reports/deployments?**';
+  const releases = [2, 1].map(id => ({ id, version: String(id), release_number: id, status: 'succeeded' }));
+  let unavailable = false;
+  await phone.route(historyURL, route => route.fulfill(unavailable
+    ? { status: 502, json: { error: 'History unavailable' } }
+    : { json: { items: releases } }));
+  await phone.route(origin + '/api/apps/reports/rollback', route => {
+    unavailable = true;
+    return route.fulfill({ json: {} });
+  });
+  await phone.goto(origin + '/apps/reports/deployments');
+  phone.once('dialog', dialog => dialog.accept());
+  await phone.locator('.rollback-btn').press('Enter');
+  const retry = phone.locator('#detail-deployments-retry');
+  await retry.waitFor();
+  assert.ok(await retry.evaluate(el => el === document.activeElement), 'failed history reload must focus the visible retry action');
+  unavailable = false;
+  await retry.press('Enter');
+  const refresh = phone.locator('#detail-deployments-refresh');
+  await refresh.waitFor();
+  await phone.locator('#detail-deployments-refresh:enabled').waitFor();
+  assert.ok(await refresh.evaluate(el => el === document.activeElement));
+  unavailable = true;
+  await refresh.press('Enter');
+  await retry.waitFor();
+  assert.ok(await retry.evaluate(el => el === document.activeElement));
+  await phone.close();
+  console.log('passed: live sidebar and phone chart inspection');
+}
+
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -94,6 +171,8 @@ try {
   const admin = { id: 2, username: 'admin', role: 'admin' };
   const viewer = { id: 3, username: 'viewer', role: 'viewer' };
   user = admin;
+  await checkOperatorRecovery();
+
   const renewal = await browser.newPage();
   await renewal.goto(origin + '/apps');
   const incident = renewal.locator('#fleet-health');

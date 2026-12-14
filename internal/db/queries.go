@@ -3253,7 +3253,8 @@ func (s *Store) ListDeploymentsBySlugPage(slug string, limit, offset int) ([]Dep
 	// release_number is the row's rank among the app's SUCCEEDED deployments by id
 	// (a human-friendly v1, v2, … shown instead of the epoch version); NULL for
 	// failed/pending rows so a failed attempt never consumes a release number.
-	// One window pass over the app's history computes every rank. A restore's
+	// Rank and group identical uploaded bundles before pagination. Use a
+	// deployment ID scoped to this app so the digest stays private. A restore's
 	// source can be a row outside that history, so its number is counted
 	// directly; only restore rows pay for that.
 	// Ordered by id DESC to match ListDeployments' authoritative live-history order
@@ -3261,13 +3262,17 @@ func (s *Store) ListDeploymentsBySlugPage(slug string, limit, offset int) ([]Dep
 	query := `
 		WITH history AS (
 			SELECT d.id,
-			       COUNT(CASE WHEN d.status = 'succeeded' THEN 1 END) OVER (ORDER BY d.id) AS succeeded_rank
+			       COUNT(CASE WHEN d.status = 'succeeded' THEN 1 END) OVER (ORDER BY d.id) AS succeeded_rank,
+			       CASE WHEN d.status = 'succeeded' AND d.content_digest <> ''
+			            THEN MIN(CASE WHEN d.status = 'succeeded' THEN d.id END)
+			                 OVER (PARTITION BY d.content_digest)
+			       END AS bundle_first_deployment_id
 			FROM deployments d
 			JOIN apps a ON a.id = d.app_id
 			WHERE a.slug = ? AND d.serving_activation_id IS NULL
 		)
 		SELECT d.id, d.version, d.status, d.failure_reason, d.created_at,
-		       CASE WHEN d.status = 'succeeded' THEN h.succeeded_rank END AS release_number,
+		       CASE WHEN d.status = 'succeeded' THEN h.succeeded_rank END AS release_number, h.bundle_first_deployment_id,
 		       d.restored_from_id,
 		       CASE WHEN d.restored_from_id IS NOT NULL THEN (
 		           SELECT COUNT(*) FROM deployments d3
@@ -3317,7 +3322,7 @@ func (s *Store) ListDeploymentsBySlugPage(slug string, limit, offset int) ([]Dep
 		var originCredentialType, originCredentialName, publisherName, publisherFingerprint string
 		var runID, fleetID, kind, raw sql.NullString
 		var runCreated sql.NullTime
-		if err := rows.Scan(&d.ID, &d.Version, &d.Status, &d.FailureReason, &d.CreatedAt, &release,
+		if err := rows.Scan(&d.ID, &d.Version, &d.Status, &d.FailureReason, &d.CreatedAt, &release, &d.BundleFirstDeploymentID,
 			&restoredID, &restoredRelease, &originKind, &originChannel, &developmentSessionID, &originUserID, &originActor,
 			&originCredentialID, &originCredentialType, &originCredentialName, &publisherName, &publisherFingerprint,
 			&developmentTarget, &developmentStatus, &developmentCreated, &developmentUpdated, &developmentEnded, &developmentExpires,
@@ -3396,6 +3401,7 @@ type DeploymentSummary struct {
 	// ReleaseNumber is the human-friendly v1/v2/… rank among the app's succeeded
 	// deployments; nil for failed/pending rows (a failed attempt has no release).
 	ReleaseNumber             *int64                `json:"release_number"`
+	BundleFirstDeploymentID   *int64                `json:"bundle_first_deployment_id"`
 	RestoredFromDeploymentID  *int64                `json:"restored_from_deployment_id,omitempty"`
 	RestoredFromReleaseNumber *int64                `json:"restored_from_release_number,omitempty"`
 	Provenance                *DeploymentProvenance `json:"provenance,omitempty"`

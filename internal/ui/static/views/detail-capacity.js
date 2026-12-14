@@ -66,12 +66,16 @@ export function renderDetailCapacity(doc, metrics, configured, autoscale, captur
       ? stats.metricsTransient ? stats.cpuContext : stats.running && !stats.metricsAvailable ? unavailableNote : '' : '';
   }
   write(doc, 'app-detail-capacity-label', stats.capacityLabel);
-  write(doc, 'app-detail-cpu-context', stats.cpuContext || (stats.running && !stats.metricsAvailable
+  const share = stats.cpuFraction === null ? null : stats.cpuFraction * 100;
+  const usage = share === null ? '' : `${share > 0 && share < 0.5 ? '<1' : Math.round(share)}% of capacity`;
+  const context = stats.cpuFraction !== null && metrics.cpu_capacity_cores !== metrics.cpu_host_cores
+    ? [usage, stats.cpuContext].filter(Boolean).join(' · ') : stats.cpuContext || usage;
+  write(doc, 'app-detail-cpu-context', context || (stats.running && !stats.metricsAvailable
     ? unavailableNote
     : stats.running && stats.cpu === '—' ? 'Waiting for a complete CPU sample.' : ''));
   const meter = doc.getElementById('app-detail-cpu-meter');
   meter.hidden = stats.cpuFraction === null;
-  updateCPUMeter(meter.querySelector('meter'), stats.cpuFraction, `${stats.cpu}, ${Math.round((stats.cpuFraction || 0) * 100)}% of CPU capacity`);
+  updateCPUMeter(meter.querySelector('meter'), stats.cpuFraction, usage ? `${stats.cpu}, ${usage}` : 'CPU capacity unavailable');
   const desired = doc.getElementById('app-detail-replica-desired');
   desired.textContent = stats.isElastic ? (stats.workerMax ? `${stats.workerMax} worker limit` : '') : `${stats.desiredCount} desired`;
   desired.hidden = stats.isElastic ? !stats.workerMax : stats.desiredCount === stats.runningCount;

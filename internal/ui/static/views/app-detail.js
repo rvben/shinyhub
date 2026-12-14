@@ -4,6 +4,7 @@ import { deployCommands } from '/static/views/deploy-commands.js';
 // the requested tab while keeping app identity and health consistent.
 import { makeFleetStateCard, renderFleetBadges } from '/static/views/fleet-ui.js';
 import { backendLabel, metricsText, reasonLabel } from '/static/views/replica-display.js';
+import { createReleaseComparison } from '/static/views/release-comparison.js';
 import { createOverviewActivity } from '/static/views/app-overview-activity.js';
 import { createDataViewer } from '/static/views/data-ui.js';
 import { createTracesViewer } from '/static/views/traces-ui.js';
@@ -693,11 +694,11 @@ function makeDeploymentRow(m, nested = false, app) {
     if (m.failureReason) b.title = m.failureReason;
     verCell.appendChild(b);
   } else if (m.status === 'blocked') {
-    const b = makeStatusBadge('deployment-pending-badge', 'Blocked');
+    const b = makeStatusBadge('deployment-pending-badge deployment-blocked-badge', 'Blocked');
     if (m.failureReason) b.title = m.failureReason;
     verCell.appendChild(b);
   } else if (m.status !== 'succeeded') {
-    verCell.appendChild(makeStatusBadge('deployment-pending-badge', 'Deploying'));
+    verCell.appendChild(makeStatusBadge('deployment-pending-badge', m.status === 'pending' ? 'Deploying' : 'Unknown'));
   }
   const whenCell = document.createElement('span');
   whenCell.className = 'deployment-when';
@@ -730,7 +731,7 @@ function makeDeploymentRow(m, nested = false, app) {
   if (sourceDetail.textContent) sourceCell.appendChild(sourceDetail);
   if (m.status === 'failed' || m.status === 'blocked') {
     const reason = document.createElement('span');
-    reason.className = 'deployment-failure-reason';
+    reason.className = 'deployment-failure-reason' + (m.status === 'blocked' ? ' deployment-blocked-reason' : '');
     reason.textContent = m.failureReason || (m.status === 'blocked' ? 'Deployment is blocked.' : 'No failure details were recorded.');
     sourceCell.appendChild(reason);
   }
@@ -746,12 +747,13 @@ function makeDeploymentRow(m, nested = false, app) {
     btn.setAttribute('aria-label', `Roll back to ${btn.dataset.release}`);
     btn.textContent = 'Roll back';
     actionCell.appendChild(btn);
-  } else if ((m.status === 'failed' || m.status === 'blocked') && app) {
+  } else if (m.status === 'failed' && m.id > 0 && app) {
     const logs = document.createElement('a');
-    logs.href = `/apps/${encodeURIComponent(app.slug)}/logs`;
+    logs.href = `/apps/${encodeURIComponent(app.slug)}/logs?deployment_id=${m.id}`;
     logs.dataset.nav = '';
     logs.className = 'deployment-logs-link';
-    logs.textContent = 'App logs';
+    logs.textContent = 'Attempt logs';
+    logs.setAttribute('aria-label', `Attempt logs for deployment #${m.id}`);
     actionCell.appendChild(logs);
   }
   // Definition pairs carry the same relationships on desktop, mobile and in
@@ -849,6 +851,11 @@ function renderDeployments(panel, app, ctx, onChanged) {
     </header>
     <p id="detail-deployments-status" class="deployment-status" role="status"></p>
     <p id="detail-deployments-announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+    <div id="detail-deployments-error" class="deployments-error" hidden>
+      <p class="rollback-error error" role="alert" tabindex="-1" hidden></p>
+      <p class="error" role="alert"></p>
+      <button type="button" class="btn-row" id="detail-deployments-retry">Refresh history</button>
+    </div>
     <ul id="detail-deployments-list" class="deployments-list" aria-label="Deployment history" hidden>
       <li class="deployments-head" aria-hidden="true">
         <span>Deployment</span><span>Source &amp; outcome</span><span>Started</span>
@@ -856,15 +863,14 @@ function renderDeployments(panel, app, ctx, onChanged) {
       </li>
     </ul>
     <p id="detail-deployments-empty" class="env-empty" hidden>${canManage ? 'No deployments yet. Deploy your first version to get started.' : 'No deployments yet. An app manager can deploy the first version.'}</p>
-    <div id="detail-deployments-error" class="deployments-error" hidden>
-      <p class="error" role="alert"></p>
-      <button type="button" class="btn-row" id="detail-deployments-retry">Retry</button>
-    </div>
     <button type="button" class="btn-row deployment-earlier" id="detail-deployments-earlier" hidden>Load earlier deployments</button>`;
   const list = panel.querySelector('#detail-deployments-list');
   const head = list.querySelector('.deployments-head');
+  const compareReleases = createReleaseComparison(panel);
   const empty = panel.querySelector('#detail-deployments-empty');
   const errWrap = panel.querySelector('#detail-deployments-error');
+  const rollbackError = errWrap.querySelector('.rollback-error');
+  const historyError = errWrap.querySelector('.error:not(.rollback-error)');
   const status = panel.querySelector('#detail-deployments-status');
   const announcement = panel.querySelector('#detail-deployments-announcement');
   const refresh = panel.querySelector('#detail-deployments-refresh');
@@ -873,8 +879,13 @@ function renderDeployments(panel, app, ctx, onChanged) {
   const deploy = panel.querySelector('#detail-deploy-new');
   deploy?.addEventListener('click', () => ctx.openDeployModal(app));
 
+  function historyControl() {
+    return errWrap.hidden ? refresh : retry;
+  }
+
   function syncControls() {
     refresh.disabled = loading || rollingBack;
+    refresh.hidden = !errWrap.hidden;
     retry.disabled = loading || rollingBack;
     earlier.disabled = loading || rollingBack;
     if (deploy) deploy.disabled = rollingBack || pending;
@@ -886,8 +897,14 @@ function renderDeployments(panel, app, ctx, onChanged) {
     status.hidden = !status.textContent;
   }
 
+  function showRollbackError(message) {
+    setText(rollbackError, message);
+    rollbackError.hidden = false;
+    errWrap.hidden = false;
+  }
+
   function showError(message) {
-    setText(errWrap.querySelector('.error'), message + (rows.length ? ' Showing the last loaded history.' : ''));
+    setText(historyError, message + (rows.length ? ' Showing the last loaded history.' : ''));
     errWrap.hidden = false;
   }
 
@@ -896,16 +913,28 @@ function renderDeployments(panel, app, ctx, onChanged) {
     if (next !== signature) {
       const focusID = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
       const openSessions = new Map([...list.querySelectorAll('details')].map(el => [el.dataset.sessionId, el.open]));
+      compareReleases(rows);
       list.replaceChildren(head);
       for (const item of deploymentTimelineModels(rows)) {
         list.appendChild(item.kind === 'development-session'
           ? makeDevelopmentSessionRow(item, app)
           : makeDeploymentRow(item.deployment, false, app));
       }
+      const latest = rows[0];
+      if (latest?.status === 'failed') {
+        const current = rows.find(row => row.status === 'succeeded');
+        const impact = document.createElement('p');
+        impact.className = 'deployment-impact';
+        const label = current?.release_number ? `v${current.release_number} remains current.` : 'This attempt did not create a release.';
+        impact.textContent = current?.release_number
+          ? `${label} Check the failed attempt before deploying again. A rollback would replace the current release.`
+          : label;
+        list.querySelector('.deployment-failure-reason')?.after(impact);
+      }
       list.querySelectorAll('details').forEach(el => {
         if (openSessions.has(el.dataset.sessionId)) el.open = openSessions.get(el.dataset.sessionId);
       });
-      if (!canManage) list.querySelectorAll('.rollback-btn').forEach(button => button.closest('.deployment-action').remove());
+      if (!canManage) list.querySelectorAll('.deployment-fields .deployment-action').forEach(action => action.remove());
       if (focusID) [...list.querySelectorAll('.rollback-btn')].find(btn => btn.dataset.id === focusID)?.focus();
       signature = next;
     }
@@ -920,7 +949,8 @@ function renderDeployments(panel, app, ctx, onChanged) {
     loading = true;
     if (manual) setText(announcement, '');
     empty.hidden = true;
-    errWrap.hidden = true;
+    setText(historyError, '');
+    errWrap.hidden = rollbackError.hidden;
     syncControls();
     try {
       // A refresh reloads every visible page so prepended releases cannot shift
@@ -949,6 +979,10 @@ function renderDeployments(panel, app, ctx, onChanged) {
         fresh.push(...page);
         if (!page.length) break;
       } while (fresh.length < target && fresh.length < nextTotal);
+      if (manual) {
+        rollbackError.hidden = true;
+        errWrap.hidden = true;
+      }
       rows = fresh;
       total = nextTotal;
       const wasPending = pending;
@@ -966,7 +1000,7 @@ function renderDeployments(panel, app, ctx, onChanged) {
         loading = false;
         syncControls();
         if (initiator && (document.activeElement === document.body || document.activeElement === initiator)) {
-          (initiator.isConnected && !initiator.hidden && !initiator.closest('[hidden]') ? initiator : refresh).focus();
+          (initiator.isConnected && !initiator.closest('[hidden]') ? initiator : historyControl()).focus();
         }
       }
     }
@@ -979,6 +1013,8 @@ function renderDeployments(panel, app, ctx, onChanged) {
     const release = btn.dataset.release;
     if (!window.confirm(`Roll back ${app.name} to ${release}?\n\nThis creates a new release from that bundle and restarts the app. Active sessions may be interrupted.`)) return;
     rollingBack = true;
+    rollbackError.hidden = true;
+    setText(historyError, '');
     errWrap.hidden = true;
     syncControls();
     try {
@@ -993,9 +1029,8 @@ function renderDeployments(panel, app, ctx, onChanged) {
       try { body = await resp.json(); } catch { /* response metadata is optional */ }
       if (!active()) return;
       if (!resp.ok) {
-        const msg = body?.error ? `Rollback failed: ${body.error}` : 'Rollback failed. Refresh history before trying again.';
-        showError(msg);
-        ctx.flashToast(msg, 'error');
+        const msg = body?.error ? `Rollback to ${release} failed: ${body.error}` : 'Rollback failed. Refresh history before trying again.';
+        showRollbackError(msg);
       } else {
         ctx.flashToast(body?.warning || `Rolled back to ${release}.`, body?.warning ? 'warning' : 'success');
       }
@@ -1004,18 +1039,19 @@ function renderDeployments(panel, app, ctx, onChanged) {
       await onChanged?.();
       if (!active()) return;
       rollingBack = false;
-      const rollbackError = !errWrap.hidden ? errWrap.querySelector('.error').textContent : '';
       await load();
-      if (active() && rollbackError) showError(rollbackError.replace(' Showing the last loaded history.', ''));
     } catch {
       if (!active()) return;
-      showError('Could not confirm rollback. Refresh history before trying again.');
-      ctx.flashToast('Could not confirm rollback. Refresh history before trying again.', 'error');
+      showRollbackError('Could not confirm rollback. Refresh history before trying again.');
     } finally {
       if (active()) {
         rollingBack = false;
         syncControls();
-        if (document.activeElement === document.body) refresh.focus();
+        // A refresh can replace the focused button with the same deployment's new row.
+        const focused = document.activeElement;
+        if (focused === document.body || (list.contains(focused) && focused.matches('.rollback-btn') && focused.dataset.id === btn.dataset.id)) {
+          (rollbackError.hidden ? historyControl() : rollbackError).focus();
+        }
       }
     }
   };
@@ -1189,14 +1225,15 @@ function renderOverview(panel, app, replicasStatus, envelope, ctx) {
 
 function syncOverviewSignals(panel, app, envelope, ctx) {
   const health = document.getElementById('overview-health');
-  if (!health || !panel.querySelector('#overview-alerts')) return;
+  const alerts = panel.querySelector('#overview-alerts');
+  if (!health || !alerts) return;
   const state = envelope || {};
   const key = JSON.stringify([app.status, app.last_error, state.fleet_state,
     state.connectivity, state.rejects_by_reason, state.update_status]);
-  if (panel.dataset.signalsKey === key) return;
-  panel.dataset.signalsKey = key;
+  // A tab change reuses the panel but replaces the alert nodes.
+  if (alerts.dataset.signalsKey === key) return;
+  alerts.dataset.signalsKey = key;
 
-  const alerts = panel.querySelector('#overview-alerts');
   alerts.replaceChildren();
   const connectivity = connectivityBanner(document, state);
   const capacity = capacityBanner(document, state);
@@ -1303,6 +1340,10 @@ function renderAppHealth(app, envelope, metrics, metricsStale, envelopeStale) {
     title = `Some ${processes} are not serving`;
     detail = `${ready} of ${replicas.length} ${processes} running. Inspect the process list below.`;
     action = [`Inspect ${processes}`, '#overview-replicas-list'];
+  } else if (status === 'running' && envelope?.update_status?.state === 'blocked_capacity') {
+    title = 'Update blocked by capacity';
+    detail = 'The previous release is still serving. Retry the deployment manually when capacity is available.';
+    action = ['Review capacity', '#overview-alerts'];
   } else if (status === 'running' && app.last_deployment_status === 'failed') {
     title = 'Latest deployment failed';
     detail = 'The previous release is still serving.';
@@ -1420,7 +1461,9 @@ function refreshTrends(slug, initiator = null) {
       }
       const previous = container.querySelector('.trends-card');
       const focusedLatest = document.activeElement === previous?.querySelector('.trends-latest');
+      const focusedPeak = previous?.contains(document.activeElement) && document.activeElement.matches('.trend-peak');
       const focusedChart = focusedLatest ? document.activeElement.dataset.returnChart
+        : focusedPeak ? document.activeElement.closest('.trend-row').dataset.metric
         : previous?.contains(document.activeElement)
           ? document.activeElement.closest('[data-history-chart]')?.dataset.historyChart : null;
       const selectedTime = previous?.dataset.inspectTimestamp;
@@ -1437,6 +1480,7 @@ function refreshTrends(slug, initiator = null) {
           else if (selectedIndex != null) card.inspectIndex?.(Number(selectedIndex));
         }
         if (focusedLatest) card.querySelector('.trends-latest')?.focus({preventScroll: true});
+        if (focusedPeak) chart?.closest('.trend-row').querySelector('.trend-peak')?.focus({preventScroll: true});
         if (!inspecting) card.finishInspection?.();
       }
       if (initiator) {

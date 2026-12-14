@@ -110,6 +110,21 @@ export function sidebarAppModel(app, currentPath, badgeFor) {
 // rebuild (app reload, status change) keeps what the user already expanded.
 const shownByContainer = new WeakMap();
 
+function paintSidebarStatus(link, dot, model) {
+  const { name, statusLabel, dotClass } = model;
+  const label = statusLabel ? `${name}, ${statusLabel}` : name;
+  if (link.getAttribute('aria-label') !== label) link.setAttribute('aria-label', label);
+  if (dot.className !== dotClass) dot.className = dotClass;
+  if (!statusLabel) dot.removeAttribute('title');
+  else if (dot.title !== statusLabel) dot.title = statusLabel;
+}
+
+// Update only the mounted row. Preserve focus, group expansion and pagination.
+export function syncSidebarStatus(container, app, badgeFor) {
+  const link = container?.querySelector(`a.sidebar-app[data-app-slug="${app.slug}"]`);
+  if (link) paintSidebarStatus(link, link.querySelector('.sb-dot'), sidebarAppModel(app, '', badgeFor));
+}
+
 // Render the grouped app list into container. The renderer OWNS the initial
 // active state (marked from currentPath) so a deep-link load highlights the
 // right row even when the list arrives after the route has mounted. Each group
@@ -164,15 +179,8 @@ export function renderSidebarApps(container, apps, currentPath, badgeFor, doc) {
       a.setAttribute('data-app-slug', m.slug);
       a.className = 'sidebar-app' + (m.active ? ' active' : '');
       if (m.active) a.setAttribute('aria-current', 'page');
-      // The status dot is decorative (aria-hidden); fold any status into the
-      // link's accessible name so screen readers announce e.g. "demo, Failed".
-      // When there is no status word (viewer rows for openable apps), the name
-      // stands alone - no trailing comma, no status tooltip.
-      a.setAttribute('aria-label', m.statusLabel ? `${m.name}, ${m.statusLabel}` : m.name);
-
       const dot = d.createElement('span');
-      dot.className = m.dotClass;
-      if (m.statusLabel) dot.title = m.statusLabel;
+      paintSidebarStatus(a, dot, m);
       dot.setAttribute('aria-hidden', 'true');
 
       const name = d.createElement('span');

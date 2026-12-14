@@ -119,3 +119,22 @@ test('undated readings stay distinct from both new captures and missing measurem
     hour: '2-digit', minute: '2-digit', second: '2-digit',
   }));
 });
+
+test('CPU usage distinguishes quota, host, small positive readings, zero and missing samples', () => {
+  const doc = fixture().window.document;
+  function usage(overrides) {
+    renderDetailCapacity(doc, { ...metrics, ...overrides }, 2, off);
+    return doc.getElementById('app-detail-cpu-context').textContent;
+  }
+  for (const source of ['affinity', 'config', 'cgroup-quota']) {
+    assert.equal(usage({ cpu_capacity_source: source }), '13% of host');
+  }
+  assert.equal(usage({ cpu_capacity_source: 'quota' }), '13% of host · limit: 8 cores (quota)');
+  const quota = { cpu_capacity_source: 'quota', cpu_capacity_cores: 2 };
+  assert.match(usage(quota), /^50% of capacity · 13% of host · limit: 2 cores/);
+  assert.match(usage({ ...quota, cpu_cores: 0.001 }), /^<1% of capacity/);
+  assert.match(usage({ ...quota, cpu_cores: 0 }), /^0% of capacity/);
+  assert.doesNotMatch(usage({ ...quota, cpu_cores: null }), /%/);
+  assert.equal(doc.getElementById('app-detail-cpu-meter').hidden, true);
+  assert.match(usage({ cpu_capacity_cores: null }), /Capacity unknown/);
+});

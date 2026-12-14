@@ -152,6 +152,19 @@ test('a tab switch does not move focus to the section heading', async () => {
   );
 });
 
+test('following an in-page health link keeps the current view mounted', async () => {
+  const dom = withDom('/apps/demo');
+  const rec = newRecord();
+  const router = detailRouter(rec);
+  await router.start();
+  const changed = new Promise(resolve => dom.window.addEventListener('hashchange', resolve, {once:true}));
+  dom.window.location.hash = 'overview-alerts';
+  await changed;
+  assert.equal(rec.mounts, 1);
+  assert.deepEqual(rec.updates, []);
+  dom.window.close();
+});
+
 test('navigating to a different app remounts rather than updating', async () => {
   withDom('/apps/demo');
   const rec = newRecord();

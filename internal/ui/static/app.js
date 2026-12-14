@@ -48,6 +48,7 @@ import {
   resolveAdminOnlyAccess,
   resolveAuditLogAccess,
   renderSidebarApps,
+  syncSidebarStatus,
   highlightSidebarApp,
   isPrimaryNavActive,
 } from '/static/views/sidebar-nav.js';
@@ -622,6 +623,7 @@ document.addEventListener('DOMContentLoaded', () => {
       appLiveViews.set(slug, live);
       applyLiveStatus(app, live);
     }
+    syncSidebarStatus(document.getElementById('sidebar-apps'), app, sidebarBadge);
     const grid = !projectDetailView.hidden ? projectDetailGrid : appGrid;
     const card = grid.querySelector(`.app-card[data-slug="${slug}"]`);
     if (card) card.dataset.launchable = String(['running', 'idle', 'hibernated', 'degraded'].includes(app.status));

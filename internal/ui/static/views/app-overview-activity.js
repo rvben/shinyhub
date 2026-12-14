@@ -19,9 +19,9 @@ export function overviewActivityRows(deployments, schedules, slug) {
   return rows.sort((a, b) => (Date.parse(b.time?.datetime) || 0) - (Date.parse(a.time?.datetime) || 0)).slice(0, 4);
 }
 
-const labels = {succeeded: 'Succeeded', failed: 'Failed', running: 'Running', pending: 'Pending', starting: 'Starting',
+const labels = {blocked: 'Blocked', succeeded: 'Succeeded', failed: 'Failed', running: 'Running', pending: 'Pending', starting: 'Starting',
   cancelled: 'Cancelled', interrupted: 'Interrupted', timed_out: 'Timed out'};
-const tone = status => ['failed', 'timed_out'].includes(status) ? 'danger'
+const tone = status => status === 'blocked' ? 'warning' : ['failed', 'timed_out'].includes(status) ? 'danger'
   : status === 'succeeded' ? 'success' : ['running', 'pending', 'starting'].includes(status) ? 'progress' : 'neutral';
 
 export function createOverviewActivity({panel, app, api, canReadSchedules = false, onUnauthorized = () => {}}) {

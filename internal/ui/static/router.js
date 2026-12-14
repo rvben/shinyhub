@@ -216,6 +216,9 @@ export function createRouter(opts = {}) {
   }
 
   function onPopState() {
+    // Following an in-page link also fires popstate. Keep its scroll target
+    // and the active view's state intact when only the fragment changes.
+    if (viewHealthy && currentPath === location.pathname + location.search) return;
     // The history entry already changed by the time popstate fires. If the guard
     // vetoes, push the previous path back so the URL and view stay put.
     if (navGuard && !navGuard(location.pathname + location.search)) {

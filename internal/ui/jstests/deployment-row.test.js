@@ -243,3 +243,9 @@ test('session provenance wins over its backward-compatible CLI channel', () => {
   assert.equal(p.mark, 'DEV');
   assert.equal(p.detail, 'dev · Remote development');
 });
+
+test('missing outcomes cannot become a current release or a rollback target', () => {
+  const rows = deploymentListModels([{id:3}, {id:2, status:'succeeded'}, {id:1, status:null}]);
+  assert.deepEqual(rows.map(row => row.isCurrent), [false, true, false]);
+  assert.deepEqual(rows.map(row => row.canRollback), [false, false, false]);
+});

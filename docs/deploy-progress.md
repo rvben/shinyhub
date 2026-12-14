@@ -49,6 +49,29 @@ detailed diagnostic sources. `deploy-hooks.log` records each hook's command,
 completion or failure, duration, and exit status; the deploy result separately
 reports declared, run, and runtime-skipped hook counts.
 
+## Inspecting a failed attempt
+
+In **Deployments**, choose **Attempt logs** on the failed row. The viewer
+shows runs from that attempt, even if a different release still serves on the
+same replica number. **Show all logs** returns to the app's complete log view.
+An attempt that failed before startup may have no process output.
+
+The deploy and rollback endpoints return the attempt ID in
+`X-ShinyHub-Deployment-ID` or `none` if no attempt was recorded. Managers can
+list retained runs with
+`GET /api/apps/{slug}/logs/sources?deployment_id={id}`. Use the selected
+source's `replica` and `run_id` as the `replica` and `run` parameters of
+`GET /api/apps/{slug}/logs?follow=false`. When the server supplies an ID, the
+CLI uses only matching runs for failure diagnostics. With older servers,
+check the label on an unscoped log tail. It can include another release.
+
+**Compare releases** compares the current release with an earlier successful
+deployment. A matching bundle means the uploaded files match. Runtime settings
+and persistent data can differ. If either bundle lacks a recorded digest,
+the comparison is unavailable.
+
+## Opening a deployed app
+
 For the interactive end-to-end path, run `shinyhub deploy . --open`. It implies
 `--start` and `--wait`, then verifies a public app through its actual routed URL
 and opens it. Browser-launch failure is a convenience failure, not a deployment

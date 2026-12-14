@@ -36,7 +36,7 @@ function finiteValues(values) {
 
 function normalizeSamples(values) {
   return values.map((value) => {
-    if (value === null || value === undefined) return null;
+    if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
     const numeric = Number(value);
     return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
   });
@@ -161,7 +161,7 @@ export function renderTrendsCard(document, history, capacityCores = null) {
   table.appendChild(tableCaption);
   const thead = document.createElement('thead');
   const headers = document.createElement('tr');
-  for (const label of ['Timestamp (UTC)', 'CPU (100% = one core)', 'Memory (bytes)', 'Sessions', 'Instances']) {
+  for (const label of ['Timestamp (UTC)', 'CPU (100% = one core)', 'Memory (resident set size in bytes)', 'Sessions', 'Instances']) {
     const th = document.createElement('th');
     th.scope = 'col';
     th.textContent = label;
@@ -311,7 +311,30 @@ function renderTrendRow(document, row, coverage, timestamps, intervalSeconds) {
   plot.appendChild(xAxis);
   wrap.appendChild(caption);
   wrap.appendChild(plot);
-  return {wrap, canvas, cursor, point, value, samples, scaleMax, key: row.key, format: row.format, label: row.label};
+  const range = document.createElement('div');
+  range.className = 'trend-range';
+  const measured = samples.filter(sample => sample !== null);
+  const peakIndex = measured.length ? samples.lastIndexOf(Math.max(...measured)) : -1;
+  let peak;
+  if (peakIndex >= 0) {
+    const maximum = samples[peakIndex];
+    const minimum = Math.min(...measured);
+    if (minimum === maximum && !missingCount && !elapsedGaps) {
+      range.textContent = `Steady at ${row.format(maximum)}`;
+    } else {
+      peak = document.createElement('button');
+      peak.type = 'button';
+      peak.className = 'trend-peak';
+      const when = timestamps ? timeLabel(timestamps[peakIndex], true) : `sample ${peakIndex + 1}`;
+      peak.textContent = `${measured.length === 1 ? 'Only sample' : 'Peak'} ${row.format(maximum)}`;
+      peak.setAttribute('aria-label', `${peak.textContent} at ${when}. Inspect ${row.label} and the other measurements at this time.`);
+      range.append(peak, when);
+    }
+  } else {
+    range.textContent = 'No measurements';
+  }
+  wrap.append(range);
+  return {wrap, canvas, cursor, point, value, samples, scaleMax, peak, peakIndex, key: row.key, format: row.format, label: row.label};
 }
 
 
@@ -384,6 +407,11 @@ function addHistoryInspector(document, section, charts, timestamps, count) {
       focusChart = canvas;
       latest.dataset.returnChart = chart.key;
       if (!suppressFocus && !dragging) { mode = 'keyboard'; inspect(selected); }
+    });
+    chart.peak?.addEventListener('click', () => {
+      mode = 'keyboard';
+      canvas.focus({preventScroll: true});
+      inspect(chart.peakIndex);
     });
     canvas.addEventListener('blur', blur);
     canvas.addEventListener('keydown', event => {
