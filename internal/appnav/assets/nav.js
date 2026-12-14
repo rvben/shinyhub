@@ -350,9 +350,10 @@
       "  display: flex; align-items: center; pointer-events: auto; overflow: hidden;" +
       "  color: var(--sh-text); background: var(--sh-surface); border: 1px solid var(--sh-line-strong);" +
       "  border-radius: var(--sh-r-md); box-shadow: 0 10px 30px -16px rgba(0,0,0,0.8);" +
-      "  transition: border-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;" +
+      "  transition: border-color 120ms ease, box-shadow 120ms ease;" +
       "}",
-    ".bar:hover, .bar:focus-within, .root.open .bar, .root.placing .bar {" +
+    ".bar:hover, .bar:focus-within { border-color: #415175; }",
+    ".root.open .bar, .root.placing .bar {" +
       "  border-color: var(--sh-signal); box-shadow: 0 10px 30px -16px rgba(0,0,0,0.8);" +
       "}",
     ".root.dismissed .bar { display: none; }",
@@ -360,25 +361,17 @@
     ".root[data-position='top-right'] .bar { top: calc(12px + var(--shinyhub-announcement-height, 0px) + var(--shinyhub-environment-height, 0px)); right: 12px; }",
     ".root[data-position='left-center'] .bar { top: 50%; left: 12px; transform: translateY(-50%); }",
     ".root[data-position='right-center'] .bar { top: 50%; right: 12px; transform: translateY(-50%); }",
-    ".root[data-position='left-center'] .bar, .root[data-position='right-center'] .bar {" +
+    ".root:not([data-position^='top-']) .bar {" +
       "  width: 40px; height: 104px; flex-direction: column;" +
       "}",
-    ".root.session-snapshot[data-position='top-center'] .bar," +
-      " .root.session-snapshot[data-position='top-right'] .bar { width: min(304px, calc(100vw - 24px)); }",
-    ".root.bookmark-ready:not(.session-snapshot)[data-position='top-center'] .bar," +
-      " .root.bookmark-ready:not(.session-snapshot)[data-position='top-right'] .bar { width: min(302px, calc(100vw - 24px)); }",
-    ".root.chat-ready:not(.session-snapshot)[data-position='top-center'] .bar," +
-      " .root.chat-ready:not(.session-snapshot)[data-position='top-right'] .bar { width: min(350px, calc(100vw - 24px)); }",
-    ".root.chat-ready.bookmark-ready:not(.session-snapshot)[data-position='top-center'] .bar," +
-      " .root.chat-ready.bookmark-ready:not(.session-snapshot)[data-position='top-right'] .bar { width: min(388px, calc(100vw - 24px)); }",
-    ".root.session-snapshot[data-position='left-center'] .bar," +
-      " .root.session-snapshot[data-position='right-center'] .bar { height: 142px; }",
-    ".root.bookmark-ready:not(.session-snapshot)[data-position='left-center'] .bar," +
-      " .root.bookmark-ready:not(.session-snapshot)[data-position='right-center'] .bar { height: 142px; }",
-    ".root.chat-ready:not(.session-snapshot)[data-position='left-center'] .bar," +
-      " .root.chat-ready:not(.session-snapshot)[data-position='right-center'] .bar { height: 142px; }",
-    ".root.chat-ready.bookmark-ready:not(.session-snapshot)[data-position='left-center'] .bar," +
-      " .root.chat-ready.bookmark-ready:not(.session-snapshot)[data-position='right-center'] .bar { height: 180px; }",
+    ".root.session-snapshot[data-position^='top-'] .bar { width: min(304px, calc(100vw - 24px)); }",
+    ".root.bookmark-ready:not(.session-snapshot)[data-position^='top-'] .bar { width: min(302px, calc(100vw - 24px)); }",
+    ".root.chat-ready:not(.session-snapshot)[data-position^='top-'] .bar { width: min(350px, calc(100vw - 24px)); }",
+    ".root.chat-ready.bookmark-ready:not(.session-snapshot)[data-position^='top-'] .bar { width: min(388px, calc(100vw - 24px)); }",
+    ".root.session-snapshot:not([data-position^='top-']) .bar { height: 142px; }",
+    ".root.bookmark-ready:not(.session-snapshot):not([data-position^='top-']) .bar { height: 142px; }",
+    ".root.chat-ready:not(.session-snapshot):not([data-position^='top-']) .bar { height: 142px; }",
+    ".root.chat-ready.bookmark-ready:not(.session-snapshot):not([data-position^='top-']) .bar { height: 180px; }",
     ".control {" +
       "  appearance: none; -webkit-appearance: none; border: 0; margin: 0; padding: 0;" +
       "  height: 38px; display: flex; align-items: center; justify-content: center;" +
@@ -388,14 +381,17 @@
     ".control:focus-visible { outline: 2px solid var(--sh-signal); outline-offset: -3px; }",
     ".control svg { width: 16px; height: 16px; display: block; }",
     ".move { width: 30px; flex: none; cursor: grab; color: var(--sh-muted); touch-action: none; }",
-    ".root[data-position='left-center'] .move, .root[data-position='right-center'] .move { width: 38px; height: 30px; }",
+    ".root:not([data-position^='top-']) .move { width: 38px; height: 30px; }",
     ".root.dragging .move { cursor: grabbing; color: var(--sh-signal); }",
-    ".move svg { width: 14px; height: 14px; }",
+    ".move svg { width: 20px; height: 20px; stroke-width: 2.6; }",
+    ".move:hover, .root.placing .move { background: var(--sh-hover); color: var(--sh-signal); }",
+    ".root[data-position='left-center'] .move svg, .root[data-position='right-center'] .move svg { transform: rotate(90deg); }",
+    ".root.dragging .bar { border-color: var(--sh-signal); box-shadow: 0 0 0 4px rgba(56,189,248,.2); }",
     ".switch {" +
-      "  min-width: 0; flex: 1; justify-content: flex-start; gap: 8px; padding: 0 8px;" +
-      "  border-left: 1px solid var(--sh-line); border-right: 1px solid var(--sh-line);" +
+      "  min-width: 0; flex: 1; justify-content: flex-start; gap: 8px; padding: 0 7px 0 8px;" +
+      "  border-inline: 1px solid var(--sh-line);" +
       "}",
-    ".root[data-position='left-center'] .switch, .root[data-position='right-center'] .switch {" +
+    ".root:not([data-position^='top-']) .switch {" +
       "  width: 38px; height: 40px; flex: none; justify-content: center; padding: 0;" +
       "  border: 0; border-top: 1px solid var(--sh-line); border-bottom: 1px solid var(--sh-line);" +
       "}",
@@ -409,24 +405,49 @@
       "  box-sizing: border-box; border-radius: 50%; background: var(--sh-warning);" +
       "  box-shadow: 0 0 0 2px var(--sh-surface);" +
       "}",
-    ".root[data-position='left-center'] .switchmark, .root[data-position='right-center'] .switchmark { background: transparent; }",
+    ".root:not([data-position^='top-']) .switchmark { background: transparent; }",
     ".current-meta { min-width: 0; flex: 1; text-align: left; }",
     ".compact-label { display: none; color: var(--sh-text); font-size: 12px; font-weight: 600; }",
     ".current-label {" +
       "  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" +
-      "  color: var(--sh-text); font-size: 13px; font-weight: 600; line-height: 1.2;" +
+      "  color: var(--sh-text); font-size: 13px; font-weight: 700; line-height: 1.35;" +
       "}",
     ".current-action { display: block; color: var(--sh-soft); font-size: 12px; line-height: 1.2; }",
     ".root.version-ready:not(.session-snapshot) .current-action { color: var(--sh-warning-soft); font-weight: 600; }",
-    ".root[data-position='left-center'] .current-meta, .root[data-position='right-center'] .current-meta," +
-      " .root[data-position='left-center'] .chevron, .root[data-position='right-center'] .chevron { display: none; }",
+    ".root:not([data-position^='top-']) .current-meta," +
+      " .root:not([data-position^='top-']) .chevron { display: none; }",
     ".root.session-snapshot .current-action { color: var(--sh-warning-soft); }",
     ".chevron { flex: none; transition: transform 140ms ease; }",
     ".root.open .chevron { transform: rotate(180deg); }",
-    ".close { width: 32px; flex: none; color: var(--sh-muted); }",
-    ".root[data-position='left-center'] .close, .root[data-position='right-center'] .close { width: 38px; height: 32px; }",
-    ".close:hover { color: var(--sh-coral); background: var(--sh-raised); }",
-    ".close svg { width: 13px; height: 13px; }",
+    ".close { position: relative; isolation: isolate; width: 32px; flex: none; }",
+    ".root:not([data-position^='top-']) .close { width: 38px; height: 32px; }",
+    ".close::before {" +
+      "  content: ''; position: absolute; inset: 7px 4px; border-radius: 6px; z-index: -1;" +
+      "  transition: background 110ms;" +
+      "}",
+    ".root:not([data-position^='top-']) .close::before { inset: 4px 7px; }",
+    ".close:hover, .close:focus-visible { color: var(--sh-text); background: none; outline: none; }",
+    ".close:hover::before, .close:focus-visible::before { background: #253354; }",
+    ".close:focus-visible::before { outline: 2px solid var(--sh-signal); outline-offset: 1px; }",
+    ".close:active::before { background: #344768; }",
+    ".close svg { stroke-width: 2.5; }",
+    ".mini-hint {" +
+      "  position: absolute; z-index: 5; pointer-events: none; color: #F2F6FF; background: #121B31;" +
+      "  border: 1px solid #354462; padding: 6px 10px; font: 600 12px/1.45 Manrope, system-ui, sans-serif;" +
+      "  letter-spacing: 0; border-radius: 7px; box-shadow: 0 3px 6px #09112816, 0 8px 18px #09112822;" +
+      "  white-space: nowrap; animation: miniHint 95ms ease-out;" +
+      "}",
+    "@keyframes miniHint { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: translateY(0); } }",
+    ".mini-motion {" +
+      "  position: absolute; overflow: hidden; pointer-events: none; z-index: 6; background: var(--sh-surface);" +
+      "  box-shadow: inset 0 0 0 1px var(--sh-line-strong), 0 10px 30px -16px #000b;" +
+      "}",
+    ".root .mini-motion .bar {" +
+      "  display: flex; inset: 0 auto auto 0; transform: none; pointer-events: none; border-color: transparent;" +
+      "  box-shadow: none; background: none; transition: none;" +
+      "}",
+    ".mini-motion .switchmark svg { visibility: hidden; }",
+    ".mini-motion > svg { position: absolute; top: 0; left: 0; color: var(--sh-signal); width: 14px; height: 14px; }",
     ".session-trigger {" +
       "  display: none; width: 38px; flex: none; color: var(--sh-warning);" +
       "  border-right: 1px solid var(--sh-line);" +
@@ -441,8 +462,7 @@
       "  box-sizing: border-box; border-radius: 50%; background: var(--sh-warning);" +
       "  box-shadow: 0 0 0 2px var(--sh-surface);" +
       "}",
-    ".root[data-position='left-center'] .session-trigger," +
-      " .root[data-position='right-center'] .session-trigger {" +
+    ".root:not([data-position^='top-']) .session-trigger {" +
       "  width: 38px; height: 38px; border-right: 0; border-bottom: 1px solid var(--sh-line);" +
       "}",
     ".bookmark-trigger {" +
@@ -463,8 +483,7 @@
       "  box-sizing: border-box; border-radius: 50%; background: var(--sh-coral);" +
       "  box-shadow: 0 0 0 2px var(--sh-surface);" +
       "}",
-    ".root[data-position='left-center'] .bookmark-trigger," +
-      " .root[data-position='right-center'] .bookmark-trigger {" +
+    ".root:not([data-position^='top-']) .bookmark-trigger {" +
       "  width: 38px; height: 38px; border-right: 0; border-bottom: 1px solid var(--sh-line);" +
       "}",
     ".chat-trigger { display: none; width: 86px; flex: none; gap: 8px; border-right: 1px solid var(--sh-line); color: var(--sh-text); font-size: 12px; font-weight: 600; }",
@@ -472,8 +491,8 @@
     ".chat-mark { width: 24px; height: 24px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: var(--sh-r-sm); background: var(--sh-raised); color: var(--sh-signal); }",
     ".chat-mark svg { width: 14px; height: 14px; }",
     ".chat-trigger[aria-expanded='true'], .chat-trigger:hover { background: var(--sh-hover); }",
-    ".root[data-position='left-center'] .chat-trigger, .root[data-position='right-center'] .chat-trigger { width: 38px; height: 38px; border-right: 0; border-bottom: 1px solid var(--sh-line); }",
-    ".root[data-position='left-center'] .chat-label, .root[data-position='right-center'] .chat-label { display: none; }",
+    ".root:not([data-position^='top-']) .chat-trigger { width: 38px; height: 38px; border-right: 0; border-bottom: 1px solid var(--sh-line); }",
+    ".root:not([data-position^='top-']) .chat-label { display: none; }",
     ".chat-panel { position: absolute; top: calc(60px + var(--shinyhub-announcement-height, 0px) + var(--shinyhub-environment-height, 0px)); right: 12px; bottom: 12px; width: min(var(--sh-chat-width, 440px), calc(100vw - 24px)); box-sizing: border-box; display: none; flex-direction: column; overflow: hidden; pointer-events: auto; color: var(--sh-text); background: var(--sh-surface); border: 1px solid var(--sh-line-strong); border-radius: var(--sh-r-lg); box-shadow: 0 32px 80px rgba(0,0,0,0.7); }",
     ".root.chat-native.chat-open .chat-panel { display: flex; }",
     ".chat-panel [hidden] { display: none !important; }",
@@ -503,8 +522,8 @@
     ".root.placing .scrim { opacity: 0; pointer-events: auto; }",
 
     ".panel {" +
-      "  position: absolute; width: 320px; max-width: calc(100vw - 24px);" +
-      "  max-height: min(560px, calc(100vh - 72px)); box-sizing: border-box;" +
+      "  position: absolute; width: 376px; max-width: calc(100vw - 72px);" +
+      "  max-height: min(608px, calc(100vh - 72px - var(--shinyhub-announcement-height, 0px) - var(--shinyhub-environment-height, 0px))); box-sizing: border-box;" +
       "  display: flex; flex-direction: column; pointer-events: auto; overflow: hidden;" +
       "  color: var(--sh-text); background: var(--sh-surface);" +
       "  border: 1px solid var(--sh-line-strong); border-radius: var(--sh-r-lg);" +
@@ -576,8 +595,7 @@
     ".root.session-open .session-panel { opacity: 1; visibility: visible; transition-delay: 0s; }",
     ".root.session-open[data-position='top-center'] .session-panel { transform: translateX(-50%) translateY(0) scale(1); }",
     ".root.session-open[data-position='top-right'] .session-panel { transform: translateY(0) scale(1); }",
-    ".root.session-open[data-position='left-center'] .session-panel," +
-      " .root.session-open[data-position='right-center'] .session-panel { transform: translateY(-50%) translateX(0) scale(1); }",
+    ".root.session-open:not([data-position^='top-']) .session-panel { transform: translateY(-50%) translateX(0) scale(1); }",
     ".session-head {" +
       "  min-height: 44px; box-sizing: border-box; display: flex; align-items: center; gap: 10px;" +
       "  padding: 10px 10px 8px 14px; border-bottom: 1px solid var(--sh-line);" +
@@ -626,8 +644,7 @@
     ".root.bookmark-open .bookmark-panel { opacity: 1; visibility: visible; transition-delay: 0s; }",
     ".root.bookmark-open[data-position='top-center'] .bookmark-panel { transform: translateX(-50%) translateY(0) scale(1); }",
     ".root.bookmark-open[data-position='top-right'] .bookmark-panel { transform: translateY(0) scale(1); }",
-    ".root.bookmark-open[data-position='left-center'] .bookmark-panel," +
-      " .root.bookmark-open[data-position='right-center'] .bookmark-panel { transform: translateY(-50%) translateX(0) scale(1); }",
+    ".root.bookmark-open:not([data-position^='top-']) .bookmark-panel { transform: translateY(-50%) translateX(0) scale(1); }",
     ".bookmark-head { min-height: var(--bookmark-head-height); box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 10px 10px 8px 16px; border-bottom: 1px solid var(--sh-line); }",
     ".bookmark-mark { width: 28px; height: 28px; flex: none; display: flex; align-items: center; justify-content: center; color: var(--sh-signal); background: var(--sh-raised); border-radius: var(--sh-r-md); }",
     ".bookmark-mark svg { width: 15px; height: 15px; }",
@@ -688,15 +705,11 @@
     ".bookmark-panel ::selection { color: var(--sh-deep); background: var(--sh-signal); }",
     ".bookmark-panel [hidden] { display: none !important; }",
 
-    ".head {" +
-      "  display: flex; align-items: center; gap: 8px;" +
-      "  padding: 14px 16px 10px; border-bottom: 1px solid var(--sh-line);" +
-      "}",
-    ".title {" +
-      "  min-width: 0; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" +
-      "  font-size: 12px; font-weight: 600; line-height: 1.35; letter-spacing: 0.02em;" +
-      "  text-transform: uppercase; color: var(--sh-soft);" +
-      "}",
+    ".head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 4px 18px; }",
+    ".title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; font-weight: 700; letter-spacing: -.025em; }",
+    ".previous:not([hidden]) { display: flex; align-items: center; gap: 5px; padding: 6px; color: var(--sh-soft); text-decoration: none; font-size: 13px; font-weight: 600; }",
+    ".previous svg { width: 16px; height: 16px; }",
+    ".previous:hover { color: var(--sh-signal); }",
     ".count {" +
       "  font-size: 12px; font-weight: 600; color: var(--sh-soft); background: var(--sh-raised);" +
       "  border-radius: var(--sh-r-pill); padding: 4px 10px; font-variant-numeric: tabular-nums;" +
@@ -705,7 +718,7 @@
     ".headclose {" +
       "  appearance: none; -webkit-appearance: none; background: transparent;" +
       "  border: 0; margin: 0; padding: 4px; cursor: pointer; color: var(--sh-muted);" +
-      "  border-radius: var(--sh-r-sm); display: block;" +
+      "  border-radius: var(--sh-r-sm); width: 32px; height: 32px; display: grid; place-items: center;" +
       "}",
     ".headclose:hover { color: var(--sh-text); background: var(--sh-raised); }",
     ".headclose:focus-visible { outline: 2px solid var(--sh-signal); outline-offset: 1px; }",
@@ -720,29 +733,36 @@
     ".filter::placeholder { color: var(--sh-soft); }",
     ".filter:focus { outline: none; border-color: var(--sh-signal); }",
 
+    ".views:not([hidden]) { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--sh-line); }",
+    ".views button, .favorite { appearance: none; border: 0; background: none; color: var(--sh-soft); font: inherit; cursor: pointer; }",
+    ".views button { font-size: 13px; font-weight: 600; padding: 9px 10px 8px; border-bottom: 2px solid transparent; }",
+    ".views button[aria-pressed=true] { border-color: var(--sh-signal); color: var(--sh-signal); }",
+    ".favorite:focus-visible, .previous:focus-visible, .views button:focus-visible { outline: 2px solid var(--sh-signal); outline-offset: -2px; }",
+    ".app-row { position: relative; }",
+    ".app-row .item { padding-right: 44px; }",
+    ".favorite { display: grid; place-items: center; width: 36px; height: 36px; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); color: var(--sh-muted); border-radius: var(--sh-r-md); }",
+    ".favorite svg { width: 16px; height: 16px; stroke-width: 1.6; }",
+    ".favorite:hover, .views button:hover { color: var(--sh-text); background: var(--sh-hover); }",
+    ".favorite[aria-pressed=true] svg { color: var(--sh-warning); fill: currentColor; }",
+    ".project-name { font-size: 12px; color: var(--sh-soft); font-weight: 400; }",
     ".list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px; }",
     ".list { scrollbar-color: var(--sh-line-strong) transparent; scrollbar-width: thin; }",
+    ".grouphead:first-child { padding-top: 6px; }",
     ".grouphead {" +
       "  display: flex; align-items: center; gap: 8px; padding: 16px 8px 4px;" +
       "  font-size: 12px; font-weight: 600; line-height: 1.35; letter-spacing: 0.02em;" +
       "  text-transform: uppercase; color: var(--sh-soft);" +
       "}",
     ".item {" +
-      "  display: flex; align-items: center; gap: 8px; padding: 8px;" +
-      "  border-radius: var(--sh-r-md); color: var(--sh-soft); text-decoration: none;" +
+      "  display: flex; align-items: center; gap: 10px; padding: 10px; line-height: 1.4; font-weight: 500;" +
+      "  border-radius: var(--sh-r-md); color: var(--sh-text); text-decoration: none;" +
       "  border: 1px solid transparent;" +
       "}",
     ".item:hover { background: var(--sh-hover); color: var(--sh-text); }",
     ".item:focus-visible { outline: 2px solid var(--sh-signal); outline-offset: -1px; }",
-    ".item.current { background: var(--sh-raised); border-color: var(--sh-signal); color: var(--sh-text); }",
-    // Dimming is how "you cannot open this" reads at a glance, but dimming
-    // alone is a colour-only signal, so every dimmed row also carries the word
-    // Unavailable in its own text.
-    //
-    // A dimmed row is not a link (see itemFor), so it must not answer the
-    // pointer like one either: no cursor, no hover lift. Leaving those on
-    // invites the click the row cannot honour.
-    ".item.down { opacity: 0.55; cursor: default; }",
+    ".item.current { background: rgba(56,189,248,.1); color: var(--sh-text); font-weight: 700; }",
+    // Unavailable apps stay legible and have no hover affordance.
+    ".item.down { color: var(--sh-soft); cursor: default; }",
     ".item.down:hover { background: transparent; color: var(--sh-soft); }",
     ".icon {" +
       "  flex: none; width: 24px; height: 24px; border-radius: var(--sh-r-sm); display: flex;" +
@@ -750,7 +770,7 @@
       "  background: var(--sh-raised); color: var(--sh-soft);" +
       "}",
     ".item.current .icon { background: var(--sh-hover); color: var(--sh-signal); }",
-    ".label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
+    ".label { flex: 1; min-width: 0; overflow-wrap: anywhere; }",
     ".flag, .here {" +
       "  flex: none; font-size: 12px; font-weight: 600; letter-spacing: 0.02em;" +
       "  text-transform: uppercase;" +
@@ -809,13 +829,13 @@
       "  border: 1px solid var(--sh-line-strong); border-radius: var(--sh-r-lg);" +
       "  box-shadow: 0 32px 80px rgba(0,0,0,0.7);" +
       "  opacity: 0; visibility: hidden; transform: translateY(-6px);" +
-      "  transition: opacity 140ms ease, transform 160ms cubic-bezier(0.22,1,0.36,1), visibility 160ms;" +
+      "  transition: opacity 140ms ease, transform 160ms cubic-bezier(0.22,1,0.36,1), visibility 0s linear 160ms;" +
       "}",
-    ".root.placing .position-menu { opacity: 1; visibility: visible; transform: none; }",
-    ".root[data-position='top-center'] .position-menu { top: 60px; left: 50%; margin-left: -132px; }",
-    ".root[data-position='top-right'] .position-menu { top: 60px; right: 12px; }",
-    ".root[data-position='left-center'] .position-menu { top: 50%; left: 60px; margin-top: -106px; }",
-    ".root[data-position='right-center'] .position-menu { top: 50%; right: 60px; margin-top: -106px; }",
+    ".root.placing .position-menu { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }",
+    ".position-menu[data-anchor='top-center'] { top: 60px; left: 50%; margin-left: -132px; }",
+    ".position-menu[data-anchor='top-right'] { top: 60px; right: 12px; }",
+    ".position-menu[data-anchor='left-center'] { top: 50%; left: 60px; margin-top: -106px; }",
+    ".position-menu[data-anchor='right-center'] { top: 50%; right: 60px; margin-top: -106px; }",
     ".menu-title { padding: 4px 8px 8px; color: var(--sh-soft); font-size: 12px; font-weight: 600; }",
     ".place-option {" +
       "  appearance: none; -webkit-appearance: none; width: 100%; min-height: 36px;" +
@@ -826,6 +846,7 @@
     ".place-option:hover { color: var(--sh-text); background: var(--sh-hover); }",
     ".place-option:focus-visible { outline: 2px solid var(--sh-signal); outline-offset: -2px; }",
     ".place-option[aria-checked='true'] { color: var(--sh-text); background: var(--sh-raised); }",
+    ".place-option[aria-checked='true']::after { content: ''; margin-left: auto; margin-right: 4px; width: 5px; height: 10px; border: solid var(--sh-signal); border-width: 0 2px 2px 0; transform: rotate(45deg); }",
     ".place-map {" +
       "  position: relative; width: 24px; height: 16px; flex: none; box-sizing: border-box;" +
       "  border: 1px solid var(--sh-line-strong); border-radius: 3px;" +
@@ -845,9 +866,10 @@
       "  border: 1px dashed var(--sh-line-strong); border-radius: var(--sh-r-md);" +
       "  background: rgba(14,20,38,0.58); transition: border-color 100ms ease, background 100ms ease;" +
       "}",
-    ".guide.nearest { border-color: var(--sh-signal); background: rgba(56,189,248,0.18); }",
-    ".guide[data-position='top-center'] { top: 12px; left: 50%; transform: translateX(-50%); }",
-    ".guide[data-position='top-right'] { top: 12px; right: 12px; }",
+    ".guide.nearest { opacity: 0; }",
+    ".guide[data-position^='top-'] { top: calc(22px + var(--shinyhub-announcement-height, 0px) + var(--shinyhub-environment-height, 0px)); }",
+    ".guide[data-position='top-center'] { left: 50%; transform: translateX(-50%); }",
+    ".guide[data-position='top-right'] { right: 12px; }",
     ".guide[data-position='left-center'] { top: 50%; left: 12px; transform: translateY(-50%) rotate(90deg); }",
     ".guide[data-position='right-center'] { top: 50%; right: 12px; transform: translateY(-50%) rotate(90deg); }",
 
@@ -873,56 +895,56 @@
 
     "@media (max-width: 520px) {" +
       " .bar { width: min(240px, calc(100vw - 24px)); }" +
-      " .root.session-snapshot[data-position='top-center'] .bar, .root.session-snapshot[data-position='top-right'] .bar { width: min(280px, calc(100vw - 24px)); }" +
-      " .root.bookmark-ready:not(.session-snapshot)[data-position='top-center'] .bar, .root.bookmark-ready:not(.session-snapshot)[data-position='top-right'] .bar { width: min(278px, calc(100vw - 24px)); }" +
-      " .root.chat-ready:not(.session-snapshot)[data-position='top-center'] .bar, .root.chat-ready:not(.session-snapshot)[data-position='top-right'] .bar { width: min(326px, calc(100vw - 24px)); }" +
-      " .root.chat-ready.bookmark-ready:not(.session-snapshot)[data-position='top-center'] .bar, .root.chat-ready.bookmark-ready:not(.session-snapshot)[data-position='top-right'] .bar { width: min(364px, calc(100vw - 24px)); }" +
-      " .root.compact:not(.bookmark-ready)[data-position='top-center'] .bar, .root.compact:not(.bookmark-ready)[data-position='top-right'] .bar { width: 140px; }" +
-      " .root.compact.bookmark-ready:not(.session-snapshot)[data-position='top-center'] .bar, .root.compact.bookmark-ready:not(.session-snapshot)[data-position='top-right'] .bar { width: 178px; }" +
-      " .root.compact.chat-ready:not(.bookmark-ready)[data-position='top-center'] .bar, .root.compact.chat-ready:not(.bookmark-ready)[data-position='top-right'] .bar { width: 226px; }" +
-      " .root.compact.chat-ready.bookmark-ready:not(.session-snapshot)[data-position='top-center'] .bar, .root.compact.chat-ready.bookmark-ready:not(.session-snapshot)[data-position='top-right'] .bar { width: 264px; }" +
+      " .root.session-snapshot[data-position^='top-'] .bar { width: min(280px, calc(100vw - 24px)); }" +
+      " .root.bookmark-ready:not(.session-snapshot)[data-position^='top-'] .bar { width: min(278px, calc(100vw - 24px)); }" +
+      " .root.chat-ready:not(.session-snapshot)[data-position^='top-'] .bar { width: min(326px, calc(100vw - 24px)); }" +
+      " .root.chat-ready.bookmark-ready:not(.session-snapshot)[data-position^='top-'] .bar { width: min(364px, calc(100vw - 24px)); }" +
+      " .root.compact:not(.bookmark-ready)[data-position^='top-'] .bar { width: 140px; }" +
+      " .root.compact.bookmark-ready:not(.session-snapshot)[data-position^='top-'] .bar { width: 178px; }" +
+      " .root.compact.chat-ready:not(.bookmark-ready)[data-position^='top-'] .bar { width: 226px; }" +
+      " .root.compact.chat-ready.bookmark-ready:not(.session-snapshot)[data-position^='top-'] .bar { width: 264px; }" +
       " .root.chat-open .bar { display: none; }" +
-      " .root.compact[data-position='top-center'] .current-meta, .root.compact[data-position='top-right'] .current-meta," +
-      " .root.compact[data-position='top-center'] .chevron, .root.compact[data-position='top-right'] .chevron { display: none; }" +
-      " .root.compact[data-position='top-center'] .compact-label, .root.compact[data-position='top-right'] .compact-label { display: block; }" +
-      " .root.compact[data-position='top-center'] .switch, .root.compact[data-position='top-right'] .switch { justify-content: center; }" +
-      " .panel, .root[data-position='top-center'] .panel, .root[data-position='top-right'] .panel," +
-      " .root[data-position='left-center'] .panel, .root[data-position='right-center'] .panel {" +
-      "   top: 60px; right: auto; bottom: auto; left: 12px; width: calc(100vw - 24px);" +
-      "   max-width: none; max-height: calc(100vh - 72px); margin: 0; transform-origin: top center;" +
+      " .root.compact[data-position^='top-'] .current-meta," +
+      " .root.compact[data-position^='top-'] .chevron { display: none; }" +
+      " .root.compact[data-position^='top-'] .compact-label { display: block; }" +
+      " .root.compact[data-position^='top-'] .switch { justify-content: center; }" +
+      " .root[data-position] .panel {" +
+      "   top: auto; right: 0; bottom: 0; left: 0; width: 100%; max-width: none; margin: 0;" +
+      "   max-height: 85vh; max-height: 85dvh; padding-bottom: env(safe-area-inset-bottom, 0px);" +
+      "   border-radius: 20px 20px 0 0; transform: translateY(24px); transform-origin: bottom center;" +
       " }" +
-      " .root.open[data-position='top-center'] .panel, .root.open[data-position='top-right'] .panel," +
-      " .root.open[data-position='left-center'] .panel, .root.open[data-position='right-center'] .panel { transform: none; }" +
-      " .session-panel, .root[data-position='top-center'] .session-panel, .root[data-position='top-right'] .session-panel," +
-      " .root[data-position='left-center'] .session-panel, .root[data-position='right-center'] .session-panel {" +
+      " .root.open .bar { visibility: hidden; } .root.open .scrim { opacity: .44; }" +
+      " .filter { font-size: 16px; } .views button, .app-row .favorite, .headclose, .place-option { min-height: 44px; }" +
+      " .headclose { width: 44px; } .previous:not([hidden]) { min-height: 32px; }" +
+      " .favorite { width: 44px; right: 0; } .app-row .item { padding-right: 48px; }" +
+      " .root.open[data-position] .panel { transform: none; }" +
+      " .root[data-position] .session-panel {" +
       "   top: 60px; right: auto; left: 12px; width: calc(100vw - 24px); max-width: none; transform: translateY(-8px) scale(0.98); transform-origin: top center;" +
       " }" +
-      " .root.session-open[data-position='top-center'] .session-panel, .root.session-open[data-position='top-right'] .session-panel," +
-      " .root.session-open[data-position='left-center'] .session-panel, .root.session-open[data-position='right-center'] .session-panel { transform: none; }" +
+      " .root.session-open[data-position] .session-panel { transform: none; }" +
       " .session-actions { flex-direction: column; }" +
-      " .bookmark-panel, .root[data-position='top-center'] .bookmark-panel, .root[data-position='top-right'] .bookmark-panel," +
-      " .root[data-position='left-center'] .bookmark-panel, .root[data-position='right-center'] .bookmark-panel {" +
+      " .root[data-position] .bookmark-panel {" +
       "   top: 60px; right: auto; left: 12px; width: calc(100vw - 24px); max-width: none; max-height: calc(100vh - var(--bookmark-viewport-gap)); max-height: calc(100dvh - var(--bookmark-viewport-gap)); transform: translateY(-8px) scale(0.98); transform-origin: top center;" +
       " }" +
-      " .root.bookmark-open[data-position='top-center'] .bookmark-panel, .root.bookmark-open[data-position='top-right'] .bookmark-panel," +
-      " .root.bookmark-open[data-position='left-center'] .bookmark-panel, .root.bookmark-open[data-position='right-center'] .bookmark-panel { transform: none; }" +
+      " .root.bookmark-open[data-position] .bookmark-panel { transform: none; }" +
       " .bookmark-feedback { max-height: min(96px, 26vh); max-height: min(96px, 26dvh); }" +
-      " .position-menu, .root[data-position='top-center'] .position-menu, .root[data-position='top-right'] .position-menu," +
-      " .root[data-position='left-center'] .position-menu, .root[data-position='right-center'] .position-menu {" +
+      " .position-menu[data-anchor] {" +
       "   top: 60px; right: 12px; left: auto; margin: 0;" +
       " }" +
       "}",
 
     "@media (max-width: 949px) {" +
-      " .root.chat-ready[data-position='top-right'] .bar { top: auto; bottom: 12px; }" +
+      " .root.chat-ready[data-position='top-right'] > .bar { top: auto; bottom: 12px; }" +
       " .root.chat-ready[data-position='top-right'] .restore { top: auto; bottom: 0; border-top: 1px solid var(--sh-line-strong); border-bottom: 0; border-radius: var(--sh-r-md) var(--sh-r-md) 0 0; }" +
-      " .root.chat-ready[data-position='top-right'] .position-menu { top: auto; bottom: 60px; }" +
+      " .root.chat-ready .guide[data-position='top-right'] { top: auto; bottom: 22px; }" +
+      " .root.chat-ready .position-menu[data-anchor='top-right'] { top: auto; bottom: 60px; }" +
       " .root.chat-open .bar { display: none; }" +
       " .chat-panel { inset: 0; width: 100%; border: 0; border-radius: 0; }" +
       "}",
 
     "@media (prefers-reduced-motion: reduce) {" +
       "  .panel, .session-panel, .bookmark-panel, .scrim, .bar, .position-menu, .snap-guides, .guide, .chevron { transition: none; }" +
+      "  .mini-hint { animation: none; } .close::before { transition: none; }" +
       "  .opening-spinner { animation: none; border-color: var(--sh-signal); }" +
       "}"
   ];
@@ -1033,7 +1055,7 @@
   moveBtn.setAttribute("aria-label", "Move the app switcher");
   moveBtn.setAttribute("aria-haspopup", "menu");
   moveBtn.setAttribute("aria-expanded", "false");
-  moveBtn.title = "Move switcher";
+  moveBtn.title = "Drag to move or click to choose a position";
   moveBtn.appendChild(
     svg(
       [
@@ -1275,12 +1297,12 @@
   var closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "control close";
-  closeBtn.setAttribute("aria-label", "Hide the app switcher for this tab");
-  // A dismissal is remembered in sessionStorage, so it outlives a reload and
-  // ends when the tab does. Wording it as "until this tab is reloaded" would
-  // promise a way back that reloading does not deliver.
-  closeBtn.title = "Hide the switcher in this tab";
-  closeBtn.appendChild(svg(["M4 4l12 12", "M16 4L4 16"], 20));
+  var miniHint = div("mini-hint", "Minimize switcher");
+  miniHint.hidden = true;
+  miniHint.setAttribute("aria-hidden", "true");
+  closeBtn.setAttribute("aria-label", miniHint.textContent);
+  closeBtn.setAttribute("aria-description", "Minimizes in this tab. Select the grid at the edge to restore.");
+  closeBtn.appendChild(svg(["M4 13h12"], 20));
 
   bar.appendChild(moveBtn);
   bar.appendChild(openBtn);
@@ -1317,6 +1339,7 @@
   }
 
   var snapGuides = div("snap-guides");
+  snapGuides.setAttribute("aria-hidden", "true");
   var guides = [];
   for (var gi = 0; gi < POSITIONS.length; gi++) {
     var guide = div("guide");
@@ -1363,9 +1386,30 @@
   var filter = document.createElement("input");
   filter.className = "filter";
   filter.type = "search";
-  filter.placeholder = "Filter apps";
+  filter.placeholder = "Search apps or projects";
   filter.setAttribute("aria-label", "Filter apps");
   filterWrap.appendChild(filter);
+
+
+  var views = div("views");
+  views.hidden = true;
+  views.setAttribute("role", "group");
+  views.setAttribute("aria-label", "Show apps");
+  ["All", "Favorites", "Recent"].forEach(function (name) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.textContent = name;
+    button.setAttribute("data-view", name.toLowerCase());
+    button.setAttribute("aria-pressed", String(name === "All"));
+    button.addEventListener("click", guard(function () {
+      if (navigating) return;
+      views.querySelector("[aria-pressed=true]").setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-pressed", "true");
+      view = name.toLowerCase();
+      renderList();
+    }));
+    views.appendChild(button);
+  });
 
   var list = div("list");
   var foot = div("foot");
@@ -1379,6 +1423,7 @@
 
   panel.appendChild(head);
   panel.appendChild(filterWrap);
+  panel.appendChild(views);
   panel.appendChild(list);
   panel.appendChild(foot);
 
@@ -1611,6 +1656,7 @@
   root.appendChild(snapGuides);
   root.appendChild(bar);
   root.appendChild(restoreBtn);
+  root.appendChild(miniHint);
   shadow.appendChild(root);
   document.body.appendChild(host);
 
@@ -2165,12 +2211,119 @@
     list.appendChild(note);
   }
 
-  function matches(app, needle) {
-    if (!needle) {
-      return true;
+
+  // Store only slugs. A shortcut must resolve to an openable app in the
+  // current response, even when the previous response listed more apps.
+  var favorites = [];
+  var memoryOnly = false;
+  var recent = [];
+  var view = "all";
+  var previousLink;
+
+  function shortcutStore(kind, values) {
+    if (kind === "favorites" && memoryOnly) return favorites;
+    var key = TAG_ID + ":" + kind + ":" + (payload.username || "");
+    try {
+      var store = kind === "favorites" && payload.username ? window.localStorage : window.sessionStorage;
+      if (values) {
+        store.setItem(key, JSON.stringify(values));
+        return values;
+      }
+      var saved = JSON.parse(store.getItem(key));
+      return Array.isArray(saved) ? Array.from(new Set(saved.filter(function (slug) {
+        return typeof slug === "string";
+      }))) : [];
+    } catch (_) {
+      // Retain changes in this document when the browser denies storage.
+      if (kind === "favorites" && values) memoryOnly = true;
+      return kind === "favorites" ? favorites : recent;
     }
-    var hay = (String(app.name || "") + " " + String(app.slug || "")).toLowerCase();
-    return hay.indexOf(needle) !== -1;
+  }
+
+  function loadShortcuts() {
+    favorites = shortcutStore("favorites");
+    var available = new Map();
+    payload.apps.forEach(function (app) {
+      if (app && app.slug && app.openable !== false) available.set(app.slug, app);
+    });
+    recent = shortcutStore("recent").filter(function (slug) {
+      return slug !== currentSlug && available.has(slug);
+    }).slice(0, 5);
+    if (available.has(currentSlug)) shortcutStore("recent", [currentSlug].concat(recent));
+
+    if (previousLink) previousLink.remove();
+    previousLink = null;
+    if (recent.length) {
+      var app = available.get(recent[0]);
+      previousLink = appLink(app);
+      previousLink.className = "previous";
+      previousLink.title = "Return to " + (app.name || app.slug);
+      previousLink.setAttribute("aria-label", previousLink.title);
+      previousLink.appendChild(svg(["M8 4L3 9l5 5", "M3 9h9a5 5 0 0 1 5 5v2"], 20));
+      previousLink.appendChild(document.createTextNode("Previous"));
+      head.insertBefore(previousLink, headClose);
+    }
+    views.hidden = !available.size;
+  }
+
+  function rowFor(app) {
+    var link = itemFor(app);
+    if (app.openable === false) return link;
+    var row = div("app-row");
+    var star = document.createElement("button");
+    star.type = "button";
+    star.className = "favorite";
+    star.appendChild(svg(["M10 1.5l2.6 5.3 5.9.9-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L1.5 7.7l5.9-.9z"], 20));
+    var name = app.name || app.slug;
+    star.setAttribute("aria-label", "Favorite " + name);
+    function refreshStar() {
+      var saved = favorites.indexOf(app.slug) !== -1;
+      star.setAttribute("aria-pressed", String(saved));
+      star.title = saved ? "Remove " + name + " from favorites" : "Add " + name + " to favorites";
+    }
+    refreshStar();
+    star.addEventListener("click", guard(function () {
+      if (navigating) return;
+      var add = star.getAttribute("aria-pressed") !== "true";
+      favorites = shortcutStore("favorites").filter(function (slug) { return slug !== app.slug; });
+      if (add) favorites.push(app.slug);
+      shortcutStore("favorites", favorites);
+      if (view === "favorites") {
+        var next = row.nextElementSibling;
+        row.remove();
+        if (!list.querySelector(".favorite")) renderList();
+        var target = next && next.querySelector(".favorite");
+        (target || views.querySelector("[data-view=favorites]")).focus();
+      } else {
+        refreshStar();
+      }
+    }));
+    row.appendChild(link);
+    row.appendChild(star);
+    return row;
+  }
+
+  // Direct matches retain project order. Abbreviations are a second tier,
+  // with each word matched within a single field to avoid accidental joins.
+  function matchRank(app, terms) {
+    var fields = [app.name, app.slug, app.project_name, app.project_slug].filter(Boolean).map(function (field) {
+      return String(field).toLowerCase();
+    });
+    var rank = 0;
+    for (var i = 0; i < terms.length; i++) {
+      var term = terms[i];
+      if (fields.some(function (field) { return field.indexOf(term) !== -1; })) continue;
+      if (term.length < 3 || !fields.some(function (field) {
+        var at = -1;
+        for (var j = 0; j < term.length; j++) {
+          at = field.indexOf(term[j], at + 1);
+          if (at === -1) return false;
+        }
+        return true;
+      })) return -1;
+      rank = 1;
+    }
+    return rank;
   }
 
   // A clipped list must say it is clipped. Rendering the first page of a large
@@ -2192,27 +2345,46 @@
     );
   }
 
+
   function renderList() {
     clear(list);
-    if (!payload) {
-      return;
-    }
+    if (!payload) return;
     var needle = filter.value.trim().toLowerCase();
+    var terms = needle.split(/\s+/);
     var visible = [];
-    for (var i = 0; i < (payload.apps || []).length; i++) {
-      if (matches(payload.apps[i], needle)) {
-        visible.push(payload.apps[i]);
-      }
-    }
-    if (!visible.length) {
-      renderNote(
-        needle ? "No apps match that filter." : "No apps are available to you yet.",
-        false
-      );
+    var fuzzy = [];
+    list.scrollTop = 0;
+    payload.apps.forEach(function (app) {
+      if (!app || !app.slug) return;
+      if (view !== "all" && (app.openable === false ||
+          (view === "favorites" ? favorites : recent).indexOf(app.slug) < 0)) return;
+      var rank = needle ? matchRank(app, terms) : 0;
+      if (rank === 0) visible.push(app);
+      if (rank === 1) fuzzy.push(app);
+    });
+    if (!visible.length && !fuzzy.length) {
+      var message = "No apps are available to you yet.";
+      if (view === "favorites") message = "Star an app in All to keep it here.";
+      if (view === "recent") message = "Apps you switch from in this tab will appear here.";
+      renderNote(needle ? "No apps match that filter." : message, false);
       appendTruncationNote(needle);
       return;
     }
+    if (view !== "all") {
+      var order = view === "recent" ? function (a, b) {
+        return recent.indexOf(a.slug) - recent.indexOf(b.slug);
+      } : byDisplayName;
+      visible.sort(order).concat(fuzzy.sort(order)).forEach(function (app) {
+        list.appendChild(rowFor(app));
+      });
+    } else {
+      appendGroups(visible);
+      appendGroups(fuzzy);
+    }
+    appendTruncationNote(needle);
+  }
 
+  function appendGroups(visible) {
     var groups = prioritizeCurrentContext(groupApps(visible), payload.apps);
     for (var g = 0; g < groups.length; g++) {
       var group = groups[g];
@@ -2232,10 +2404,25 @@
         list.appendChild(gh);
       }
       for (var a = 0; a < group.apps.length; a++) {
-        list.appendChild(itemFor(group.apps[a]));
+        list.appendChild(rowFor(group.apps[a]));
       }
     }
-    appendTruncationNote(needle);
+  }
+
+  function appLink(app) {
+    var link = document.createElement("a");
+    link.href = appURL("/app/" + encodeURIComponent(app.slug) + "/");
+    if (app.slug !== currentSlug) {
+      link.addEventListener("click", guard(function (ev) {
+        if (!sameTabNavigation(ev, link)) return;
+        if (navigating) {
+          ev.preventDefault();
+          return;
+        }
+        beginNavigation(link, String(app.name || app.slug));
+      }));
+    }
+    return link;
   }
 
   function itemFor(app) {
@@ -2248,24 +2435,9 @@
     // working app they were in to get there. The dashboard's launchpad has
     // always dropped the anchor for these (views/launchpad.js), so a row that
     // is dead in one place is dead in both.
-    var link = document.createElement(openable ? "a" : "div");
+    var link = openable ? appLink(app) : document.createElement("div");
     link.className =
       "item" + (here ? " current" : "") + (openable ? "" : " down");
-    if (openable) {
-      link.href = appURL("/app/" + encodeURIComponent(app.slug) + "/");
-      if (!here) {
-        link.addEventListener("click", guard(function (ev) {
-          if (!sameTabNavigation(ev, link)) {
-            return;
-          }
-          if (navigating) {
-            ev.preventDefault();
-            return;
-          }
-          beginNavigation(link, String(app.name || app.slug));
-        }));
-      }
-    }
     link.setAttribute("data-slug", app.slug);
     if (here) {
       link.setAttribute("aria-current", "page");
@@ -2275,6 +2447,7 @@
     link.appendChild(iconFor(app));
     var label = div("label", name);
     label.title = name;
+    if (view !== "all" && app.project_name) label.appendChild(div("project-name", app.project_name));
     link.appendChild(label);
 
     if (here) {
@@ -2328,6 +2501,8 @@
       links[i].setAttribute("tabindex", "-1");
     }
 
+    disableShortcuts(true);
+    if (link === previousLink) return;
     link.classList.add("opening-item");
     link.setAttribute("aria-label", name + ", opening");
     var state = div("opening-state");
@@ -2353,6 +2528,7 @@
     countBadge.hidden = false;
     filter.disabled = false;
     headClose.disabled = false;
+    disableShortcuts(false);
     homeLink.removeAttribute("aria-disabled");
     homeLink.removeAttribute("tabindex");
 
@@ -2378,6 +2554,7 @@
     var total = (payload.apps || []).length;
     countBadge.textContent = String(total) + (payload.truncated ? "+" : "");
     filterWrap.hidden = total <= FILTER_THRESHOLD;
+    loadShortcuts();
     who.textContent = payload.username ? "Signed in as " + payload.username : "";
     renderList();
     // The list has arrived. If focus is still parked on the panel waiting for
@@ -2661,7 +2838,14 @@
     }
   }
 
+  function disableShortcuts(disabled) {
+    views.inert = disabled;
+    list.inert = disabled;
+    if (previousLink) previousLink.hidden = disabled;
+  }
+
   function setVersionSwitchControlsDisabled(disabled) {
+    disableShortcuts(disabled);
     root.classList.toggle("version-switching", disabled);
     if (disabled) {
       panel.setAttribute("aria-busy", "true");
@@ -2804,6 +2988,10 @@
 
   function setPlacing(next) {
     placing = !!next;
+    // Keep the menu under the pointer as the toolbar previews a new edge.
+    positionMenu.setAttribute("data-anchor", position);
+    root.setAttribute("data-position", position);
+    updatePositionControls();
     revealBar(!placing);
     root.classList.toggle("placing", placing);
     positionMenu.setAttribute("aria-hidden", placing ? "false" : "true");
@@ -2821,10 +3009,11 @@
     if (versionReady && !snapshotActive && !versionNotice.hidden) {
       wanted.push(versionSwitch);
     }
-    if (!filterWrap.hidden) {
+    if (!filterWrap.hidden && !mobileViewport()) {
       wanted.push(filter);
     }
     wanted.push(list.querySelector("a.item"));
+    if (!views.hidden) wanted.push(views.querySelector("[aria-pressed=true]"));
 
     for (var i = 0; i < wanted.length; i++) {
       if (wanted[i] && wanted[i].offsetParent !== null) {
@@ -2864,7 +3053,8 @@
       // to the document covers the visitor who was in the app when they
       // clicked, whose focus is genuinely outside the root.
       lastFocus = shadow.activeElement || document.activeElement;
-      load();
+      if (loaded) render();
+      else load();
       pendingFocus = !placeFocus();
     } else if (lastFocus && typeof lastFocus.focus === "function") {
       // Returning focus to the app is not politeness, it is the difference
@@ -3048,7 +3238,104 @@
     window.location.reload();
   }));
 
+
+  var hintTimer;
+  // Hover leaves focus in the hosted app. Observe Escape only for the life
+  // of the hint and let the app continue handling its own keys.
+  function dismissHint(ev) {
+    if (ev.key === "Escape") hideHint();
+  }
+
+  function hideHint() {
+    window.clearTimeout(hintTimer);
+    window.removeEventListener("keydown", dismissHint, true);
+    miniHint.hidden = true;
+  }
+
+  var showHint = guard(function () {
+    if (placing || drag || !closeBtn.offsetWidth) return;
+    var box = bar.getBoundingClientRect();
+    var button = closeBtn.getBoundingClientRect();
+    miniHint.hidden = false;
+    window.addEventListener("keydown", dismissHint, true);
+    var w = miniHint.offsetWidth;
+    var h = miniHint.offsetHeight;
+    var x = button.left + (button.width - w) / 2;
+    var y = box.top > window.innerHeight / 2 ? box.top - h - 8 : box.bottom + 8;
+    if (position === "left-center" || position === "right-center") {
+      x = position === "left-center" ? box.right + 9 : box.left - w - 9;
+      y = button.top + (button.height - h) / 2;
+    }
+    miniHint.style.left = Math.max(12, Math.min(window.innerWidth - w - 12, x)) + "px";
+    miniHint.style.top = Math.max(6, Math.min(window.innerHeight - h - 6, y)) + "px";
+  });
+
+  closeBtn.addEventListener("pointerenter", guard(function (ev) {
+    if (ev.pointerType !== "touch") hintTimer = window.setTimeout(showHint, 320);
+  }));
+  closeBtn.addEventListener("focus", guard(function () {
+    if (closeBtn.matches(":focus-visible")) showHint();
+  }));
+  ["pointerleave", "pointerdown", "blur"].forEach(function (name) {
+    closeBtn.addEventListener(name, hideHint);
+  });
+  window.addEventListener("resize", hideHint);
+  window.addEventListener("blur", hideHint);
+
+  // The actual controls update immediately. An inert copy clips the fading
+  // content while the grid travels at its natural size between the two docks.
+  var finishMotion;
+  function geometry(element) {
+    var box = element.getBoundingClientRect();
+    var icon = (element === bar ? switchMark : restoreBtn).querySelector("svg").getBoundingClientRect();
+    return {
+      frame: {
+        left: box.left + "px", top: box.top + "px", width: box.width + "px", height: box.height + "px",
+        borderRadius: window.getComputedStyle(element).borderRadius
+      },
+      grid: { transform: "translate(" + (icon.left - box.left) + "px," + (icon.top - box.top) + "px)" }
+    };
+  }
+
+  var prepareMotion = guard(function (from) {
+    hideHint();
+    if (finishMotion) finishMotion();
+    if (from.animate && from.offsetWidth && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return geometry(from);
+    }
+  });
+
+  function playMotion(start, to) {
+    if (!start || !to.offsetWidth) return;
+    var end = geometry(to);
+    var closing = to === restoreBtn;
+    var expanded = closing ? start.frame : end.frame;
+    var shell = div("mini-motion");
+    var copy = bar.cloneNode(true);
+    copy.style.width = expanded.width;
+    copy.style.height = expanded.height;
+    var grid = restoreBtn.querySelector("svg").cloneNode(true);
+    shell.inert = true;
+    shell.setAttribute("aria-hidden", "true");
+    shell.append(copy, grid);
+    var timing = { duration: 180, easing: "cubic-bezier(.35,0,.2,1)", fill: "both" };
+    var motion = shell.animate([start.frame, end.frame], timing);
+    grid.animate([start.grid, end.grid], timing);
+    copy.animate(closing ? [{ opacity: 1 }, { opacity: 0, offset: 0.34 }, { opacity: 0 }] :
+      [{ opacity: 0 }, { opacity: 0, offset: 0.68 }, { opacity: 1 }], timing);
+    function finish() {
+      if (finishMotion !== finish) return;
+      shell.remove();
+      to.style.removeProperty("opacity");
+      finishMotion = null;
+    }
+    motion.onfinish = motion.oncancel = finishMotion = finish;
+    root.appendChild(shell);
+    to.style.opacity = "0";
+  }
+
   closeBtn.addEventListener("click", guard(function () {
+    var start = prepareMotion(bar);
     setSessionOpen(false, false);
     setBookmarkOpen(false, false);
     setOpen(false);
@@ -3060,9 +3347,11 @@
     if (snapshotActive) {
       offerSessionOwner("overlay");
     }
+    playMotion(start, restoreBtn);
   }));
 
   restoreBtn.addEventListener("click", guard(function () {
+    var start = prepareMotion(restoreBtn);
     rememberDismissal(false);
     root.classList.remove("dismissed");
     announceChatHost();
@@ -3071,10 +3360,11 @@
     if (snapshotActive) {
       offerSessionOwner("switcher");
     }
+    playMotion(start, bar);
   }));
 
-  moveBtn.addEventListener("click", guard(function () {
-    if (suppressMoveClick) {
+  moveBtn.addEventListener("click", guard(function (ev) {
+    if (suppressMoveClick && ev.detail) {
       suppressMoveClick = false;
       return;
     }
@@ -3091,7 +3381,15 @@
     }
   }));
 
+  function previewPosition(ev) {
+    if (placing) root.setAttribute("data-position", ev.currentTarget.getAttribute("data-position"));
+  }
+  positionMenu.addEventListener("pointerleave", guard(function () {
+    if (placing) root.setAttribute("data-position", position);
+  }));
   for (var pbi = 0; pbi < positionButtons.length; pbi++) {
+    positionButtons[pbi].addEventListener("pointerenter", guard(previewPosition));
+    positionButtons[pbi].addEventListener("focus", guard(previewPosition));
     positionButtons[pbi].addEventListener("click", guard(function (ev) {
       setPosition(ev.currentTarget.getAttribute("data-position"));
       setPlacing(false);
@@ -3105,21 +3403,22 @@
   function nearestPosition(x, y) {
     var width = window.innerWidth || document.documentElement.clientWidth || 1;
     var height = window.innerHeight || document.documentElement.clientHeight || 1;
-    var barWidth = bar.offsetWidth || Math.min(264, Math.max(1, width - 24));
-    var half = barWidth / 2;
     var points = {
       "top-center": [width / 2, 32],
-      "top-right": [width - 12 - half, 32],
-      "left-center": [12 + half, height / 2],
-      "right-center": [width - 12 - half, height / 2]
+      "top-right": [width - 48, 32],
+      "left-center": [32, height / 2],
+      "right-center": [width - 32, height / 2]
     };
     var closest = POSITIONS[0];
     var best = Infinity;
     for (var i = 0; i < POSITIONS.length; i++) {
-      var point = points[POSITIONS[i]];
+      var box = guides[i].getBoundingClientRect();
+      var point = box.width ? [box.left + box.width / 2, box.top + box.height / 2] : points[POSITIONS[i]];
       var dx = x - point[0];
       var dy = y - point[1];
       var distance = dx * dx + dy * dy;
+      // A narrow boundary buffer prevents flicker between neighboring docks.
+      if (drag && drag.moved && drag.preview === POSITIONS[i]) distance *= 0.92;
       if (distance < best) {
         best = distance;
         closest = POSITIONS[i];
@@ -3141,12 +3440,13 @@
     if (ev.button !== undefined && ev.button !== 0) {
       return;
     }
+    if (drag) return;
+    suppressMoveClick = false;
     drag = {
       id: ev.pointerId,
       startX: ev.clientX,
       startY: ev.clientY,
-      x: ev.clientX,
-      y: ev.clientY,
+      preview: position,
       moved: false
     };
     setSessionOpen(false, false);
@@ -3163,49 +3463,34 @@
     if (!drag || (ev.pointerId !== undefined && ev.pointerId !== drag.id)) {
       return;
     }
-    drag.x = ev.clientX;
-    drag.y = ev.clientY;
-    var dx = drag.x - drag.startX;
-    var dy = drag.y - drag.startY;
+    var dx = ev.clientX - drag.startX;
+    var dy = ev.clientY - drag.startY;
     if (!drag.moved && dx * dx + dy * dy < 25) {
       return;
     }
     drag.moved = true;
     ev.preventDefault();
-    var width = window.innerWidth || document.documentElement.clientWidth || 1;
-    var height = window.innerHeight || document.documentElement.clientHeight || 1;
-    var halfWidth = (bar.offsetWidth || 264) / 2;
-    var halfHeight = 20;
-    var x = Math.max(12 + halfWidth, Math.min(width - 12 - halfWidth, drag.x));
-    var y = Math.max(12 + halfHeight, Math.min(height - 12 - halfHeight, drag.y));
     root.classList.add("dragging");
-    bar.style.top = String(y - halfHeight) + "px";
-    bar.style.right = "auto";
-    bar.style.left = String(x - halfWidth) + "px";
-    bar.style.transform = "none";
-    markNearest(nearestPosition(drag.x, drag.y));
+    drag.preview = nearestPosition(ev.clientX, ev.clientY);
+    root.setAttribute("data-position", drag.preview);
+    markNearest(drag.preview);
   }));
 
   function finishDrag(ev) {
-    if (!drag || (ev.pointerId !== undefined && ev.pointerId !== drag.id)) {
-      return;
-    }
-    if (drag.moved) {
-      suppressMoveClick = true;
-      setPosition(nearestPosition(drag.x, drag.y));
-    }
-    root.classList.remove("dragging");
-    bar.style.top = "";
-    bar.style.right = "";
-    bar.style.left = "";
-    bar.style.transform = "";
-    markNearest("");
+    if (!drag || (ev.pointerId !== undefined && ev.pointerId !== drag.id)) return;
+    if (drag.moved && ev.type === "pointerup") setPosition(drag.preview);
+    else root.setAttribute("data-position", position);
+    suppressMoveClick = drag.moved;
     drag = null;
+    root.classList.remove("dragging");
+    markNearest("");
     revealBar(true);
   }
 
   moveBtn.addEventListener("pointerup", guard(finishDrag));
   moveBtn.addEventListener("pointercancel", guard(finishDrag));
+  moveBtn.addEventListener("lostpointercapture", guard(finishDrag));
+  window.addEventListener("blur", guard(finishDrag));
 
   bar.addEventListener("pointerenter", guard(function () {
     revealBar(false);
@@ -3222,7 +3507,13 @@
   window.addEventListener("resize", guard(function () {
     revealBar(true);
   }));
-  window.addEventListener("pageshow", guard(resetNavigation));
+  window.addEventListener("pageshow", guard(function (ev) {
+    resetNavigation();
+    if (ev.persisted && open && loaded) {
+      render();
+      placeFocus();
+    }
+  }));
   window.addEventListener(SESSION_EVENT, guard(function (ev) {
     var detail = ev && ev.detail ? ev.detail : {};
     if (detail.state === "connected") {
@@ -3438,11 +3729,34 @@
     renderList();
   }));
 
+  panel.addEventListener("keydown", guard(function (ev) {
+    if (navigating || versionSwitching || ev.isComposing || ev.altKey || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+    var fromSearch = ev.target === filter;
+    if (!fromSearch && !ev.target.matches("a.item")) return;
+    if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp" && !(fromSearch && ev.key === "Enter")) return;
+    var links = Array.from(list.querySelectorAll("a.item"));
+    if (!links.length) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.key === "Enter") {
+      if (filter.value.trim() && !links[0].classList.contains("current")) links[0].click();
+      return;
+    }
+    var index = links.indexOf(ev.target) + (ev.key === "ArrowUp" ? -1 : 1);
+    if (index < 0 && !fromSearch && !filterWrap.hidden) filter.focus();
+    else links[index < 0 ? links.length - 1 : index % links.length].focus();
+  }));
+
   // Key handling is bound on the shadow root, not the document: an app that
   // listens for its own shortcuts on document must not see the visitor typing
   // into our filter box, and we must not see theirs.
   root.addEventListener("keydown", guard(function (ev) {
     if (navigating || versionSwitching) {
+      return;
+    }
+    if (drag && ev.key === "Escape") {
+      ev.stopPropagation();
+      finishDrag(ev);
       return;
     }
     if (chatOpen && chatBody) {

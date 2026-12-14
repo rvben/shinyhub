@@ -163,6 +163,22 @@ try {
   await tab.goto(`${origin}/app/demo/`);
   await tab.waitForFunction(() => window.__navShadow && window.__navShadow.querySelector('.bar'));
 
+  await check('the embedded switcher retains every parsed CSS rule from the readable source', async () => {
+    const rules = (target) => target.evaluate(() =>
+      Array.from(window.__navShadow.adoptedStyleSheets[0].cssRules, (rule) => rule.cssText));
+    const sourceTab = await browser.newPage();
+    try {
+      const body = await readFile(new URL('../internal/appnav/assets/nav.js', import.meta.url));
+      await sourceTab.route('**/nav.js', (route) => route.fulfill({ body, contentType: 'text/javascript' }));
+      await sourceTab.goto(`${origin}/app/demo/`);
+      const source = await rules(sourceTab);
+      assert.ok(source.some((rule) => rule.includes('.mini-hint')));
+      assert.deepEqual(await rules(tab), source);
+    } finally {
+      await sourceTab.close();
+    }
+  });
+
   await check('app list panel takes focus when opened', async () => {
     await openFromKeyboard(tab, 'button.switch');
     // Until the list arrives the panel holds focus itself, so focus must be
@@ -176,6 +192,118 @@ try {
     await tab.waitForFunction(() => /\bitem\b/.test(window.__navShadow.activeElement?.className || ''));
     await tab.keyboard.press('Escape');
     assert.match(await activeClass(tab), /\bswitch\b/);
+  });
+
+  await check('the compact bar explains minimize on hover and keyboard focus', async () => {
+    const toolbar = await tab.evaluate(() => {
+      const root = window.__navShadow;
+      const rect = root.querySelector('button.close').getBoundingClientRect();
+      return { width: root.querySelector('.bar').offsetWidth, x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    });
+    assert.equal(toolbar.width, 264);
+    await tab.mouse.move(toolbar.x, toolbar.y);
+    await tab.waitForFunction(() => window.__navShadow.querySelector('.mini-hint').offsetWidth > 0);
+    await tab.keyboard.press('Escape');
+    assert.equal(await tab.evaluate(() => window.__navShadow.querySelector('.mini-hint').offsetWidth), 0,
+      'Escape must also dismiss a pointer-only hint');
+    await tab.mouse.move(10, 100);
+    await tab.evaluate(() => window.__navShadow.querySelector('button.switch').focus());
+    await tab.keyboard.press('Tab');
+    assert.match(await activeClass(tab), /\bclose\b/);
+    assert.ok(await tab.evaluate(() => window.__navShadow.querySelector('.mini-hint').offsetWidth > 0));
+    await tab.keyboard.press('Escape');
+    assert.equal(await tab.evaluate(() => window.__navShadow.querySelector('.mini-hint').offsetWidth), 0);
+  });
+
+  await check('the grid travels with the switcher in both directions and respects reduced motion', async () => {
+    await tab.emulateMedia({ reducedMotion: 'no-preference' });
+    for (const selector of ['.close', '.restore']) {
+      const frames = await tab.evaluate((button) => {
+        const root = window.__navShadow;
+        root.querySelector(button).click();
+        const shell = root.querySelector('.mini-motion');
+        const animation = shell.getAnimations()[0];
+        const keys = animation.effect.getKeyframes();
+        const icon = shell.querySelector(':scope > svg').getAnimations()[0].effect.getKeyframes();
+        return [animation.effect.getTiming().duration, keys[0].width, keys.at(-1).width,
+          icon[0].transform !== icon.at(-1).transform, shell.inert];
+      }, selector);
+      assert.deepEqual(frames, selector === '.close'
+        ? [180, '264px', '30px', true, true]
+        : [180, '30px', '264px', true, true]);
+      await tab.waitForFunction(() => !window.__navShadow.querySelector('.mini-motion'));
+    }
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+    assert.equal(await tab.evaluate(() => {
+      const root = window.__navShadow;
+      root.querySelector('.close').click();
+      const instant = !root.querySelector('.mini-motion') && root.querySelector('.restore').offsetWidth === 30;
+      root.querySelector('.restore').click();
+      return instant && !root.querySelector('.mini-motion') && root.querySelector('.bar').offsetWidth === 264;
+    }), true);
+    await tab.emulateMedia({ reducedMotion: null });
+  });
+
+  await check('the restore tab stays on the edge across reloads and restores keyboard focus', async () => {
+    await openFromKeyboard(tab, 'button.close');
+    assert.equal(await activeClass(tab), 'restore');
+    await tab.reload();
+    const rect = await tab.evaluate(() => {
+      const box = window.__navShadow.querySelector('.restore').getBoundingClientRect();
+      return [box.width, box.height, box.top];
+    });
+    assert.deepEqual(rect, [30, 30, 0]);
+    await tab.mouse.move(1248, 15);
+    assert.equal(await tab.evaluate(() => window.__navShadow.querySelector('.bar').offsetWidth), 0);
+    await openFromKeyboard(tab, 'button.restore');
+    assert.match(await activeClass(tab), /\bswitch\b/);
+  });
+
+  await check('keyboard placement previews a different edge and Escape cancels the move', async () => {
+    const position = () => tab.evaluate(() => window.__navShadow.querySelector('.root').dataset.position);
+    await openFromKeyboard(tab, 'button.move');
+    await tab.keyboard.press('ArrowDown');
+    assert.equal(await position(), 'left-center');
+    await tab.keyboard.press('Escape');
+    assert.equal(await position(), 'top-right');
+    assert.match(await activeClass(tab), /\bmove\b/);
+  });
+
+  await check('mobile favorites stay usable when the last favorite is removed', async () => {
+    await tab.setViewportSize({ width: 390, height: 844 });
+    await openFromKeyboard(tab, 'button.switch');
+    await tab.waitForFunction(() => window.__navShadow.querySelector('.panel').getBoundingClientRect().bottom === innerHeight);
+    await openFromKeyboard(tab, '[data-slug=sales] + .favorite');
+    await openFromKeyboard(tab, '[data-view=favorites]');
+    assert.equal(await tab.evaluate(() => window.__navShadow.querySelectorAll('.item').length), 1);
+    await openFromKeyboard(tab, '.favorite');
+    assert.equal(await tab.evaluate(() => window.__navShadow.activeElement?.dataset.view), 'favorites');
+    await tab.keyboard.press('Escape');
+    assert.match(await activeClass(tab), /\bswitch\b/);
+    await tab.setViewportSize({ width: 1280, height: 800 });
+  });
+
+  await check('the chat toolbar starts its animation flush with the bottom dock', async () => {
+    await tab.setViewportSize({ width: 390, height: 844 });
+    const offset = await tab.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('shinyhub:chat:capabilities', { detail: { version: 1, enabled: true } }));
+      const root = window.__navShadow;
+      const bar = root.querySelector('.bar').getBoundingClientRect();
+      root.querySelector('.close').click();
+      const shell = root.querySelector('.mini-motion');
+      shell.getAnimations({ subtree: true }).forEach((animation) => {
+        animation.pause();
+        animation.currentTime = 0;
+      });
+      const start = shell.querySelector('.bar').getBoundingClientRect();
+      return [innerHeight - bar.bottom, start.top - bar.top];
+    });
+    assert.deepEqual(offset, [12, 0]);
+    await tab.evaluate(() => {
+      window.__navShadow.querySelector('.restore').click();
+      window.dispatchEvent(new CustomEvent('shinyhub:chat:capabilities', { detail: { version: 1, enabled: false } }));
+    });
+    await tab.setViewportSize({ width: 1280, height: 800 });
   });
 
   await check('view-link dialog takes focus when opened', async () => {

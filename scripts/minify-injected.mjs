@@ -56,9 +56,20 @@ const OPTIONS = {
 
 const siblingOf = (source) => source.replace(/\.js$/, '.min.js');
 
+// Terser leaves the switcher's CSS strings intact. Strip only whitespace
+// around braces and after declaration punctuation, preserving quoted values,
+// descendant selectors and spaces around arithmetic in calc().
+function compactSwitcherCSS(code) {
+  return code.replace(/var CSS = \[[\s\S]*?\n  \];/, (block) =>
+    block.replace(/"(?:[^"\\\n]|\\.)*"/g, (literal) =>
+      literal.includes('\\') ? literal : literal.replace(/'[^']*'| *\{ *| +\}|[:;] +/g, (part) => part.trim())
+    )
+  );
+}
+
 async function minified(source) {
   const code = await readFile(resolve(root, source), 'utf8');
-  const out = await minify(code, OPTIONS);
+  const out = await minify(source === SWITCHER ? compactSwitcherCSS(code) : code, OPTIONS);
   return out.code + '\n';
 }
 

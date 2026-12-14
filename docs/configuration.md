@@ -632,7 +632,18 @@ On by default. What it does, and what it deliberately does not do:
   per request against the same rules as the dashboard. An anonymous visitor
   sees the public ones. It names no application the caller could not have
   listed for themselves.
-- A visitor can dismiss it for the tab; it comes back on reload.
+- Select the dash at the end of the bar to minimize the switcher. Hover
+  over it or focus it with the keyboard to see **Minimize switcher**.
+  The grid stays at the screen edge across reloads in that tab. Select
+  the grid to restore the bar. Drag the grip or click it to preview and
+  choose a position. Escape cancels a preview.
+- Star an application to find it under **Favorites**. The browser remembers
+  favorites per signed-in user. Anonymous favorites last for the tab.
+  **Recent** and **Previous** use this tab's switcher history. Shortcuts
+  store application slugs and only link to openable apps in the current list.
+- Lists with more than eight applications support search by application
+  name, slug or project. For example, `rvn exp` finds Revenue explorer.
+  Use the arrow keys to select a result and Enter to open it.
 - It is also added to the pages ShinyHub serves in the application's place -
   starting, deploying, at capacity, stopped, crashed, awaiting a first deploy,
   and the two access-denied pages - which are the surfaces where a visitor is

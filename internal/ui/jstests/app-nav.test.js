@@ -554,6 +554,7 @@ test('a failed version switch remains retryable and restores focus', async (t) =
 
 test('a stalled version switch times out into a retryable, dismissible state', async (t) => {
   const m = mount({
+    payload: { apps: [app('demo'), app('lab')] },
     attrs: {
       'data-served-generation': 'served-old',
       'data-version-url': VERSION_URL,
@@ -564,12 +565,16 @@ test('a stalled version switch times out into a retryable, dismissible state', a
     captureTimers: true,
   });
   t.after(() => m.dom.window.close());
+  m.window.sessionStorage.setItem('shinyhub-app-nav:recent:', '["lab"]');
   await flush();
   await flush();
   m.openBtn().focus();
   await m.open();
   m.q('button.version-switch').click();
 
+  assert.ok(m.q('.previous').hidden);
+  assert.ok(m.q('.views').inert);
+  assert.ok(m.q('.list').inert);
   const request = m.fetches.find((entry) => entry.url === SWITCH_URL);
   const deadline = m.timerRecords.find((timer) => timer.delay === 12000);
   assert.ok(deadline, 'the switch request has no bounded deadline');
@@ -578,6 +583,9 @@ test('a stalled version switch times out into a retryable, dismissible state', a
   await flush();
 
   assert.equal(request.opts.signal.aborted, true);
+  assert.equal(m.q('.previous').hidden, false);
+  assert.equal(m.q('.views').inert, false);
+  assert.equal(m.q('.list').inert, false);
   assert.equal(m.root().classList.contains('version-switching'), false);
   assert.ok(m.root().classList.contains('version-error'));
   assert.equal(m.q('button.version-switch').disabled, false);
@@ -2228,6 +2236,113 @@ test('filtering narrows the list by name and by slug, and says when nothing matc
   assert.match(m.q('.note').textContent, /No apps match/);
 });
 
+test('search accepts abbreviated names and project terms and prioritizes direct matches', async () => {
+  const apps = [app('demo', { name: 'Revenue report' }), app('west', {
+    name: 'RevR', project_slug: 'sales', project_name: 'West Coast',
+  }), ...Array.from({ length: 7 }, (_, i) => app(`extra-${i}`))];
+  const m = mount({ payload: { apps } });
+  await m.open();
+  const search = (value) => {
+    m.q('.filter').value = value;
+    m.q('.filter').dispatchEvent(new m.window.Event('input'));
+    return m.labels();
+  };
+  assert.deepEqual(search('revr'), ['RevR', 'Revenue report']);
+  assert.deepEqual(search('west revr'), ['RevR']);
+  assert.deepEqual(search('coast'), ['RevR']);
+  assert.deepEqual(search('rvrpt'), ['Revenue report']);
+  assert.deepEqual(search('coast xyz'), []);
+});
+
+test('favorites persist by user and recent shortcuts only resolve accessible destinations', async () => {
+  const payload = { username: 'operator', apps: [app('demo'), app('sales'), app('hr', { openable: false }), app('lab')] };
+  const m = mount({ payload });
+  m.window.sessionStorage.setItem('shinyhub-app-nav:recent:operator', '["hr","missing","sales","lab"]');
+  m.window.localStorage.setItem('shinyhub-app-nav:favorites:other', '["lab"]');
+  await m.open();
+  assert.equal(m.q('.previous').getAttribute('href'), '/app/sales/');
+  assert.equal(m.qa('.favorite').length, 3);
+  assert.equal(m.qa('.favorite[aria-pressed=true]').length, 0);
+  m.q('[data-slug=sales] + .favorite').click();
+  assert.equal(m.window.localStorage.getItem('shinyhub-app-nav:favorites:operator'), '["sales"]');
+  m.q('[data-view=favorites]').click();
+  assert.deepEqual(m.labels(), ['sales']);
+  m.q('.favorite').click();
+  assert.deepEqual(m.labels(), []);
+  assert.match(m.q('.note').textContent, /star/i);
+  m.q('[data-view=recent]').click();
+  assert.deepEqual(m.labels(), ['sales', 'lab']);
+  m.q('[data-view=all]').click();
+  assert.equal(m.qa('.item.down').length, 1);
+  assert.deepEqual(JSON.parse(m.window.sessionStorage.getItem('shinyhub-app-nav:recent:operator')).slice(0, 2), ['demo', 'sales']);
+});
+
+test('storage failures leave a functional in-memory favorites list', async () => {
+  const m = mount({ payload: { apps: [app('demo'), app('lab')] } });
+  Object.defineProperty(m.window, 'sessionStorage', { get() { throw new Error('blocked'); } });
+  await m.open();
+  m.q('[data-slug=lab] + .favorite').click();
+  m.q('[data-view=favorites]').click();
+  assert.deepEqual(m.labels(), ['lab']);
+  assert.equal(m.q('.previous'), null);
+});
+
+test('a cancelled drag previews the actual destination and preserves the saved position', () => {
+  const m = mount({ position: 'top-right' });
+  const pointer = (type) => m.moveBtn().dispatchEvent(new m.window.MouseEvent(type, {
+    bubbles: true, clientX: type === 'pointerdown' ? 910 : 25, clientY: 390, button: 0,
+  }));
+  pointer('pointerdown');
+  pointer('pointermove');
+  assert.equal(m.root().dataset.position, 'left-center');
+  assert.equal(m.window.localStorage.getItem(POSITION_KEY), 'top-right');
+  pointer('pointercancel');
+  assert.equal(m.root().dataset.position, 'top-right');
+  assert.equal(m.window.localStorage.getItem(POSITION_KEY), 'top-right');
+  m.moveBtn().click();
+  assert.ok(m.root().classList.contains('placing'));
+});
+test('favoriting preserves an intervening change from another tab', async () => {
+  const m = mount({ payload: { username: 'operator', apps: [app('demo'), app('lab')] } });
+  await m.open();
+  const key = 'shinyhub-app-nav:favorites:operator';
+  m.window.localStorage.setItem(key, '["demo"]');
+  m.q('[data-slug=lab] + .favorite').click();
+  assert.deepEqual(JSON.parse(m.window.localStorage.getItem(key)), ['demo', 'lab']);
+  m.q('[data-view=favorites]').click();
+  assert.deepEqual(m.labels(), ['demo', 'lab']);
+});
+
+test('readable storage with no quota keeps favorites in memory across opens', async () => {
+  const m = mount({ payload: { username: 'operator', apps: [app('demo'), app('lab')] } });
+  Object.defineProperty(m.window, 'localStorage', { value: {
+    getItem() { return null; },
+    setItem() { throw new Error('quota exceeded'); },
+  } });
+  await m.open();
+  m.q('[data-slug=lab] + .favorite').click();
+  m.q('.headclose').click();
+  await m.open();
+  m.q('[data-view=favorites]').click();
+  assert.deepEqual(m.labels(), ['lab']);
+});
+
+test('Enter in search never skips the current app to navigate to another result', async () => {
+  const apps = [app('demo', { name: 'Sales' }), app('sales-forecast'),
+    ...Array.from({ length: 7 }, (_, i) => app(`extra-${i}`))];
+  const m = mount({ payload: { apps } });
+  await m.open();
+  const filter = m.q('.filter');
+  const enter = (value) => {
+    filter.value = value;
+    filter.dispatchEvent(new m.window.Event('input'));
+    filter.dispatchEvent(new m.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  };
+  enter('sales');
+  assert.equal(m.panel().getAttribute('aria-busy'), null);
+  enter('forecast');
+  assert.equal(m.q('.opening-item').dataset.slug, 'sales-forecast');
+});
 test('a clipped list says it is clipped, in the list and in the count', async () => {
   // The server caps the answer. A switcher that renders the first page with nothing
   // to mark the edge is telling the visitor this is their whole fleet, and the
@@ -2340,15 +2455,15 @@ test('the restore tab brings the full switcher back without fetching the list', 
   assert.equal(m.fetches.length, 0, 'restoring the bar fetched a list the visitor did not open');
 });
 
-test('the dismiss control does not promise that reloading brings the switcher back', async () => {
-  // The dismissal lives in sessionStorage, so a reload keeps it hidden and only
-  // closing the tab clears it. Copy offering a reload as the way back sends the
-  // visitor to do the one thing that cannot work.
+test('the compact minimize button names the action and explains how to restore the bar', () => {
   const m = mount({ payload: { apps: [app('one')] } });
-  const title = m.closeBtn().title;
-  assert.ok(title, 'the dismiss control has no tooltip at all');
-  assert.doesNotMatch(title, /reload/i, `dismiss tooltip offers a reload as the way back: ${title}`);
-  assert.match(title, /tab/i, `dismiss tooltip does not say the scope is this tab: ${title}`);
+  const button = m.closeBtn();
+  assert.equal(button.textContent, '');
+  assert.equal(button.getAttribute('aria-label'), 'Minimize switcher');
+  assert.match(button.getAttribute('aria-description'), /this tab.*grid.*restore/i);
+  assert.equal(button.title, '', 'the native tooltip would duplicate the custom hint');
+  assert.equal(m.q('.mini-hint').textContent, button.getAttribute('aria-label'));
+  assert.ok(m.q('.mini-hint').hidden);
 });
 
 test('the panel carries its own close control', async () => {
