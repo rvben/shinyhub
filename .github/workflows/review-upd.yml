@@ -37,6 +37,7 @@ jobs:
         examples/dash-demo/requirements.txt
         examples/fastapi-demo/requirements.txt
         examples/identity-demo/requirements.txt
+        examples/proactive-analytics/requirements.txt
         examples/streamlit-demo/requirements.txt
         go.mod
         go.sum
@@ -56,4 +57,9 @@ jobs:
         packaging/python-identity/pyproject.toml
         packaging/python/pyproject.toml
         packaging/vscode/package.json
+        scripts/acceptance/entra-browser/pyproject.toml
+        scripts/acceptance/entra-browser/uv.lock
+        scripts/acceptance/fixtures/requirements.txt
+        scripts/docs-requirements.txt
         skills/deploy-shinyhub/example-app/requirements.txt
+        testdata/e2e-app/requirements.txt
