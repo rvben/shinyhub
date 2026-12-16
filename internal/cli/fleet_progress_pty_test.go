@@ -70,19 +70,23 @@ func TestFleetProgressPTY(t *testing.T) {
 			for key, value := range controlled {
 				cmd.Env = append(cmd.Env, key+"="+value)
 			}
-			output, err := cmd.CombinedOutput()
+			// The harness reports on stdout. A python3 shim can print warnings on
+			// stderr, so keep that stream out of the JSON.
+			var diagnostics strings.Builder
+			cmd.Stderr = &diagnostics
+			output, err := cmd.Output()
 			if err != nil {
 				if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 77 {
-					t.Skipf("PTY unavailable: %s", output)
+					t.Skipf("PTY unavailable: %s%s", output, diagnostics.String())
 				}
-				t.Fatalf("PTY harness: %v\n%s", err, output)
+				t.Fatalf("PTY harness: %v\n%s%s", err, output, diagnostics.String())
 			}
 			var capture struct {
 				Terminal string `json:"terminal"`
 				Stdout   string `json:"stdout"`
 			}
 			if err := json.Unmarshal(output, &capture); err != nil {
-				t.Fatalf("invalid harness result: %v\n%s", err, output)
+				t.Fatalf("invalid harness result: %v\n%s%s", err, output, diagnostics.String())
 			}
 			sgr := regexp.MustCompile("\x1b\\[[0-9;]*m")
 			if got := sgr.MatchString(capture.Terminal); got != tc.color {
