@@ -14,9 +14,9 @@
     "test:live-upgrade": "node scripts/browser-lifecycle-e2e.mjs --live-upgrade"
   },
   "devDependencies": {
-    "axe-core": "^4.14.0",
+    "axe-core": "^4.14.1",
     "jsdom": "^25.0.1",
-    "oxlint": "1.92.0",
+    "oxlint": "1.97.0",
     "terser": "5.51.4"
   }
 }
