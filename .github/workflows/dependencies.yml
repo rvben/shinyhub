@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   update:
-    uses: rvben/upd/.github/workflows/dependency-health.yml@b183939ff7dc62539afb00b3c555ffbfe3c5d58b # v0.18.2
+    uses: rvben/upd/.github/workflows/dependency-health.yml@cad6d39f8fe0f705dbc33316a21db00b465cab4a # v0.18.13
     with:
       langs: go,node,python,actions
       lock: true
