@@ -122,10 +122,6 @@ func (s *Store) ReconcileDeployObligationsForDeployment(appID, deploymentID int6
 	if status != DeploymentSucceeded {
 		return nil, fmt.Errorf("reconcile deploy obligations: deployment %d is %s, not succeeded", deploymentID, status)
 	}
-	if digest == "" {
-		return nil, fmt.Errorf("reconcile deploy obligations: deployment %d has no content digest", deploymentID)
-	}
-
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, app_id, name, cron_expr, command_json, inputs_json, enabled, timeout_seconds,
 		       overlap_policy, missed_policy, deploy_trigger, timezone, on_success,
@@ -150,6 +146,9 @@ func (s *Store) ReconcileDeployObligationsForDeployment(appID, deploymentID int6
 
 	var out []*ScheduleDeployObligation
 	for _, schedule := range schedules {
+		if digest == "" && owesDeployRuns(schedule) {
+			return nil, fmt.Errorf("reconcile deploy obligations: deployment %d has no content digest", deploymentID)
+		}
 		o, err := reconcileScheduleObligationTx(ctx, tx, schedule, deploymentID, version, digest)
 		if err != nil {
 			return nil, fmt.Errorf("reconcile schedule %q: %w", schedule.Name, err)
@@ -165,8 +164,14 @@ func (s *Store) ReconcileDeployObligationsForDeployment(appID, deploymentID int6
 	return out, nil
 }
 
+// owesDeployRuns reports whether promoting a deployment can oblige this
+// schedule to run.
+func owesDeployRuns(schedule *Schedule) bool {
+	return !schedule.Retired && schedule.Enabled && schedule.DeployTrigger != schedulespec.DeployTriggerNever
+}
+
 func reconcileScheduleObligationTx(ctx context.Context, tx writeTx, schedule *Schedule, deploymentID int64, version, digest string) (*ScheduleDeployObligation, error) {
-	if schedule.Retired || !schedule.Enabled || schedule.DeployTrigger == schedulespec.DeployTriggerNever {
+	if !owesDeployRuns(schedule) {
 		_, err := tx.ExecContext(ctx, `
 			UPDATE schedule_deploy_obligations
 			SET status = 'superseded', updated_at = CURRENT_TIMESTAMP,
@@ -380,12 +385,15 @@ func (s *Store) ReconcileAllDeployObligations() error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	// Each app is reconciled in its own transaction, so one that fails is
+	// reported without holding back the rest.
+	var errs []error
 	for _, target := range targets {
 		if _, err := s.ReconcileDeployObligationsForDeployment(target[0], target[1]); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("app %d: %w", target[0], err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // ClaimNextDeployObligation atomically leases one pending obligation for

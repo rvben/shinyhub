@@ -2,6 +2,8 @@ package db_test
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -635,5 +637,45 @@ func TestScheduleConvergence_SkipsAnAppWhoseDeletionIsUnfinished(t *testing.T) {
 	}
 	if got, err := store.ClaimNextDeployObligationFor(appID, dep.ID); !errors.Is(err, db.ErrNotFound) {
 		t.Errorf("scoped claim for a tombstoned app = %+v, %v; want not found", got, err)
+	}
+}
+
+// One app that cannot be reconciled must not stop the others: the scheduler
+// reconciles every app in one pass, so the first failure would otherwise leave
+// every later app without the runs its deploy owes.
+func TestScheduleConvergence_OneUnreconcilableAppDoesNotBlockTheOthers(t *testing.T) {
+	store := newScheduleStore(t)
+	legacyApp := newScheduleAppFixture(t, store, "legacy")
+	legacyDep := promoteConvergenceDeployment(t, store, legacyApp, "v1", "")
+	createConvergenceSchedule(t, store, legacyApp, `["legacy"]`, schedulespec.DeployTriggerBundleChange)
+	currentApp := newScheduleAppFixture(t, store, "current")
+	promoteConvergenceDeployment(t, store, currentApp, "v1", "sha256:v1")
+	currentSchedule := createConvergenceSchedule(t, store, currentApp, `["current"]`, schedulespec.DeployTriggerBundleChange)
+
+	err := store.ReconcileAllDeployObligations()
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("deployment %d has no content digest", legacyDep.ID)) {
+		t.Errorf("reconcile error = %v, want it to name the deployment without a digest", err)
+	}
+	got, err := store.ClaimNextDeployObligation()
+	if err != nil {
+		t.Fatalf("claim after a partial reconcile: %v", err)
+	}
+	if got.ScheduleID != currentSchedule {
+		t.Errorf("claimed schedule %d, want %d", got.ScheduleID, currentSchedule)
+	}
+}
+
+// A deployment recorded before content digests existed owes nothing when no
+// schedule runs on deploy, so it is not an error either.
+func TestScheduleConvergence_MissingDigestMattersOnlyToDeployTriggeredSchedules(t *testing.T) {
+	store := newScheduleStore(t)
+	bare := newScheduleAppFixture(t, store, "bare")
+	promoteConvergenceDeployment(t, store, bare, "v1", "")
+	cronOnly := newScheduleAppFixture(t, store, "cron-only")
+	promoteConvergenceDeployment(t, store, cronOnly, "v1", "")
+	createConvergenceSchedule(t, store, cronOnly, `["cron"]`, schedulespec.DeployTriggerNever)
+
+	if err := store.ReconcileAllDeployObligations(); err != nil {
+		t.Fatalf("reconcile: %v", err)
 	}
 }

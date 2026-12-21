@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -51,15 +52,16 @@ func (f *fakeJobs) triggerFor(id int64) string {
 
 // fakeStore implements scheduler.Store.
 type fakeStore struct {
-	enabled     []*db.Schedule
-	lastSucc    map[int64]*db.ScheduleRun
-	obligations []*db.ScheduleDeployObligation
-	releases    int
+	reconcileErr error
+	enabled      []*db.Schedule
+	lastSucc     map[int64]*db.ScheduleRun
+	obligations  []*db.ScheduleDeployObligation
+	releases     int
 }
 
 func (s *fakeStore) ListEnabledSchedules() ([]*db.Schedule, error) { return s.enabled, nil }
 func (s *fakeStore) RecoverDeployObligations() error               { return nil }
-func (s *fakeStore) ReconcileAllDeployObligations() error          { return nil }
+func (s *fakeStore) ReconcileAllDeployObligations() error          { return s.reconcileErr }
 func (s *fakeStore) ClaimNextDeployObligation() (*db.ScheduleDeployObligation, error) {
 	if len(s.obligations) == 0 {
 		return nil, db.ErrNotFound
@@ -140,6 +142,19 @@ func TestScheduler_ReconcileWithoutJobsReleasesClaim(t *testing.T) {
 	s.reconcileDeployRuns()
 	if store.releases != 1 {
 		t.Fatalf("released claims = %d, want 1", store.releases)
+	}
+}
+
+// A reconcile error for one app must not hold back the runs already owed to the
+// others.
+func TestScheduler_ReconcileErrorStillDrainsRecordedObligations(t *testing.T) {
+	store := &fakeStore{
+		reconcileErr: errors.New("app 1: deployment 7 has no content digest"),
+		obligations:  []*db.ScheduleDeployObligation{{ID: 1, ScheduleID: 2}},
+	}
+	New(nil, store, time.UTC).reconcileDeployRuns()
+	if len(store.obligations) != 0 {
+		t.Fatal("recorded obligation was not claimed after a reconcile error")
 	}
 }
 

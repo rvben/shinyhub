@@ -346,8 +346,8 @@ func (s *Scheduler) dispatchMissedIfDue(sched *db.Schedule) {
 // producer executions remain failed until an explicit retry or new identity.
 func (s *Scheduler) reconcileDeployRuns() {
 	if err := s.store.ReconcileAllDeployObligations(); err != nil {
-		slog.Warn("reconcile deploy obligations: query failed", "err", err)
-		return
+		// Obligations already recorded, for other apps included, are still due.
+		slog.Warn("reconcile deploy obligations failed", "err", err)
 	}
 	for attempts := 0; attempts < 256; attempts++ {
 		obligation, err := s.store.ClaimNextDeployObligation()
