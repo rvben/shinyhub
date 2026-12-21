@@ -167,3 +167,32 @@ func TestCacheRemoval_RefusesTargetsOutsideTheRoot(t *testing.T) {
 		t.Fatal("a refused removal still deleted a directory")
 	}
 }
+
+func TestClearCacheNamespaces_IgnoresDirectoriesThatAreNoApps(t *testing.T) {
+	root := t.TempDir()
+	namespace := storage.CacheNamespace(root, "demo", 7)
+	// A volume mounted at the cache root has a lost+found only root can read.
+	lostFound := filepath.Join(root, "lost+found")
+	for _, dir := range []string{namespace, filepath.Join(lostFound, "d1")} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(lostFound, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lostFound, 0o750) })
+
+	if err := storage.ClearCacheNamespaces(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(namespace); !os.IsNotExist(err) {
+		t.Errorf("the app's namespace is still there: %v", err)
+	}
+	if err := os.Chmod(lostFound, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(lostFound, "d1")); err != nil {
+		t.Errorf("a directory that belongs to no app was changed: %v", err)
+	}
+}

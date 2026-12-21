@@ -3,6 +3,7 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/fsx"
+	"github.com/rvben/shinyhub/internal/slug"
 )
 
 // A result cache is disposable state an app keeps between its own sessions
@@ -140,6 +142,32 @@ func RemoveAppCache(root, slug string) error {
 		return err
 	}
 	return fsx.RemoveAll(filepath.Join(root, slug))
+}
+
+// ClearCacheNamespaces removes every namespace of every app under root. It is
+// safe only when no process or job of any app is running. The app directories
+// stay, with anything in them that is not a namespace: under per-app OS users
+// their ownership was set up by an administrator. A directory that cannot be an
+// app's, such as the lost+found of a separate volume, is not looked into.
+func ClearCacheNamespaces(root string) error {
+	if root == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", root, err)
+	}
+	var errs []error
+	for _, e := range entries {
+		if e.IsDir() && slug.Valid(e.Name()) {
+			_, err := PruneCacheNamespaces(root, e.Name(), nil, math.MaxInt64)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // checkCacheTarget refuses a removal that would not land inside the cache

@@ -179,6 +179,8 @@ The cache belongs to one deployment of the app:
   of visitors. An R job is a plain script, not `runApp`, so it opens the cache
   itself (`cachem::cache_disk(Sys.getenv("SHINYHUB_CACHE_DIR"))`).
 - **Deleting the app removes it.**
+- **Restoring a backup empties every app's cache.** The cache is not in the
+  backup, and what is on disk was computed from the data the restore replaces.
 
 At startup, ShinyHub also removes cache directories no running deployment is
 using, for example ones left behind by a server that stopped in the middle of a

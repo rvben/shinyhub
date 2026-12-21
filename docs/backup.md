@@ -174,7 +174,8 @@ state has been checked. The steps, in order:
 overrides that, only for a server you have confirmed stopped by other means.
 The check does not see adopted workers, which is why step 2 comes first.
 
-No current data is deleted. The current SQLite database and application
+No current data is deleted, except the apps' [result caches](result-cache.md),
+which the apps fill again. The current SQLite database and application
 trees are moved aside with a `.pre-restore-<timestamp>` suffix; the
 database's `-wal` and `-shm` files follow it and keep their ending, as in
 `shinyhub.db.pre-restore-<timestamp>-wal`. For Postgres the current database

@@ -13,6 +13,7 @@ import (
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/dbtest"
+	"github.com/rvben/shinyhub/internal/storage"
 )
 
 func mkCfg(t *testing.T) *config.Config {
@@ -251,5 +252,45 @@ func rewriteManifestSchema(t *testing.T, archivePath string, schema int) {
 	}
 	if err := out.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Restoring rewinds the deployment ID sequence, so a namespace left by a
+// deployment made after the backup would be handed to the next new deployment.
+func TestRestoreClearsResultCacheNamespaces(t *testing.T) {
+	dbtest.SkipIfPostgres(t)
+	cfg := mkCfg(t)
+	cfg.Storage.AppCacheDir = filepath.Join(filepath.Dir(cfg.Storage.AppDataDir), "app-cache")
+	seed(t, cfg)
+	archive := filepath.Join(t.TempDir(), "snap.tar.gz")
+	if err := backup.Create(cfg, "v1.2.3", archive); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	const laterDeployment = 7
+	stale, err := storage.ProvisionCache(cfg.Storage.AppCacheDir, "demo", laterDeployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "result.rds"), []byte("old code's result"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(cfg.Storage.AppCacheDir, "demo", "operator-notes")
+	if err := os.WriteFile(foreign, []byte("keep"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := backup.Restore(cfg, archive); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	ns, err := storage.ProvisionCache(cfg.Storage.AppCacheDir, "demo", laterDeployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(ns); err != nil || len(entries) != 0 {
+		t.Errorf("deployment %d starts with %d cached entries (err %v), want an empty cache", laterDeployment, len(entries), err)
+	}
+	if _, err := os.Stat(foreign); err != nil {
+		t.Errorf("a file that is not a cache namespace was removed: %v", err)
 	}
 }

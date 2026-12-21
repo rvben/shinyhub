@@ -550,6 +550,15 @@ func restore(cfg *config.Config, archivePath string, force bool) (movedAside []s
 		return nil, fmt.Errorf("verify backup archive before restore: %w", err)
 	}
 
+	// The restored database hands out deployment IDs from where the backup left
+	// off, so a result cache namespace written since then would be given to a new
+	// deployment, which must start empty. Caches of older deployments hold results
+	// computed from data that is about to be replaced. Done before anything is
+	// moved, so a failure leaves the current state as it was.
+	if err := storage.ClearCacheNamespaces(cfg.Storage.AppCacheDir); err != nil {
+		return nil, fmt.Errorf("clear result caches before restore: %w", err)
+	}
+
 	// Second-resolution names let a quick retry overwrite a prior rollback DB
 	// before the matching directory rename fails on its nonempty destination.
 	ts := time.Now().UTC().Format("20060102T150405.000000000Z")
