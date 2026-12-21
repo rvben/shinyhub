@@ -51,6 +51,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -176,8 +177,10 @@ func writeDurableState(cfg *config.Config, tw *tar.Writer, version string, paths
 	if err := writeManifest(tw, manifest); err != nil {
 		return err
 	}
-	if err := addFile(tw, snapPath, dbArchiveEntry); err != nil {
+	if missing, err := addFile(tw, snapPath, dbArchiveEntry); err != nil {
 		return err
+	} else if missing > 0 {
+		return fmt.Errorf("database snapshot %s lost %d bytes while it was archived", snapPath, missing)
 	}
 	if err := addTree(tw, cfg.Storage.AppsDir, appsPrefix, paths.apps); err != nil {
 		return err
@@ -889,16 +892,26 @@ func writeManifest(tw *tar.Writer, m Manifest) error {
 	return nil
 }
 
-func addFile(tw *tar.Writer, src, name string) error {
-	fi, err := os.Stat(src)
-	if err != nil {
-		return fmt.Errorf("stat %s: %w", src, err)
-	}
+// testHookAfterFileHeader runs (in tests only) once a file's size has been
+// written to its header and before its bytes are read, so a test can change the
+// file, or the entries after it, in that window.
+var testHookAfterFileHeader func(src string)
+
+// addFile archives src at the size it has when it is opened, which goes into
+// the header ahead of the bytes. A file that grows meanwhile is cut off there.
+// One that shrinks is filled up with zeros, because the archive cannot be
+// continued with an entry shorter than its header says; missing is the number
+// of bytes filled in.
+func addFile(tw *tar.Writer, src, name string) (missing int64, err error) {
 	f, err := os.Open(src)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", src, err)
+		return 0, fmt.Errorf("open %s: %w", src, err)
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("stat %s: %w", src, err)
+	}
 	hdr := &tar.Header{
 		Name:     name,
 		Mode:     int64(fi.Mode().Perm()),
@@ -907,66 +920,113 @@ func addFile(tw *tar.Writer, src, name string) error {
 		Typeflag: tar.TypeReg,
 	}
 	if err := tw.WriteHeader(hdr); err != nil {
-		return fmt.Errorf("write header %s: %w", name, err)
+		return 0, fmt.Errorf("write header %s: %w", name, err)
 	}
-	if _, err := io.Copy(tw, f); err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
+	if testHookAfterFileHeader != nil {
+		testHookAfterFileHeader(src)
 	}
-	return nil
+	n, err := io.CopyN(tw, f, hdr.Size)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, fmt.Errorf("write %s: %w", name, err)
+	}
+	missing = hdr.Size - n
+	if _, err := io.CopyN(tw, zeros{}, missing); err != nil {
+		return 0, fmt.Errorf("write %s: %w", name, err)
+	}
+	return missing, nil
+}
+
+// zeros is an endless reader of zero bytes.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 // addTree walks root and writes every dir/regular file under it into the
-// archive under prefix. A missing root is not an error (a fresh install may
-// have no apps yet).
+// archive under prefix. original is the root as it was when the backup
+// started, or nil if it did not exist: a missing root is then not an error (a
+// fresh install may have no apps yet).
+//
+// Running apps keep writing in the tree, so an entry that is gone by the time
+// the walk reaches it is left out. The root itself must still be the original
+// one at the end, or a volume that disappeared would pass for an empty tree.
 func addTree(tw *tar.Writer, root, prefix string, original os.FileInfo) error {
-	return filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
-		if p == root && original == nil && os.IsNotExist(err) {
-			return nil
+	checkRoot := func(fi os.FileInfo) error {
+		if !fi.IsDir() || (original != nil && !os.SameFile(original, fi)) {
+			return fmt.Errorf("storage root %q changed during backup", root)
 		}
-		if err != nil {
-			return err
-		}
+		return nil
+	}
+	err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
 		if p == root {
-			if !fi.IsDir() || (original != nil && !os.SameFile(original, fi)) {
-				return fmt.Errorf("storage root %q changed during backup", root)
+			if original == nil && os.IsNotExist(err) {
+				return nil
 			}
+			if err != nil {
+				return err
+			}
+			return checkRoot(fi)
+		}
+		if err == nil {
+			err = addEntry(tw, root, p, prefix, fi)
+		}
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		name := prefix + filepath.ToSlash(rel)
-		switch {
-		case fi.IsDir():
-			return tw.WriteHeader(&tar.Header{
-				Name:     name + "/",
-				Mode:     0o750,
-				Typeflag: tar.TypeDir,
-				ModTime:  fi.ModTime(),
-			})
-		case fi.Mode().IsRegular():
-			return addFile(tw, p, name)
-		case fi.Mode()&os.ModeSymlink != 0:
-			// A Python app's .venv reaches its interpreter through symlinks into
-			// uv's shared store, so dropping them yields a restored venv that uv
-			// rejects as invalid and refuses to repair in place. The link target
-			// is recorded verbatim, including one that points outside the tree.
-			target, err := os.Readlink(p)
-			if err != nil {
-				return fmt.Errorf("read link %s: %w", p, err)
-			}
-			return tw.WriteHeader(&tar.Header{
-				Name:     name,
-				Linkname: target,
-				Mode:     0o777,
-				Typeflag: tar.TypeSymlink,
-				ModTime:  fi.ModTime(),
-			})
-		default:
-			return nil // skip sockets/devices
-		}
+		return err
 	})
+	if err != nil || original == nil {
+		return err
+	}
+	fi, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	return checkRoot(fi)
+}
+
+// addEntry archives p, found under root as fi.
+func addEntry(tw *tar.Writer, root, p, prefix string, fi os.FileInfo) error {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return err
+	}
+	name := prefix + filepath.ToSlash(rel)
+	switch {
+	case fi.IsDir():
+		return tw.WriteHeader(&tar.Header{
+			Name:     name + "/",
+			Mode:     0o750,
+			Typeflag: tar.TypeDir,
+			ModTime:  fi.ModTime(),
+		})
+	case fi.Mode().IsRegular():
+		missing, err := addFile(tw, p, name)
+		if missing > 0 {
+			slog.Warn("backup: file shrank while it was archived; filled up with zeros", "path", p, "missing_bytes", missing)
+		}
+		return err
+	case fi.Mode()&os.ModeSymlink != 0:
+		// A Python app's .venv reaches its interpreter through symlinks into
+		// uv's shared store, so dropping them yields a restored venv that uv
+		// rejects as invalid and refuses to repair in place. The link target
+		// is recorded verbatim, including one that points outside the tree.
+		target, err := os.Readlink(p)
+		if err != nil {
+			return fmt.Errorf("read link %s: %w", p, err)
+		}
+		return tw.WriteHeader(&tar.Header{
+			Name:     name,
+			Linkname: target,
+			Mode:     0o777,
+			Typeflag: tar.TypeSymlink,
+			ModTime:  fi.ModTime(),
+		})
+	default:
+		return nil // skip sockets/devices
+	}
 }
 
 func closeAll(tw *tar.Writer, gz *gzip.Writer, out *os.File) {

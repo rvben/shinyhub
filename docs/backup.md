@@ -112,6 +112,12 @@ SQLite or DuckDB file, can also come back torn. Pause an application's
 writers for the duration of the backup when a file must be internally
 consistent or several files must agree with each other.
 
+Applications can also create, grow, shrink and delete files during the copy
+without stopping it. A file that grows is archived at the size it had when the
+backup reached it. One that shrinks is filled up with zeros to that size, and
+the backup logs a warning with its path. A file deleted before the backup
+reaches it is left out.
+
 To schedule backups, put the command in a wrapper script and run that script
 from cron or a systemd timer. Do not paste the command into a crontab line:
 cron treats `%` as the end of the command. Copy each finished archive off the
