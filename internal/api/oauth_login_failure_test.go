@@ -113,6 +113,37 @@ func TestOAuthCallbackFailureReturnsBrowserToLogin(t *testing.T) {
 	}
 }
 
+// Subjects at Auth0 and Okta share their first characters, so a username
+// built from a subject prefix runs out after a few people with the same name.
+func TestOIDCUsernameCollisionsWithSharedSubjectPrefix(t *testing.T) {
+	srv, store := e2eTestServer(t)
+	claims := map[string]any{}
+	setupProvider(t, srv, "oidc", claims)
+	seen := map[string]bool{}
+	for i, sub := range []string{"auth0|5f7c8ec7c33c6c004bbafe81", "auth0|5f7c8ec7c33c6c004bbafe82", "auth0|5f7c8ec7c33c6c004bbafe83", "auth0|5f7c8ec7c33c6c004bbafe84"} {
+		claims["sub"], claims["email"] = sub, "sam@tenant"+string(rune('a'+i))+".example"
+		state, nonce, cookies := beginLogin(t, srv, "oidc", "")
+		claims["nonce"] = nonce
+		rec := finishLogin(srv, "oidc", "code=c&state="+url.QueryEscape(state), browserAccept, cookies)
+		if sessionCookie(rec) == nil {
+			t.Fatalf("person %d could not sign in: %d %s %s", i+1, rec.Code, rec.Header().Get("Location"), rec.Body.String())
+		}
+		u, err := store.GetUserByOAuthAccount("oidc", sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen[u.Username] {
+			t.Fatalf("username %q reused", u.Username)
+		}
+		seen[u.Username] = true
+		for _, c := range u.Username {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				t.Fatalf("username %q is not URL-safe", u.Username)
+			}
+		}
+	}
+}
+
 // When every candidate username belongs to someone else the visitor needs an
 // administrator, so the reason must say so instead of blaming the server.
 func TestOAuthCallbackReportsUsernameConflict(t *testing.T) {

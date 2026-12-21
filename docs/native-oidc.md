@@ -211,7 +211,7 @@ The full flow is exercised end to end against a mock IdP in
 | `groups_claim` (default `groups`) | Group memberships | Drive the platform role (below) and reach apps verbatim (below) |
 
 The ShinyHub username is derived once, at first login, from the available claims:
-email local-part, else a slugified `name`, else `oidc-<sub-prefix>`. It is only a
+email local-part, else a slugified `name`, else `oidc-<digest of sub>`. It is only a
 handle; the durable identity is `sub`.
 
 
