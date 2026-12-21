@@ -781,6 +781,7 @@
     "views/focus-trap.js",
     "views/folder-bundle.js",
     "views/freshness.js",
+    "views/general-settings.js",
     "views/group-disclosure.js",
     "views/html-escape.js",
     "views/in-flight.js",

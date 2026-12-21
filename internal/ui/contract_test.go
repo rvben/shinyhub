@@ -4007,8 +4007,10 @@ func TestCuratedEmojiValidatesAgainstServer(t *testing.T) {
 func TestAppDescriptionUIContract(t *testing.T) {
 	assertContains(t, "index.html", `id="general-description"`,
 		"Configuration > General has a description field")
-	assertContains(t, "app.js", "name, description, project_slug",
-		"saveGeneralInfo PATCHes description alongside name + project_slug")
+	assertContains(t, "app.js", "const payload = generalPatch({ name, description, project },",
+		"saveGeneralInfo PATCHes only the General fields the user edited")
+	assertContains(t, "views/general-settings.js", "['description', 'description'], ['project', 'project_slug']",
+		"the General patch carries description and project_slug under the API's names")
 }
 
 // TestAppDetailSurfacesLoadFailure guards UX-1: a non-OK, non-404, non-401

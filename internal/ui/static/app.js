@@ -59,6 +59,7 @@ import { appCardFacts } from '/static/views/app-card-facts.js';
 import { renderAppAttention } from '/static/views/app-attention.js';
 import { appCardActions } from '/static/views/app-card-actions.js';
 import { mayHoldApp, walkFolder } from '/static/views/folder-bundle.js';
+import { generalPatch } from '/static/views/general-settings.js';
 import { createAppCardLifecycle, requestAppRestart, restartConfirmationCopy } from '/static/views/app-card-lifecycle.js';
 import { applyLoginProviders, groupAccessWarningText, oidcAutoRedirectURL } from '/static/views/login-providers.js';
 import { usagePrivacyErrorMessage } from '/static/views/usage-privacy.js';
@@ -3484,22 +3485,28 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusEl = document.getElementById('general-status');
     setError(errEl, '');
     setHidden(statusEl, true);
-    const name = document.getElementById('general-name').value.trim();
-    const description = document.getElementById('general-description').value.trim();
-    const project = document.getElementById('general-project').value.trim();
+    const [nameEl, descriptionInput, projectEl] = ['general-name', 'general-description', 'general-project'].map(id => document.getElementById(id));
+    const [name, description, project] = settingsSections.general.originals.map(saved => saved.value);
+    const payload = generalPatch({ name, description, project },
+      { name: nameEl.value, description: descriptionInput.value, project: projectEl.value });
     const availabilitySelect = document.getElementById('general-availability');
-    const payload = { name, description, project_slug: project };
     if (availabilitySelect.value !== availabilitySelect.dataset.original) payload.availability = availabilitySelect.value;
-    if (name.length < 1 || name.length > 128) {
-      document.getElementById('general-name').setAttribute('aria-invalid', 'true');
+    if (Object.keys(payload).length === 0) {
+      // Only surrounding whitespace changed.
+      [nameEl.value, descriptionInput.value, projectEl.value] = [name, description, project];
+      snapshotSettingsSection('general');
+      return;
+    }
+    if (payload.name !== undefined && (payload.name.length < 1 || payload.name.length > 128)) {
+      nameEl.setAttribute('aria-invalid', 'true');
       setError(errEl, 'Display name must be 1 to 128 characters.');
       return;
     }
     // Count code points (spread iterates by code point), not UTF-16 units, so the
     // limit matches the server's rune count and an emoji-bearing description that
     // the backend accepts is not rejected here.
-    if ([...description].length > 280) {
-      document.getElementById('general-description').setAttribute('aria-invalid', 'true');
+    if ([...(payload.description ?? '')].length > 280) {
+      descriptionInput.setAttribute('aria-invalid', 'true');
       setError(errEl, 'Description must be 280 characters or fewer.');
       return;
     }
@@ -3542,16 +3549,21 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     statusEl.textContent = 'Saved.';
     setHidden(statusEl, false);
-    document.getElementById('general-name').value = name;
-    document.getElementById('general-description').value = description;
-    document.getElementById('general-project').value = project;
-    document.getElementById('general-description-count').textContent = `${[...description].length} / 280 characters`;
+    // Show what the server now holds, including a field someone else changed.
+    // The response leaves out an empty description or project.
+    const now = saved.app
+      ? { name: saved.app.name, description: saved.app.description ?? '', project_slug: saved.app.project_slug ?? '' }
+      : { name, description, project_slug: project, ...payload };
+    nameEl.value = now.name;
+    descriptionInput.value = now.description;
+    projectEl.value = now.project_slug;
+    document.getElementById('general-description-count').textContent = `${[...now.description].length} / 280 characters`;
     const descriptionEl = document.getElementById('app-detail-description');
-    if (descriptionEl) { descriptionEl.textContent = description; descriptionEl.hidden = !description; }
+    if (descriptionEl) { descriptionEl.textContent = now.description; descriptionEl.hidden = !now.description; }
     snapshotSettingsSection('general');
     const heading = document.getElementById('app-detail-heading');
-    if (heading) heading.textContent = name;
-    if (detailApp) { detailApp.name = name; detailApp.description = description; }
+    if (heading) heading.textContent = now.name;
+    if (detailApp) { detailApp.name = now.name; detailApp.description = now.description; }
     // A rename changes the monogram initials (derived from the name), so re-render
     // the header + picker avatar; for an app with an uploaded icon this is a no-op
     // re-render of the same image.
