@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rvben/shinyhub/internal/fsx"
 )
 
 // FileInfo describes a single entry returned by Put or List.
@@ -174,13 +175,11 @@ var (
 
 // List returns all regular files under dataDir, sorted by path, excluding the
 // UploadTempDir subtree. It returns ErrTooManyFiles if the number of entries
-// would exceed maxEntries. A missing dataDir is treated as empty.
+// would exceed maxEntries. A missing dataDir is treated as empty, and a file
+// the app deletes while it is being listed is left out.
 func List(dataDir string, maxEntries int) ([]FileInfo, error) {
 	var out []FileInfo
-	err := filepath.WalkDir(dataDir, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
+	err := fsx.WalkLive(dataDir, func(p string, d os.DirEntry) error {
 		rel, relErr := filepath.Rel(dataDir, p)
 		if relErr != nil {
 			return relErr
@@ -219,8 +218,7 @@ func List(dataDir string, maxEntries int) ([]FileInfo, error) {
 	if errors.Is(err, ErrTooManyFiles) {
 		return nil, ErrTooManyFiles
 	}
-	// Treat a missing root as an empty result; surface every other walk error.
-	if err != nil && !os.IsNotExist(err) {
+	if err != nil {
 		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -318,13 +316,11 @@ func Delete(dataDir, rel string) error {
 }
 
 // DirSize returns the total byte size of all regular files under dataDir,
-// excluding the UploadTempDir subtree.
+// excluding the UploadTempDir subtree. Files the app deletes during the walk
+// count as gone; a missing dataDir is empty.
 func DirSize(dataDir string) (int64, error) {
 	var total int64
-	err := filepath.WalkDir(dataDir, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
+	err := fsx.WalkLive(dataDir, func(p string, d os.DirEntry) error {
 		if d.IsDir() && d.Name() == UploadTempDir && p != dataDir {
 			return filepath.SkipDir
 		}
@@ -338,9 +334,6 @@ func DirSize(dataDir string) (int64, error) {
 		total += info.Size()
 		return nil
 	})
-	if err != nil && os.IsNotExist(err) {
-		return 0, nil
-	}
 	return total, err
 }
 
@@ -354,10 +347,7 @@ func DirSize(dataDir string) (int64, error) {
 // found. A missing dataDir is "no data", not an error, matching DirSize.
 func HasAnyFile(dataDir string) (bool, error) {
 	var found bool
-	err := filepath.WalkDir(dataDir, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
+	err := fsx.WalkLive(dataDir, func(p string, d os.DirEntry) error {
 		if d.IsDir() && d.Name() == UploadTempDir && p != dataDir {
 			return filepath.SkipDir
 		}
@@ -367,9 +357,6 @@ func HasAnyFile(dataDir string) (bool, error) {
 		}
 		return nil
 	})
-	if err != nil && os.IsNotExist(err) {
-		return false, nil
-	}
 	return found, err
 }
 

@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 
 	"github.com/rvben/shinyhub/internal/data"
+	"github.com/rvben/shinyhub/internal/fsx"
 )
 
 // ErrQuotaExceeded is returned when an app's on-disk footprint exceeds its
@@ -48,24 +48,16 @@ func CheckAppQuota(appsDir, appDataDir, slug string, quotaMB int) (int64, error)
 // DirSize returns the sum of sizes (in bytes) of every regular file reachable
 // from root. Symlinks are not followed — only their own metadata is counted,
 // which is what we want for quota accounting. A missing root returns (0, nil)
-// so callers can use it for first-deploy paths without a pre-stat.
+// so callers can use it for first-deploy paths without a pre-stat, and files that
+// disappear during the walk count as gone.
 func DirSize(root string) (int64, error) {
 	var total int64
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) && path == root {
-				return fs.SkipAll
-			}
-			return err
-		}
+	err := fsx.WalkLive(root, func(path string, d fs.DirEntry) error {
 		if !d.Type().IsRegular() {
 			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
 			return err
 		}
 		total += info.Size()
