@@ -193,6 +193,29 @@ func TestApplyForwardingHeaders_UntrustedPeerOverwrites(t *testing.T) {
 	}
 }
 
+// An underscore spelling reaches a CGI-style app server as the same variable as
+// the real header. No proxy sends one on purpose, so even a trusted edge that
+// merely relays it does not make it trustworthy.
+func TestApplyForwardingHeaders_UnderscoreSpellingsDropped(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		req := httptest.NewRequest("GET", "/app/demo/", nil)
+		for _, k := range []string{"X_Forwarded_For", "X_Forwarded_Host", "X-Forwarded_Proto", "x_real_ip"} {
+			req.Header.Set(k, "forged")
+		}
+		req.Header.Set("X-Forwarded-Proto", "https")
+		applyForwardingHeaders(req, "http", "198.51.100.7", trusted)
+		for k, v := range req.Header {
+			if strings.Contains(k, "_") {
+				t.Errorf("trusted=%v: %q = %q survived", trusted, k, v)
+			}
+		}
+		want := map[bool]string{false: "http", true: "https"}[trusted]
+		if got := req.Header.Get("X-Forwarded-Proto"); got != want {
+			t.Errorf("trusted=%v: X-Forwarded-Proto = %q, want %q", trusted, got, want)
+		}
+	}
+}
+
 func TestStickyCookie_SignRoundTrips(t *testing.T) {
 	key := []byte("sticky-test-key-0123456789abcdef")
 	v := signStickyValue(key, "demo", 3, 42)

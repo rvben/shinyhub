@@ -401,14 +401,16 @@ func ForwardAuthMiddleware(store ForwardAuthUserStore, cfg ForwardAuthConfig, tr
 
 // delForwardAuthHeader removes a forward-auth header from the request by both
 // its canonical and raw case-insensitive key, so a value written directly to the
-// header map (non-canonical key) is also removed. A no-op for an empty name.
+// header map (non-canonical key) is also removed. "_" and "-" match each other:
+// a CGI-style app server, such as httpuv for R Shiny, presents both spellings to
+// the app under one name. A no-op for an empty name.
 func delForwardAuthHeader(r *http.Request, name string) {
 	if name == "" {
 		return
 	}
-	canonical := textproto.CanonicalMIMEHeaderKey(name)
+	name = strings.ReplaceAll(name, "_", "-")
 	for k := range r.Header {
-		if strings.EqualFold(k, canonical) || strings.EqualFold(k, name) {
+		if strings.EqualFold(strings.ReplaceAll(k, "_", "-"), name) {
 			delete(r.Header, k)
 		}
 	}

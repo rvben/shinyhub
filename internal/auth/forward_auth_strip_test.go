@@ -119,3 +119,36 @@ func TestForwardAuth_TrustedPeerMustPresentProxySecret(t *testing.T) {
 		})
 	}
 }
+
+// TestForwardAuth_StripsUnderscoreSpellings covers the names a CGI-style app
+// server cannot tell from the configured ones: X_Forwarded_User and
+// X-Forwarded-User both become HTTP_X_FORWARDED_USER in the app.
+func TestForwardAuth_StripsUnderscoreSpellings(t *testing.T) {
+	_, trusted, _ := net.ParseCIDR("127.0.0.0/8")
+	for name, nets := range map[string][]*net.IPNet{"trusted": {trusted}, "untrusted": nil} {
+		t.Run(name, func(t *testing.T) {
+			var seen http.Header
+			var gotUser *ContextUser
+			next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				seen, gotUser = r.Header.Clone(), UserFromContext(r.Context())
+			})
+			req := httptest.NewRequest("GET", "/app/demo/", nil)
+			req.RemoteAddr = "127.0.0.1:5000"
+			for _, h := range []string{"Remote_User", "remote_groups", "Remote_Email", "Remote_Name"} {
+				req.Header[h] = []string{"forged"}
+			}
+			req.Header.Set("Remote_Host", "kept")
+			ForwardAuthMiddleware(newFakeStore(), faStripConfig(), nets)(next).ServeHTTP(httptest.NewRecorder(), req)
+
+			if seen == nil {
+				t.Fatal("the request never reached the next handler")
+			}
+			if gotUser != nil {
+				t.Errorf("an underscore header signed in %+v", gotUser)
+			}
+			if len(seen) != 1 || seen.Get("Remote_Host") != "kept" {
+				t.Errorf("headers passed on = %v, want only the unrelated one", seen)
+			}
+		})
+	}
+}

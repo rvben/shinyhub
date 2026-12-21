@@ -22,6 +22,9 @@ that acts on identity.**
 
 The proxy strips every inbound `X-Shinyhub-*` header unconditionally on every
 request, regardless of what the client or an upstream reverse proxy sends.
+That includes spellings with underscores (`X_Shinyhub_User`), which R Shiny and
+other CGI-style servers cannot tell from the real header. A client cannot remove
+the injected headers either, for example by naming them in `Connection`.
 Headers that arrive at your app process through the ShinyHub proxy therefore
 originated from ShinyHub itself.
 

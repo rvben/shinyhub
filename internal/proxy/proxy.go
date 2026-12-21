@@ -2268,6 +2268,8 @@ func (p *Proxy) newReplicaBackend(pool *backendPool, slug string, index int, tar
 	// (when enabled) add the status overlay to HTML page loads.
 	rp.ModifyResponse = chainModifyResponse(rewriteAppRedirect(slugCopy, target), p.modifyResponseFor(slugCopy, deploymentID))
 	rp.Director = func(req *http.Request) {
+		// Before any header is set below, so the client cannot name one of ours.
+		dropHopByHopHeaders(req.Header)
 		// Populate standard forwarding headers so backend apps (uvicorn with
 		// --proxy-headers, R Shiny httpuv, Dash, custom FastAPI, etc.) can
 		// reconstruct the external request. We only set when absent so an
@@ -2770,6 +2772,8 @@ func (p *Proxy) registerElasticWorker(slug string, slotID int, targetURL string,
 	// (when enabled) add the status overlay to HTML page loads.
 	rp.ModifyResponse = chainModifyResponse(rewriteAppRedirect(slugCopy, target), p.modifyResponseFor(slugCopy, deploymentID))
 	rp.Director = func(req *http.Request) {
+		// Before any header is set below, so the client cannot name one of ours.
+		dropHopByHopHeaders(req.Header)
 		scheme := "http"
 		if req.TLS != nil {
 			scheme = "https"
@@ -4494,7 +4498,19 @@ func stripInternalCookies(req *http.Request) {
 // cannot be spoofed; the headers are then populated from the proxy's own view.
 // When the peer is a trusted edge proxy, its values are preserved (set only if
 // absent), keeping authority with the terminating proxy.
+//
+// The underscore spellings (X_Forwarded_For) are dropped even from a trusted
+// peer. No edge proxy sends them, some pass a client's through, and a CGI-style
+// app server cannot tell them from the real headers.
 func applyForwardingHeaders(req *http.Request, scheme, clientIP string, peerTrusted bool) {
+	for k := range req.Header {
+		if name := hyphenated(k); name != k {
+			switch http.CanonicalHeaderKey(name) {
+			case "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip":
+				delete(req.Header, k)
+			}
+		}
+	}
 	if !peerTrusted {
 		req.Header.Del("X-Forwarded-For")
 		req.Header.Del("X-Forwarded-Host")
@@ -4515,6 +4531,35 @@ func applyForwardingHeaders(req *http.Request, scheme, clientIP string, peerTrus
 		if fwd := buildForwarded(req, scheme); fwd != "" {
 			req.Header.Set("Forwarded", fwd)
 		}
+	}
+}
+
+// hyphenated returns header name k as a CGI-style server reads it: "-" and "_"
+// become the same character in the app's environment.
+func hyphenated(k string) string {
+	return strings.ReplaceAll(k, "_", "-")
+}
+
+// dropHopByHopHeaders removes the headers the client's Connection field names,
+// and the field itself. ReverseProxy does the same after the Director returns,
+// by which time the request also carries the platform's own headers, so a client
+// could name those and have them removed. An Upgrade request keeps the
+// "Connection: Upgrade" that ReverseProxy recognizes the handshake by.
+func dropHopByHopHeaders(h http.Header) {
+	upgrade := false
+	for _, field := range h.Values("Connection") {
+		for name := range strings.SplitSeq(field, ",") {
+			name = strings.TrimSpace(name)
+			if strings.EqualFold(name, "Upgrade") {
+				upgrade = true
+			} else if name != "" {
+				h.Del(name)
+			}
+		}
+	}
+	h.Del("Connection")
+	if upgrade && h.Get("Upgrade") != "" {
+		h.Set("Connection", "Upgrade")
 	}
 }
 

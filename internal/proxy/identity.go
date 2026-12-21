@@ -59,12 +59,14 @@ func (p *Proxy) PoolIdentityHeaders(slug string) bool {
 // (which governs only X-Forwarded-* trust). The strip matches raw map keys
 // case-insensitively (delete by raw key, not Header.Del which canonicalizes)
 // so non-canonical keys written directly to the map by in-binary middleware
-// are also removed. Then, when the pool's flag is on and the request carries
-// an authenticated user, it injects the identity headers and the per-app
-// signed token.
+// are also removed, and it treats "_" as "-": CGI-style servers, httpuv for R
+// Shiny among them, present both spellings to the app under one name. Then,
+// when the pool's flag is on and the request carries an authenticated user, it
+// injects the identity headers and the per-app signed token.
 func applyIdentityHeaders(req *http.Request, pool *backendPool, slug string, ownerAppID int64, provider *atomic.Pointer[identityProviderFn]) {
 	for k := range req.Header {
-		if len(k) >= len(identity.HeaderPrefix) && strings.EqualFold(k[:len(identity.HeaderPrefix)], identity.HeaderPrefix) {
+		name := hyphenated(k)
+		if len(name) >= len(identity.HeaderPrefix) && strings.EqualFold(name[:len(identity.HeaderPrefix)], identity.HeaderPrefix) {
 			delete(req.Header, k)
 		}
 	}

@@ -227,3 +227,72 @@ func TestIdentityDirectorKeepsRegistrationAppIDAcrossReplacement(t *testing.T) {
 		})
 	}
 }
+
+// CGI-style app servers (httpuv for R Shiny, WSGI, Rack, PHP) fold "-" and "_"
+// into the same variable, so X_Shinyhub_User lands in the
+// HTTP_X_SHINYHUB_USER slot an app reads the platform's identity from.
+func TestIdentityHeaders_UnderscoreSpellingsStripped(t *testing.T) {
+	viewer := &auth.ContextUser{ID: 5, Username: "ana", Role: "viewer"}
+	for _, enabled := range []bool{true, false} {
+		for name, user := range map[string]*auth.ContextUser{"anonymous": nil, "signed in": viewer} {
+			srv, got := startEchoBackend(t)
+			p := newIdentityProxy(t, srv.URL, enabled)
+			doIdentityReq(t, p, user, map[string]string{
+				"X_Shinyhub_User":     "forged-admin",
+				"x_shinyhub_app_role": "manager",
+				"X-Shinyhub_Role":     "admin",
+				"X_App_Own":           "kept",
+			})
+			h := got()
+			for k := range h {
+				if strings.Contains(k, "_") && strings.Contains(strings.ToLower(k), "shinyhub") {
+					t.Errorf("enabled=%v %s: %q reached the backend", enabled, name, k)
+				}
+			}
+			if h.Get("X_App_Own") != "kept" {
+				t.Errorf("enabled=%v %s: an unrelated underscore header was dropped", enabled, name)
+			}
+		}
+	}
+}
+
+// ReverseProxy removes the headers a request's Connection field names after
+// the Director has run, so a client must not be able to name injected ones.
+func TestIdentityHeaders_ConnectionFieldCannotRemoveThem(t *testing.T) {
+	srv, got := startEchoBackend(t)
+	p := newIdentityProxy(t, srv.URL, true)
+	user := &auth.ContextUser{ID: 5, Username: "ana", Role: "developer",
+		SupportSession: &auth.SupportSessionContext{ID: "support-id", ActorID: 2, ActorUsername: "admin", AppID: 42, AppSlug: "demo"}}
+	doIdentityReq(t, p, user, map[string]string{
+		"Connection":   "keep-alive, X-Shinyhub-User, x-shinyhub-support-session, X-Shinyhub-Actor, X-Real-Ip, X-Client-Hop",
+		"X-Client-Hop": "1",
+	})
+	h := got()
+	for name, want := range map[string]string{
+		identity.HeaderUser:           "ana",
+		identity.HeaderSupportSession: "true",
+		identity.HeaderActor:          "admin",
+		"X-Real-Ip":                   "192.0.2.1", // httptest's RemoteAddr
+		"X-Client-Hop":                "",          // a hop-by-hop header still ends here
+	} {
+		if v := h.Get(name); v != want {
+			t.Errorf("%s = %q, want %q", name, v, want)
+		}
+	}
+}
+
+func TestDropHopByHopHeadersKeepsUpgrade(t *testing.T) {
+	h := http.Header{
+		"Connection": {"keep-alive, X-Hop", "Upgrade"},
+		"Upgrade":    {"websocket"},
+		"X-Hop":      {"1"},
+		"X-Kept":     {"1"},
+	}
+	dropHopByHopHeaders(h)
+	if h.Get("Connection") != "Upgrade" || h.Get("Upgrade") != "websocket" {
+		t.Errorf("upgrade request lost its handshake headers: %v", h)
+	}
+	if h.Get("X-Hop") != "" || h.Get("X-Kept") != "1" {
+		t.Errorf("want only the nominated header dropped: %v", h)
+	}
+}
