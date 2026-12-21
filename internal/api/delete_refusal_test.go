@@ -190,3 +190,37 @@ func TestReapExpiredDevelopmentApp_LeavesAnAppThatTookTheSlugAlone(t *testing.T)
 		t.Fatalf("replacement after the reap = %+v, %v, want it kept", got, err)
 	}
 }
+
+// One expired app whose stored expiry cannot be read must not stop the reaper
+// from removing the others.
+func TestReapExpiredDevelopmentApps_RemovesAppsBesideAnUnreadableOne(t *testing.T) {
+	s, store, _ := newManifestE2EServer(t)
+	if store.IsPostgres() {
+		t.Skip("Postgres stores an instant, so every expiry is readable")
+	}
+	if err := store.CreateUser(db.CreateUserParams{Username: "previewer", PasswordHash: "x", Role: "developer"}); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := store.GetUserByUsername("previewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	expires := now.Add(-time.Hour)
+	for slug, id := range map[string]string{"broken": "abcdef0123456789abcdef0123456789", "healthy": "0123456789abcdef0123456789abcdef"} {
+		if _, err := store.CreateDevelopmentApp(db.CreateDevelopmentAppParams{
+			App:     db.CreateAppParams{Slug: slug, Name: slug, ProjectSlug: "default", OwnerID: owner.ID, Access: "private"},
+			Session: db.UpsertDevelopmentSessionParams{ID: id, TargetKind: db.DevelopmentTargetEphemeral, ExpiresAt: &expires},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.DB().Exec(`UPDATE ephemeral_apps SET expires_at = '2000-01-01 00:00:00 -0700 -0700'
+		WHERE app_id = (SELECT id FROM apps WHERE slug = 'broken')`); err != nil {
+		t.Fatal(err)
+	}
+	s.reapExpiredDevelopmentApps(context.Background(), now)
+	if _, err := store.GetAppBySlug("healthy"); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("expired app after the reap: err = %v, want it removed", err)
+	}
+}

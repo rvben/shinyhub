@@ -44,8 +44,8 @@ func (s *Server) reapExpiredDevelopmentApps(ctx context.Context, now time.Time) 
 	}
 	apps, err := s.store.ListExpiredEphemeralApps(now)
 	if err != nil {
+		// The apps that could be read are still returned and still removed.
 		slog.Error("list expired development apps", "err", err)
-		return
 	}
 	for _, candidate := range apps {
 		if ctx.Err() != nil {

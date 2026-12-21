@@ -64,6 +64,16 @@ type CreateDevelopmentAppParams struct {
 	DraftID         string // atomically bind a private preview to its retained draft
 }
 
+// utcOrNil converts an optional instant to UTC for storage. SQLite keeps the
+// offset as text, which neither compares in time order nor reads back.
+func utcOrNil(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
+}
+
 // CreateDevelopmentApp commits the app, optional implicit project, session,
 // and optional expiry marker as one unit. A failed session claim therefore
 // cannot leak an app, project, or partially-auditable development target.
@@ -126,7 +136,7 @@ func (s *Store) CreateDevelopmentApp(p CreateDevelopmentAppParams) (bool, error)
 			 credential_id, credential_type, credential_name, expires_at, heartbeat_at)
 		VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
 		p.Session.ID, p.Session.AppID, p.Session.TargetKind, p.Session.UserID, p.Session.Actor,
-		p.Session.CredentialID, p.Session.CredentialType, p.Session.CredentialName, p.Session.ExpiresAt)
+		p.Session.CredentialID, p.Session.CredentialType, p.Session.CredentialName, utcOrNil(p.Session.ExpiresAt))
 	if err != nil {
 		if s.d.isUniqueViolation(err) {
 			return false, fmt.Errorf("create development app: %w", ErrDevelopmentSessionConflict)
@@ -136,7 +146,7 @@ func (s *Store) CreateDevelopmentApp(p CreateDevelopmentAppParams) (bool, error)
 	if p.Session.TargetKind == DevelopmentTargetEphemeral {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO ephemeral_apps (app_id, development_session_id, expires_at)
-			VALUES (?, ?, ?)`, appID, p.Session.ID, p.Session.ExpiresAt); err != nil {
+			VALUES (?, ?, ?)`, appID, p.Session.ID, p.Session.ExpiresAt.UTC()); err != nil {
 			return false, fmt.Errorf("create ephemeral development app marker: %w", err)
 		}
 	}
@@ -192,7 +202,7 @@ func (s *Store) UpsertDevelopmentSession(p UpsertDevelopmentSessionParams) error
 		  AND development_sessions.target_kind = excluded.target_kind
 		  AND development_sessions.status = 'active'`,
 		p.ID, p.AppID, p.TargetKind, p.UserID, p.Actor,
-		p.CredentialID, p.CredentialType, p.CredentialName, p.ExpiresAt)
+		p.CredentialID, p.CredentialType, p.CredentialName, utcOrNil(p.ExpiresAt))
 	if err != nil {
 		return fmt.Errorf("upsert development session: %w", err)
 	}
@@ -238,7 +248,7 @@ func (s *Store) HeartbeatDevelopmentSession(p UpsertDevelopmentSessionParams) er
 		  AND development_sessions.target_kind = excluded.target_kind
 		  AND development_sessions.status = 'active'`,
 		p.ID, p.AppID, p.TargetKind, p.UserID, p.Actor,
-		p.CredentialID, p.CredentialType, p.CredentialName, p.ExpiresAt)
+		p.CredentialID, p.CredentialType, p.CredentialName, utcOrNil(p.ExpiresAt))
 	if err != nil {
 		return fmt.Errorf("renew development session: %w", err)
 	}
@@ -356,7 +366,7 @@ func (s *Store) MarkEphemeralApp(appID int64, sessionID string, expiresAt time.T
 		VALUES (?, ?, ?)
 		ON CONFLICT(app_id) DO UPDATE SET
 			development_session_id = excluded.development_session_id,
-			expires_at = excluded.expires_at`, appID, sessionID, expiresAt)
+			expires_at = excluded.expires_at`, appID, sessionID, expiresAt.UTC())
 	if err != nil {
 		return fmt.Errorf("mark ephemeral app: %w", err)
 	}
@@ -370,25 +380,30 @@ type ExpiredEphemeralApp struct {
 	ExpiresAt time.Time
 }
 
+// ListExpiredEphemeralApps returns the ephemeral apps whose expiry has passed.
+// A row that cannot be read is reported in the error and left out, so the
+// returned apps are valid even when the error is not nil.
 func (s *Store) ListExpiredEphemeralApps(now time.Time) ([]ExpiredEphemeralApp, error) {
 	rows, err := s.db.Query(`
 		SELECT e.app_id, a.slug, e.development_session_id, e.expires_at
 		FROM ephemeral_apps e JOIN apps a ON a.id = e.app_id
 		WHERE e.expires_at <= ? AND a.status != 'deleting'
-		ORDER BY e.expires_at, e.app_id`, now)
+		ORDER BY e.expires_at, e.app_id`, now.UTC())
 	if err != nil {
 		return nil, fmt.Errorf("list expired ephemeral apps: %w", err)
 	}
 	defer rows.Close()
 	var out []ExpiredEphemeralApp
+	var unreadable []error
 	for rows.Next() {
 		var app ExpiredEphemeralApp
 		if err := rows.Scan(&app.AppID, &app.Slug, &app.SessionID, &app.ExpiresAt); err != nil {
-			return nil, err
+			unreadable = append(unreadable, fmt.Errorf("read expiry of ephemeral app %q: %w", app.Slug, err))
+			continue
 		}
 		out = append(out, app)
 	}
-	return out, rows.Err()
+	return out, errors.Join(append(unreadable, rows.Err())...)
 }
 
 func (s *Store) DevelopmentSessionDeploymentIDs(appID int64, sessionID string) (map[int64]bool, error) {

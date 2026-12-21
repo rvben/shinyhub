@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,5 +139,103 @@ func TestCreateDevelopmentAppRollsBackEveryWriteOnSessionConflict(t *testing.T) 
 	}
 	if _, err := store.GetProject(second.App.ProjectSlug); !errors.Is(err, db.ErrProjectNotFound) {
 		t.Fatalf("project survived rolled-back creation: %v", err)
+	}
+}
+
+// Clients send the expiry with whatever UTC offset their clock uses. The offset
+// must not change when the app expires, nor make the row unreadable: one such
+// row would stop every expired app from being removed.
+func TestEphemeralExpiryIsTheSameInstantInAnyTimeZone(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	west, east := time.FixedZone("", -7*3600), time.FixedZone("", 2*3600)
+	for _, tc := range []struct {
+		name    string
+		expires time.Time
+		expired bool
+	}{
+		{"west of UTC, still running", now.Add(time.Hour).In(west), false},
+		{"west of UTC, expired", now.Add(-time.Hour).In(west), true},
+		{"east of UTC, still running", now.Add(time.Hour).In(east), false},
+		{"east of UTC, expired", now.Add(-time.Hour).In(east), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := mustOpenDB(t)
+			owner := mustCreateUser(t, store, "owner", "developer")
+			id := "abcdef0123456789abcdef0123456789"
+			if _, err := store.CreateDevelopmentApp(db.CreateDevelopmentAppParams{
+				App: db.CreateAppParams{Slug: "preview", Name: "Preview", ProjectSlug: "default", OwnerID: owner.ID, Access: "private"},
+				Session: db.UpsertDevelopmentSessionParams{
+					ID: id, TargetKind: db.DevelopmentTargetEphemeral, ExpiresAt: &tc.expires,
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			app, err := store.GetAppBySlug("preview")
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(when string) {
+				t.Helper()
+				apps, err := store.ListExpiredEphemeralApps(now)
+				if err != nil {
+					t.Fatalf("%s: list expired: %v", when, err)
+				}
+				if got := len(apps) == 1; got != tc.expired {
+					t.Errorf("%s: listed as expired = %v, want %v", when, got, tc.expired)
+				}
+				session, err := store.GetDevelopmentSession(app.ID, id)
+				if err != nil {
+					t.Fatalf("%s: get session: %v", when, err)
+				}
+				if session.ExpiresAt == nil || !session.ExpiresAt.Equal(tc.expires) {
+					t.Errorf("%s: session expiry = %v, want %v", when, session.ExpiresAt, tc.expires)
+				}
+			}
+			check("created")
+			if err := store.UpsertDevelopmentSession(db.UpsertDevelopmentSessionParams{
+				ID: id, AppID: app.ID, TargetKind: db.DevelopmentTargetEphemeral, ExpiresAt: &tc.expires,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check("refreshed")
+			if err := store.MarkEphemeralApp(app.ID, id, tc.expires); err != nil {
+				t.Fatal(err)
+			}
+			check("marked again")
+		})
+	}
+}
+
+// A row whose expiry cannot be read must not keep the other expired apps
+// around. SQLite can hold one in a form that does not scan.
+func TestUnreadableExpiryDoesNotHideOtherExpiredApps(t *testing.T) {
+	store := mustOpenDB(t)
+	owner := mustCreateUser(t, store, "owner", "developer")
+	now := time.Now().UTC()
+	expires := now.Add(-time.Hour)
+	for slug, id := range map[string]string{"broken": "abcdef0123456789abcdef0123456789", "healthy": "0123456789abcdef0123456789abcdef"} {
+		app := mustCreateApp(t, store, slug, owner.ID)
+		if err := store.UpsertDevelopmentSession(db.UpsertDevelopmentSessionParams{ID: id, AppID: app.ID, TargetKind: db.DevelopmentTargetEphemeral, ExpiresAt: &expires}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkEphemeralApp(app.ID, id, expires); err != nil {
+			t.Fatal(err)
+		}
+		if slug == "broken" && !store.IsPostgres() {
+			if _, err := store.DB().Exec(`UPDATE ephemeral_apps SET expires_at = '2000-01-01 00:00:00 -0700 -0700' WHERE app_id = ?`, app.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	apps, err := store.ListExpiredEphemeralApps(now)
+	found := false
+	for _, app := range apps {
+		found = found || app.Slug == "healthy"
+	}
+	if !found {
+		t.Fatalf("expired apps = %+v (err %v), want healthy listed", apps, err)
+	}
+	if !store.IsPostgres() && (err == nil || !strings.Contains(err.Error(), `"broken"`)) {
+		t.Fatalf("err = %v, want the unreadable app named", err)
 	}
 }
