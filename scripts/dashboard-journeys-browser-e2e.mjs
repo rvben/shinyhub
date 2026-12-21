@@ -64,6 +64,10 @@ try {
     await page.goto(hub + path, { waitUntil: 'domcontentloaded' });
     await page.locator('body[data-auth="in"]').waitFor();
   };
+  const openDetailDeploy = async () => {
+    await page.locator('#app-detail-kebab').click();
+    await page.locator('#app-detail-deploy').click();
+  };
   const gate = async (path, method) => {
     let release, seen;
     const held = new Promise(resolve => { release = resolve; });
@@ -101,15 +105,11 @@ try {
     verify(await page.locator('#new-app-modal').isVisible(), 'App creation stays open until its deployment handoff is ready');
     createGate.release();
     await page.waitForResponse(r => r.url() === hub + '/api/apps' && r.request().method() === 'POST');
-    await page.waitForFunction(() => !document.querySelector('#new-app-handoff').hidden);
+    // Creating the app hands over to its deploy dialog.
+    await page.locator('#deploy-modal').waitFor();
     await createGate.remove();
-    if (await page.locator('#new-app-modal').isVisible()) {
-      await screenshot('create-handoff');
-      await page.locator('#new-app-deploy-now').click();
-    } else {
-      await navigate('/apps/journey-forecast');
-      await page.locator('#app-detail-deploy').click();
-    }
+    verify(await page.locator('#new-app-modal').isHidden(), 'The create dialog closes once the deploy dialog takes over');
+    await screenshot('create-handoff');
     // A real invalid ZIP is rejected, with a usable retry path.
     await page.locator('#deploy-file').setInputFiles({ name: 'broken.zip', mimeType: 'application/zip', buffer: Buffer.from('invalid zip') });
     await page.locator('#deploy-submit').click();
@@ -122,12 +122,12 @@ try {
     await page.locator('#deploy-modal-close').click();
     // Closing/reopening while bundle rules load discards that old preparation.
     await navigate('/apps/journey-forecast');
-    await page.locator('#app-detail-deploy').click();
+    await openDetailDeploy();
     const rulesGate = await gate('/static/bundle-rules.json', 'GET');
     await page.locator('#deploy-file').setInputFiles({ name: 'old.zip', mimeType: 'application/zip', buffer: Buffer.from('old bundle') });
     await rulesGate.started;
     await page.locator('#deploy-modal-close').click();
-    await page.locator('#app-detail-deploy').click();
+    await openDetailDeploy();
     const rulesResponse = page.waitForResponse(r => r.url().endsWith('/static/bundle-rules.json'));
     rulesGate.release(); await rulesResponse;
     await page.waitForTimeout(100);
@@ -149,11 +149,17 @@ try {
     await page.locator('#deploy-error-logs').click();
     await page.locator('#log-pane-body').getByText('Journey deliberate startup failure', { exact: false }).waitFor();
     await page.locator('#log-pane-close').click();
-    await page.locator('#app-detail-deploy').click();
+    await openDetailDeploy();
     await page.locator('#deploy-file').setInputFiles({ name: 'forecast.zip', mimeType: 'application/zip',
       buffer: await bundle('from shiny import App, ui\napp = App(ui.page_fluid(ui.h2("Forecast ready")), lambda input, output, session: None)\n') });
     await page.locator('#deploy-submit').click();
-    await page.locator('#deploy-modal').waitFor({ state: 'hidden', timeout: 180000 });
+    // A finished deployment keeps its dialog open to report the outcome.
+    await page.locator('#deploy-success-logs').waitFor({ timeout: 180000 });
+    assert.equal(await page.locator('#deploy-result .deploy-result-heading').innerText(), 'App is ready.');
+    verify(await page.locator('#deploy-error').isHidden(), 'A successful retry clears the earlier deployment error');
+    await screenshot('deploy-success');
+    await page.locator('#deploy-modal-close').click();
+    await page.locator('#deploy-modal').waitFor({ state: 'hidden' });
     const running = await context.newPage();
     await running.goto(hub + '/app/journey-forecast/');
     await running.getByRole('heading', { name: 'Forecast ready' }).waitFor({ timeout: 60000 });
@@ -170,7 +176,9 @@ try {
     const restoreInvite = await fail('/api/user-invitations', 'POST');
     await page.locator('#new-user-submit').click(); await page.locator('#new-user-error').waitFor();
     assert.equal(await page.locator('#new-user-username').inputValue(), 'journey-viewer');
-    await restoreInvite(); await page.locator('#new-user-submit').click();
+    verify(await page.locator('#new-user-submit').isHidden(), 'An unconfirmed invitation is checked before it can be created again');
+    await restoreInvite(); await page.locator('#new-user-check').click();
+    await page.locator('#new-user-submit').click();
     await page.locator('#new-user-success').waitFor();
     const invitation = await page.locator('#new-user-snippet').innerText();
     await screenshot('invitation-ready'); await page.locator('#new-user-done').click();
@@ -188,6 +196,7 @@ try {
     console.log('Checked invitation failure/retry, account acceptance, and a new viewer’s empty account.');
 
     await navigate('/apps/journey-forecast/access');
+    await page.locator('#member-add > summary').click();
     await page.locator('#grant-username').fill('journey-viewer');
     const restoreGrant = await fail('/api/apps/journey-forecast/members', 'POST', true);
     await page.locator('#grant-btn').click();
@@ -208,10 +217,10 @@ try {
     await viewer.goto(hub + '/apps/journey-forecast/configuration');
     await viewer.locator('#general-name').waitFor();
     const restoreRevoke = await fail('/api/apps/journey-forecast/members', 'DELETE');
-    await page.getByRole('button', { name: 'Revoke access for journey-viewer' }).click();
+    await page.getByRole('button', { name: 'Remove member journey-viewer' }).click();
     await page.waitForFunction(() => !document.querySelector('#members-list button').disabled);
     verify(await page.locator('#grant-error').isVisible(), 'A failed access revocation explains that access remains unchanged');
-    await restoreRevoke(); await page.getByRole('button', { name: 'Revoke access for journey-viewer' }).click();
+    await restoreRevoke(); await page.getByRole('button', { name: 'Remove member journey-viewer' }).click();
     await page.getByRole('combobox', { name: 'Role for journey-viewer' }).waitFor({ state: 'detached' });
     await viewer.goto(hub + '/apps'); await viewer.locator('body[data-auth="in"]').waitFor();
     await viewer.waitForFunction(() => !document.querySelector('#lp-loading') || document.querySelector('#lp-loading').hidden);
@@ -226,7 +235,9 @@ try {
     await page.locator('#new-token-submit').click(); await page.locator('#new-token-error').waitFor();
     assert.equal(await page.locator('#new-token-name').inputValue(), 'Journey workstation');
     assert.equal(await page.locator('#new-token-close').isEnabled(), true);
-    await restoreToken();
+    verify(await page.locator('#new-token-submit').isDisabled(), 'An unconfirmed token is checked before it can be created again');
+    await restoreToken(); await page.locator('#new-token-check').click();
+    await page.waitForFunction(() => !document.querySelector('#new-token-submit').disabled);
     const tokenGate = await gate('/api/tokens', 'POST');
     await page.locator('#new-token-submit').click(); await tokenGate.started;
     await page.keyboard.press('Escape');
@@ -243,8 +254,9 @@ try {
     assert.equal(await page.locator('#token-reveal-value').textContent(), '');
     const authHeaders = { Authorization: 'token ' + secret, 'User-Agent': 'shinyhub-journey-test' };
     assert.equal((await fetch(hub + '/api/apps', { headers: authHeaders })).status, 200);
-    page.on('dialog', dialog => dialog.accept());
     await page.getByRole('button', { name: 'Revoke token Journey workstation' }).click();
+    await page.getByRole('region', { name: 'Revoke token Journey workstation' })
+      .getByRole('button', { name: 'Revoke token', exact: true }).click();
     await page.getByRole('button', { name: 'Revoke token Journey workstation' }).waitFor({ state: 'detached' });
     assert.equal((await fetch(hub + '/api/apps', { headers: authHeaders })).status, 401);
     console.log('Checked real token creation, one-time reveal, authentication and revocation.');
