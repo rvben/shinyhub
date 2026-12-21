@@ -2118,7 +2118,14 @@ func (w *Watcher) servingFixedReplica(app *db.App, deploymentID int64) bool {
 	return true
 }
 
+// servingFixedSlot reports whether index is a slot of app's serving fixed
+// pool. A slot at or beyond app.Replicas was removed by a resize, possibly
+// after the tick listed it: booting it, or recording a crash for it, would
+// leave a row beyond the pool.
 func (w *Watcher) servingFixedSlot(app *db.App, index int) bool {
+	if index >= app.Replicas {
+		return false
+	}
 	rows, err := w.store.ListReplicas(app.ID)
 	if err != nil {
 		return false

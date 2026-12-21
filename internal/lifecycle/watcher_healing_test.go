@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1180,5 +1181,36 @@ func TestReconcileReplicas_RestartsStoppedRunningIntentAfterProducerRepair(t *te
 	}
 	if upsert, ok := upsertFor(st, 0); !ok || upsert.Status != "running" {
 		t.Fatalf("replacement replica=%+v ok=%v", upsert, ok)
+	}
+}
+
+// A resize can finish while the tick is busy with another app, after the tick
+// read this app's old replica count. The slot it removed must stay removed: a
+// boot attempt leaves a crashed row beyond the pool, and autoscaling then stops
+// because the rows no longer match the replica count.
+func TestRestartSlot_LeavesSlotRemovedByResizeAlone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		index int
+		want  []int
+	}{
+		"removed slot":   {2, nil},
+		"remaining slot": {1, []int{1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newFakeStore(
+				map[string]*db.App{"app": {ID: 1, Slug: "app", Status: "running", Replicas: 2}},
+				[]*db.Deployment{{ID: 7, BundleDir: "/bundles/v1"}},
+			)
+			var calls []int
+			w := newTestWatcher(Config{RestartMaxAttempts: 5}, &fakeManager{}, newFakeProxy(), st, healingDeploy(&calls))
+
+			snapshot := &db.App{ID: 1, Slug: "app", Status: "running", Replicas: 3}
+			rows := map[int64][]*db.Replica{1: {{AppID: 1, Index: tc.index, Status: "crashed"}}}
+			w.reconcileReplicas([]*db.App{snapshot}, rows, map[replicaKey]bool{})
+
+			if !slices.Equal(calls, tc.want) {
+				t.Errorf("restarted slots %v, want %v", calls, tc.want)
+			}
+		})
 	}
 }
