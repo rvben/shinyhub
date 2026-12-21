@@ -173,3 +173,8 @@ test('only recorded before/after pairs count as changes, not arrows in ordinary 
     {label:'Replicas',value:'none → 2',isChange:true},
   ]);
 });
+
+test('a support session ended by signing out names that cause', () => {
+  const fields = auditDetailEntries({ action:'support_session.stop', detail:{ stop_reason:'signed_out' } });
+  assert.equal(fields.find(({label}) => label === 'End cause')?.value, 'Administrator signed out');
+});

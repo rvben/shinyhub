@@ -139,7 +139,7 @@ function auditTime(value) {
 }
 
 function supportStopCause(value) {
-  return ({ ended_by_actor: 'Ended in app', ended_from_dashboard: 'Ended from dashboard',
+  return ({ ended_by_actor: 'Ended in app', ended_from_dashboard: 'Ended from dashboard', signed_out: 'Administrator signed out',
     expired: 'Expired', activation_abandoned: 'Launch not completed', launch_failed: 'Launch failed',
     activation_failed: 'Activation failed' })[value] || value;
 }

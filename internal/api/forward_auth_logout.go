@@ -124,6 +124,13 @@ func (s *Server) endBrowserSession(w http.ResponseWriter, r *http.Request, actio
 			code.NextPath = safeNextPath(r.FormValue("next"))
 		}
 	}
+	// End a borrowed identity before the administrator's own session: if this
+	// fails, the administrator is still signed in and can retry.
+	if err := s.endSupportSessionsOnLogout(r, ids); err != nil {
+		reqLog(r).Error("end support session on logout", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "could not end session; try again")
+		return false, false
+	}
 	count, err := s.store.RevokeBrowserTokens(credentials.Tokens, code)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "could not end session; try again")
@@ -154,6 +161,27 @@ func (s *Server) endBrowserSession(w http.ResponseWriter, r *http.Request, actio
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	return true, code != nil
+}
+
+// endSupportSessionsOnLogout stops the support session of each administrator
+// whose browser is signing out, so the next person at that browser cannot go on
+// acting as the subject. An administrator has at most one support session, so
+// signing out of any browser ends it. Revoking a script's bearer token is not a
+// browser signing out and leaves it alone.
+func (s *Server) endSupportSessionsOnLogout(r *http.Request, ids []int64) error {
+	actors := ids
+	if !auth.ForwardAuthFromContext(r.Context()) {
+		actors = nil
+		for _, t := range s.browserLogoutCredentials(r, false).Tokens {
+			actors = append(actors, t.UserID)
+		}
+	}
+	for _, id := range actors {
+		if _, err := s.store.StopActiveSupportSessionForActor(id, "signed_out", s.ClientIP(r)); err != nil && !errors.Is(err, db.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 // RecordForwardAuth records only local decisions. Before proxy authentication,

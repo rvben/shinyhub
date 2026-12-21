@@ -113,6 +113,9 @@ starting another. While one is live, the ShinyHub dashboard shows a compact
 user and app, counts down to expiry, and lets the administrator return to an
 activated app in a new tab or end the session directly from the dashboard.
 
+Signing out of ShinyHub in any browser also ends the administrator's support
+session, revoking its JWT and closing its WebSockets in the same way.
+
 File downloads such as CSV exports and HTML reports work under the represented
 user's identity. Successful full or ranged responses with an unambiguous, valid
 `Content-Disposition: attachment` stream unchanged, irrespective of media type.

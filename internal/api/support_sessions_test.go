@@ -374,3 +374,103 @@ func TestSupportSessionRejectsServiceAccountTarget(t *testing.T) {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// Signing out ends the borrowed identity with the administrator's own: whoever
+// uses the browser next must not still be acting as the subject.
+func TestBrowserLogoutEndsTheActorsSupportSession(t *testing.T) {
+	start := func(t *testing.T, srv *api.Server, store *db.Store, admin, subject *db.User) {
+		t.Helper()
+		token, _ := auth.IssueJWT(admin.ID, admin.Username, admin.Role, "test-secret")
+		body, _ := json.Marshal(map[string]any{
+			"user_id": subject.ID, "app_slug": "sales", "reason": "Investigating ticket SUP-1042",
+		})
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, authedRequest(t, http.MethodPost, "/api/support-sessions", body, token))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var created struct {
+			ID        string    `json:"id"`
+			LaunchURL string    `json:"launch_url"`
+			ExpiresAt time.Time `json:"expires_at"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+			t.Fatal(err)
+		}
+		launch, _ := url.Parse(created.LaunchURL)
+		sum := sha256.Sum256([]byte(launch.Query().Get("__shinyhub_launch")))
+		if _, err := store.ConsumeAppLaunchCode(hex.EncodeToString(sum[:]), "sales"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ActivateSupportSession(created.ID, "support-jti", created.ExpiresAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logout := func(t *testing.T, srv *api.Server, u *db.User, path string, cookie bool) {
+		t.Helper()
+		token, _ := auth.IssueJWT(u.ID, u.Username, u.Role, "test-secret")
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		if cookie {
+			req.Header.Set("Origin", "http://"+req.Host)
+			req.Header.Set("Referer", "http://"+req.Host+"/")
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
+			req.AddCookie(&http.Cookie{Name: "csrf_token", Value: "csrf"})
+			req.Header.Set("X-CSRF-Token", "csrf")
+		} else {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent && rec.Code != http.StatusSeeOther {
+			t.Fatalf("%s status = %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	ended := func(t *testing.T, store *db.Store, actor *db.User) bool {
+		t.Helper()
+		session, err := store.GetActiveSupportSessionForActor(actor.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		revoked, err := store.IsTokenRevoked("support-jti")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if revoked != (session == nil) {
+			t.Fatalf("support session active=%v but token revoked=%v", session != nil, revoked)
+		}
+		return revoked
+	}
+
+	for _, path := range []string{"/api/auth/logout", "/api/auth/handoff"} {
+		t.Run(path, func(t *testing.T) {
+			srv, store, admin, subject := newSupportSessionServer(t, true)
+			start(t, srv, store, admin, subject)
+			logout(t, srv, admin, path, true)
+			if !ended(t, store, admin) {
+				t.Error("support session outlived the administrator's sign-out")
+			}
+			events, err := store.ListAuditEvents("support_session.stop", 10, 0)
+			if err != nil || len(events) != 1 || !strings.Contains(events[0].Detail, "signed_out") {
+				t.Errorf("stop audit events = %+v, %v", events, err)
+			}
+		})
+	}
+	t.Run("another administrator", func(t *testing.T) {
+		srv, store, admin, subject := newSupportSessionServer(t, true)
+		start(t, srv, store, admin, subject)
+		_, otherID := seedUserAndJWT(t, store, "support-admin-two", "admin")
+		other, _ := store.GetUserByID(otherID)
+		logout(t, srv, other, "/api/auth/logout", true)
+		if ended(t, store, admin) {
+			t.Error("another administrator's sign-out ended the support session")
+		}
+	})
+	t.Run("a script's bearer token", func(t *testing.T) {
+		srv, store, admin, subject := newSupportSessionServer(t, true)
+		start(t, srv, store, admin, subject)
+		logout(t, srv, admin, "/api/auth/logout", false)
+		if ended(t, store, admin) {
+			t.Error("ending an unrelated bearer token ended the browser's support session")
+		}
+	})
+}
