@@ -19,7 +19,7 @@ func writeAPIError(w http.ResponseWriter, status int, msg string) {
 // writeRequestError answers a middleware that fronts every path: a page load
 // gets the plain text a browser shows as is, any other caller gets JSON.
 func writeRequestError(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	if requestWantsHTML(r) {
+	if RequestWantsHTML(r) {
 		http.Error(w, msg, status)
 		return
 	}

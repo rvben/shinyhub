@@ -30,7 +30,7 @@ func writeForwardAuthProxyError(w http.ResponseWriter, r *http.Request, secretHe
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex")
-	if !requestWantsHTML(r) {
+	if !RequestWantsHTML(r) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]string{
@@ -78,6 +78,8 @@ func writeForwardAuthProxyError(w http.ResponseWriter, r *http.Request, secretHe
 </html>`, favicon.Link(favicon.PlatformURL), forwardAuthProxyErrorCSS, html.EscapeString(lead), header, header)
 }
 
-func requestWantsHTML(r *http.Request) bool {
+// RequestWantsHTML reports whether a request is a browser loading a page, as
+// opposed to a script or API client that reads the status and body.
+func RequestWantsHTML(r *http.Request) bool {
 	return r.Header.Get("Sec-Fetch-Mode") == "navigate" || strings.Contains(r.Header.Get("Accept"), "text/html")
 }

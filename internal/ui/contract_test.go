@@ -3555,6 +3555,13 @@ func TestBrowserBundleFilterIsShared(t *testing.T) {
 	}
 }
 
+// TestFailedProviderSignInIsExplained pins the login page to the reason the
+// OAuth and OIDC callbacks pass as /login?error=.
+func TestFailedProviderSignInIsExplained(t *testing.T) {
+	assertContains(t, "app.js", "showLoggedOut();\n      setError(loginError, loginErrorMessage(window.location.href));",
+		"the login page explains why a provider sign-in failed, after showLoggedOut has reset it")
+}
+
 // Inherited numeric settings expose explicit, accessible policy controls.
 func TestConfigDirectPolicyFields(t *testing.T) {
 	for _, id := range []string{"resources-memory", "resources-cpu", "scaling-cap", "hibernate-custom-minutes", "autoscale-target"} {

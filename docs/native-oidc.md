@@ -192,6 +192,11 @@ The path is fixed; only the scheme/host vary.
    display name and email, issues the session cookie, and redirects to the saved
    app deep link (or `/` when no destination was requested).
 
+When any of this fails, the browser returns to the login page, which says why:
+the provider denied or could not complete the request, the attempt expired, or
+the account is not allowed in or conflicts with an existing user. The requested
+destination is kept for the next attempt. The server log has the details.
+
 The full flow is exercised end to end against a mock IdP in
 `internal/api/oidc_e2e_test.go` (`TestOIDC_EndToEnd_*`).
 

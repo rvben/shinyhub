@@ -85,14 +85,14 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 
 	stateBytes := make([]byte, 16)
 	if _, err := rand.Read(stateBytes); err != nil {
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, r.URL.Query().Get("next"), "internal server error", err)
 		return
 	}
 	state := hex.EncodeToString(stateBytes)
 	nonce := deriveOIDCNonce(s.cfg.Auth.Secret, state)
 
 	if err := s.store.CreateOAuthStateWithReturnPath(state, providerOIDC, safeNextPath(r.URL.Query().Get("next"))); err != nil {
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, r.URL.Query().Get("next"), "internal server error", err)
 		return
 	}
 
@@ -109,28 +109,15 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := r.URL.Query().Get("state")
-	code := r.URL.Query().Get("code")
-	if state == "" || code == "" {
-		writeError(w, http.StatusBadRequest, "missing state or code")
+	state, code, returnPath, ok := s.acceptOAuthCallback(w, r, providerOIDC)
+	if !ok {
 		return
 	}
-
-	if !auth.VerifyOAuthStateCookie(r, state) {
-		writeError(w, http.StatusBadRequest, "invalid or expired state")
-		return
-	}
-	returnPath, err := s.store.ConsumeOAuthStateWithReturnPath(state, providerOIDC)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid or expired state")
-		return
-	}
-	auth.ClearOAuthStateCookie(w, r, s.cfg.TrustedProxyNets)
 
 	tok, err := s.oidcProvider.Exchange(r.Context(), code)
 	if err != nil {
 		reqLog(r).Error("oidc_exchange_failed", "err", err)
-		writeError(w, http.StatusBadGateway, "OAuth exchange failed")
+		signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "OAuth exchange failed")
 		return
 	}
 
@@ -138,7 +125,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	oidcUser, err := s.oidcProvider.VerifyIDToken(r.Context(), tok, expectedNonce)
 	if err != nil {
 		reqLog(r).Error("oidc_verify_id_token_failed", "err", err)
-		writeError(w, http.StatusBadGateway, "failed to verify OIDC ID token")
+		signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "failed to verify OIDC ID token")
 		return
 	}
 
@@ -148,14 +135,14 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			oidcUser.Groups, err = s.oidcProvider.EntraGroups(r.Context(), tok)
 			if err != nil {
 				reqLog(r).Warn("oidc_graph_groups_failed", "err", err)
-				writeError(w, http.StatusBadGateway, "could not resolve OIDC groups")
+				signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "could not resolve OIDC groups")
 				return
 			}
 			oidcUser.GroupsClaimPresent = true
 			oidcUser.GroupsClaimMalformed = false
 		} else if s.cfg.OAuth.OIDC.GroupsClaim == "" || s.cfg.OAuth.OIDC.GroupsClaim == "groups" {
 			s.auditOIDCRefusal(r, "overage_unresolved", oidcUser.Sub)
-			writeError(w, http.StatusForbidden, "OIDC group overage requires group resolution or app roles")
+			signInFailed(w, r, returnPath, signInNotAllowed, http.StatusForbidden, "OIDC group overage requires group resolution or app roles")
 			return
 		}
 	}
@@ -163,7 +150,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		for _, group := range oidcUser.Groups {
 			if _, err := uuid.Parse(group); err != nil {
 				reqLog(r).Warn("oidc_groups_format_not_object_id")
-				writeError(w, http.StatusBadGateway, "Graph group resolution requires Group ID claim format")
+				signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "Graph group resolution requires Group ID claim format")
 				return
 			}
 		}
@@ -171,7 +158,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if !oidcUser.GroupsClaimPresent && !oidcUser.GroupsClaimMalformed {
 		switch s.cfg.OAuth.OIDC.MissingGroups {
 		case "reject":
-			s.rejectOIDCAuthorization(w, r, "claim_absent", "required OIDC authorization claim is absent", oidcUser.Sub)
+			s.rejectOIDCAuthorization(w, r, returnPath, "claim_absent", "required OIDC authorization claim is absent", oidcUser.Sub)
 			return
 		case "empty":
 			oidcUser.Groups = []string{}
@@ -179,23 +166,23 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if oidcUser.GroupsClaimMalformed && (s.cfg.OAuth.OIDC.MissingGroups == "empty" || s.cfg.OAuth.OIDC.MissingGroups == "reject") {
-		writeError(w, http.StatusBadGateway, "OIDC authorization claim is malformed")
+		signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "OIDC authorization claim is malformed")
 		return
 	}
 	if oidcUser.GroupsClaimMalformed && s.cfg.OAuth.OIDC.RequireValidGroups {
 		reqLog(r).Warn("oidc_groups_claim_malformed_refused", "sub", oidcUser.Sub)
-		writeError(w, http.StatusBadGateway, "OIDC groups claim is malformed")
+		signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "OIDC groups claim is malformed")
 		return
 	}
 
 	if s.cfg.OAuth.OIDC.RequireGroups && len(oidcUser.Groups) == 0 {
-		s.rejectOIDCAuthorization(w, r, "groups_required", "OIDC sign-in requires an assigned role or group", oidcUser.Sub)
+		s.rejectOIDCAuthorization(w, r, returnPath, "groups_required", "OIDC sign-in requires an assigned role or group", oidcUser.Sub)
 		return
 	}
 	username, err := oidcUser.Username(s.cfg.OAuth.OIDC.UsernameClaim, s.cfg.OAuth.OIDC.UsernameRequired, s.cfg.OAuth.OIDC.UsernameStripDomain)
 	if err != nil {
 		s.auditOIDCRefusal(r, "username_claim_invalid", oidcUser.Sub)
-		writeError(w, http.StatusForbidden, err.Error())
+		signInFailed(w, r, returnPath, signInNotAllowed, http.StatusForbidden, err.Error())
 		return
 	}
 	claimUsername := username
@@ -204,24 +191,24 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.store.BindOIDCProvider(s.oidcProvider.IssuerURL, s.oidcProvider.ClientID); err != nil {
 		reqLog(r).Error("oidc_authority_refused")
-		writeError(w, http.StatusServiceUnavailable, "OIDC authority requires administrator migration")
+		signInFailed(w, r, returnPath, signInServerError, http.StatusServiceUnavailable, "OIDC authority requires administrator migration")
 		return
 	}
 	if s.cfg.OAuth.OIDC.LinkExisting == "username" && claimUsername != "" {
 		_, lookupErr := s.store.GetUserByOAuthAccount("oidc", oidcUser.Sub)
 		if lookupErr != nil && !errors.Is(lookupErr, db.ErrNotFound) {
-			writeInternal(w, r, "could not look up OIDC identity", lookupErr)
+			signInInternal(w, r, returnPath, "could not look up OIDC identity", lookupErr)
 			return
 		}
 		if errors.Is(lookupErr, db.ErrNotFound) {
 			linkedUser, linked, err := s.store.LinkOIDCUserAutomatically(claimUsername, oidcUser.Sub)
 			if errors.Is(err, db.ErrOIDCLinkConflict) {
 				s.auditOIDCRefusal(r, "link_conflict", oidcUser.Sub)
-				writeError(w, http.StatusConflict, "existing account requires administrator linking")
+				signInFailed(w, r, returnPath, signInAccountConflict, http.StatusConflict, "existing account requires administrator linking")
 				return
 			}
 			if err != nil && !errors.Is(err, db.ErrNotFound) {
-				writeInternal(w, r, "could not link OIDC identity", err)
+				signInInternal(w, r, returnPath, "could not link OIDC identity", err)
 				return
 			}
 			if linked {
@@ -243,16 +230,16 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, db.ErrReservedUsername) {
 			reqLog(r).Warn("oidc_reserved_identity_refused")
-			writeError(w, http.StatusForbidden, "this identity cannot sign in")
+			signInFailed(w, r, returnPath, signInNotAllowed, http.StatusForbidden, "this identity cannot sign in")
 			return
 		}
 		if errors.Is(err, db.ErrUsernameExists) {
 			s.auditOIDCRefusal(r, "username_in_use", oidcUser.Sub)
-			writeError(w, http.StatusConflict, "OIDC username is already in use; administrator linking is required")
+			signInFailed(w, r, returnPath, signInAccountConflict, http.StatusConflict, "OIDC username is already in use; administrator linking is required")
 			return
 		}
 		reqLog(r).Error("oidc_provision_user_failed", "err", err)
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, returnPath, "internal server error", err)
 		return
 	}
 	if created {
@@ -284,7 +271,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			AuthMappings(s.cfg.Auth.GroupRoleMappings), s.jitOAuthRole(),
 		); err != nil {
 			reqLog(r).Error("oidc_reconcile_groups_failed", "username", user.Username, "err", err)
-			writeInternal(w, r, "internal server error", err)
+			signInInternal(w, r, returnPath, "internal server error", err)
 			return
 		}
 		// Re-read so the issued JWT carries the reconciled role. A read failure
@@ -292,7 +279,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		fresh, err := s.store.GetUserByID(user.ID)
 		if err != nil {
 			reqLog(r).Error("oidc_reread_user_failed", "username", user.Username, "err", err)
-			writeInternal(w, r, "internal server error", err)
+			signInInternal(w, r, returnPath, "internal server error", err)
 			return
 		}
 		if s.cfg.OAuth.OIDC.MissingGroups != "" && s.cfg.OAuth.OIDC.MissingGroups != "preserve" && fresh.ManualRole == "" {
@@ -303,7 +290,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			if fresh.Role != expected {
 				reqLog(r).Warn("oidc_role_reconciliation_refused")
 				s.logAuditEvent(r, db.AuditEventParams{UserID: &fresh.ID, Action: "login_refused", ResourceType: "user", ResourceID: fresh.Username, IPAddress: s.ClientIP(r), Detail: db.AuditDetail(map[string]any{"reason": "last_admin_reconciliation_guard"})})
-				writeError(w, http.StatusForbidden, "administrator recovery is required before OIDC access can be reconciled")
+				signInFailed(w, r, returnPath, signInNotAllowed, http.StatusForbidden, "administrator recovery is required before OIDC access can be reconciled")
 				return
 			}
 		}
@@ -315,13 +302,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.OAuth.OIDC.EndSession {
 		sessionID, err = s.saveOIDCSession(user.ID, oidcUser, tok, authTime)
 		if err != nil {
-			writeInternal(w, r, "could not save OIDC logout session", err)
+			signInInternal(w, r, returnPath, "could not save OIDC logout session", err)
 			return
 		}
 	}
 	_, err = s.setBrowserSession(w, r, user.ContextUser(), authTime, sessionID)
 	if err != nil {
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, returnPath, "internal server error", err)
 		return
 	}
 

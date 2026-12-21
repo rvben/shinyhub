@@ -38,13 +38,13 @@ func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 
 	stateBytes := make([]byte, 16)
 	if _, err := rand.Read(stateBytes); err != nil {
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, r.URL.Query().Get("next"), "internal server error", err)
 		return
 	}
 	state := hex.EncodeToString(stateBytes)
 
 	if err := s.store.CreateOAuthStateWithReturnPath(state, providerGitHub, safeNextPath(r.URL.Query().Get("next"))); err != nil {
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, r.URL.Query().Get("next"), "internal server error", err)
 		return
 	}
 
@@ -60,38 +60,22 @@ func (s *Server) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := r.URL.Query().Get("state")
-	code := r.URL.Query().Get("code")
-	if state == "" || code == "" {
-		writeError(w, http.StatusBadRequest, "missing state or code")
+	_, code, returnPath, ok := s.acceptOAuthCallback(w, r, providerGitHub)
+	if !ok {
 		return
 	}
-
-	// Bind the state to the browser that started the login. Verify before
-	// consuming the server-side nonce so a legitimate user with the cookie
-	// can still finish their flow if an attacker's replay arrives first.
-	if !auth.VerifyOAuthStateCookie(r, state) {
-		writeError(w, http.StatusBadRequest, "invalid or expired state")
-		return
-	}
-	returnPath, err := s.store.ConsumeOAuthStateWithReturnPath(state, providerGitHub)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid or expired state")
-		return
-	}
-	auth.ClearOAuthStateCookie(w, r, s.cfg.TrustedProxyNets)
 
 	tok, err := s.github.Exchange(r.Context(), code)
 	if err != nil {
 		reqLog(r).Error("oauth_exchange_failed", "provider", "github", "err", err)
-		writeError(w, http.StatusBadGateway, "OAuth exchange failed")
+		signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "OAuth exchange failed")
 		return
 	}
 
 	ghUser, err := s.github.FetchUser(r.Context(), tok)
 	if err != nil {
 		reqLog(r).Error("oauth_fetch_user_failed", "provider", "github", "err", err)
-		writeError(w, http.StatusBadGateway, "failed to fetch GitHub user")
+		signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "failed to fetch GitHub user")
 		return
 	}
 
@@ -109,11 +93,16 @@ func (s *Server) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, db.ErrReservedUsername) {
 			reqLog(r).Warn("oauth_reserved_identity_refused", "provider", "github")
-			writeError(w, http.StatusForbidden, "this identity cannot sign in")
+			signInFailed(w, r, returnPath, signInNotAllowed, http.StatusForbidden, "this identity cannot sign in")
+			return
+		}
+		if errors.Is(err, db.ErrUsernameExists) {
+			reqLog(r).Warn("oauth_username_in_use", "provider", "github")
+			signInFailed(w, r, returnPath, signInAccountConflict, http.StatusConflict, "username is already in use; an administrator must link or rename the account")
 			return
 		}
 		reqLog(r).Error("oauth_provision_user_failed", "provider", "github", "err", err)
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, returnPath, "internal server error", err)
 		return
 	}
 	if created {
@@ -138,7 +127,7 @@ func (s *Server) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 
 	_, err = s.setBrowserSession(w, r, user.ContextUser(), time.Time{})
 	if err != nil {
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, returnPath, "internal server error", err)
 		return
 	}
 
@@ -159,13 +148,13 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 
 	stateBytes := make([]byte, 16)
 	if _, err := rand.Read(stateBytes); err != nil {
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, r.URL.Query().Get("next"), "internal server error", err)
 		return
 	}
 	state := hex.EncodeToString(stateBytes)
 
 	if err := s.store.CreateOAuthStateWithReturnPath(state, providerGoogle, safeNextPath(r.URL.Query().Get("next"))); err != nil {
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, r.URL.Query().Get("next"), "internal server error", err)
 		return
 	}
 
@@ -181,35 +170,22 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := r.URL.Query().Get("state")
-	code := r.URL.Query().Get("code")
-	if state == "" || code == "" {
-		writeError(w, http.StatusBadRequest, "missing state or code")
+	_, code, returnPath, ok := s.acceptOAuthCallback(w, r, providerGoogle)
+	if !ok {
 		return
 	}
-
-	if !auth.VerifyOAuthStateCookie(r, state) {
-		writeError(w, http.StatusBadRequest, "invalid or expired state")
-		return
-	}
-	returnPath, err := s.store.ConsumeOAuthStateWithReturnPath(state, providerGoogle)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid or expired state")
-		return
-	}
-	auth.ClearOAuthStateCookie(w, r, s.cfg.TrustedProxyNets)
 
 	tok, err := s.googleOAuth.Exchange(r.Context(), code)
 	if err != nil {
 		reqLog(r).Error("oauth_exchange_failed", "provider", "google", "err", err)
-		writeError(w, http.StatusBadGateway, "OAuth exchange failed")
+		signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "OAuth exchange failed")
 		return
 	}
 
 	gUser, err := s.googleOAuth.FetchUser(r.Context(), tok)
 	if err != nil {
 		reqLog(r).Error("oauth_fetch_user_failed", "provider", "google", "err", err)
-		writeError(w, http.StatusBadGateway, "failed to fetch Google user")
+		signInFailed(w, r, returnPath, signInProviderError, http.StatusBadGateway, "failed to fetch Google user")
 		return
 	}
 
@@ -235,11 +211,16 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, db.ErrReservedUsername) {
 			reqLog(r).Warn("oauth_reserved_identity_refused", "provider", "google")
-			writeError(w, http.StatusForbidden, "this identity cannot sign in")
+			signInFailed(w, r, returnPath, signInNotAllowed, http.StatusForbidden, "this identity cannot sign in")
+			return
+		}
+		if errors.Is(err, db.ErrUsernameExists) {
+			reqLog(r).Warn("oauth_username_in_use", "provider", "google")
+			signInFailed(w, r, returnPath, signInAccountConflict, http.StatusConflict, "username is already in use; an administrator must link or rename the account")
 			return
 		}
 		reqLog(r).Error("oauth_provision_user_failed", "provider", "google", "err", err)
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, returnPath, "internal server error", err)
 		return
 	}
 	if created {
@@ -262,7 +243,7 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 
 	_, err = s.setBrowserSession(w, r, user.ContextUser(), time.Time{})
 	if err != nil {
-		writeInternal(w, r, "internal server error", err)
+		signInInternal(w, r, returnPath, "internal server error", err)
 		return
 	}
 

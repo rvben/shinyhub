@@ -204,13 +204,13 @@ func (s *Server) clearOIDCLogoutHint(r *http.Request) {
 
 // Call only after ID-token verification and an authoritative policy refusal.
 // Provider errors and malformed tokens are not evidence of authorization loss.
-func (s *Server) rejectOIDCAuthorization(w http.ResponseWriter, r *http.Request, reason, message, sub string) {
+func (s *Server) rejectOIDCAuthorization(w http.ResponseWriter, r *http.Request, returnPath, reason, message, sub string) {
 	if err := s.store.RevokeOIDCUserSessions(s.oidcProvider.IssuerURL, s.oidcProvider.ClientID, sub); err != nil {
-		writeInternal(w, r, "could not revoke refused OIDC sessions", err)
+		signInInternal(w, r, returnPath, "could not revoke refused OIDC sessions", err)
 		return
 	}
 	s.auditOIDCRefusal(r, reason, sub)
-	writeError(w, http.StatusForbidden, message)
+	signInFailed(w, r, returnPath, signInNotAllowed, http.StatusForbidden, message)
 }
 
 // Refusals after token verification are actionable migration audit events.

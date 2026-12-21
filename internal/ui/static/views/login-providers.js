@@ -136,3 +136,24 @@ function loginReturnPath(url) {
  for (const flag of ['signed_out', 'error', 'no_auto_login']) url.searchParams.delete(flag);
  return url.pathname + url.search + url.hash;
 }
+
+// Text for the reasons the server puts in /login?error= when a provider sends
+// the browser back without a session (internal/api/oauth_callback.go).
+const LOGIN_ERRORS = {
+  access_denied: 'Sign-in was cancelled or denied by the provider.',
+  invalid_state: 'This sign-in attempt expired or was already used. Sign in again.',
+  provider_error: 'The sign-in provider could not complete the request. Try again, or ask an administrator if it keeps failing.',
+  not_allowed: 'Your account is not allowed to sign in here. Ask an administrator for access.',
+  account_conflict: 'Your account could not be matched to an existing user. Ask an administrator to resolve the conflict.',
+  server_error: 'Sign-in failed because of a server error. Try again, or ask an administrator if it keeps failing.',
+};
+
+// loginErrorMessage explains why the login page was opened, or returns '' when
+// no sign-in failed. The reason comes from the URL, so it only ever selects a
+// fixed text and is never displayed.
+export function loginErrorMessage(href) {
+  const url = new URL(href);
+  const reason = url.searchParams.get('error');
+  if (url.pathname !== '/login' || !reason) return '';
+  return Object.hasOwn(LOGIN_ERRORS, reason) ? LOGIN_ERRORS[reason] : 'Sign-in failed. Try again.';
+}

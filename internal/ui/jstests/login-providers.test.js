@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
-import { providerVisibility, applyLoginProviders, groupAccessWarningText, oidcAutoRedirectURL } from '../static/views/login-providers.js';
+import { providerVisibility, applyLoginProviders, groupAccessWarningText, loginErrorMessage, oidcAutoRedirectURL } from '../static/views/login-providers.js';
 
 // The GitHub and Google login buttons are static markup in index.html, hidden by
 // default; this module reveals a button ONLY when /api/auth/providers reports
@@ -257,4 +258,25 @@ test('manual SSO after support re-auth retains the identity route', () => {
  applyLoginProviders(doc, {oidc:{enabled:true}});
  assert.equal(new URL(doc.querySelector('.oidc-login').href).searchParams.get('next'), '/identity');
  doc.defaultView.close();
+});
+
+test('every reason the server gives for a failed sign-in has its own text', () => {
+  const source = readFileSync(new URL('../../api/oauth_callback.go', import.meta.url), 'utf8');
+  const reasons = [...source.matchAll(/^\tsignIn\w+\s+= "(\w+)"$/gm)].map(m => m[1]);
+  assert.equal(reasons.length, 6);
+  const unknown = loginErrorMessage('https://hub.example/login?error=something_else');
+  const texts = reasons.map(reason => loginErrorMessage(`https://hub.example/login?error=${reason}&next=%2Fapp%2Fdemo%2F`));
+  assert.equal(new Set([...texts, unknown, '']).size, 8);
+});
+
+test('the login page never repeats what the URL says', () => {
+  for (const reason of ['<img src=x>', 'Call 555-0100', 'constructor', '__proto__']) {
+    assert.equal(loginErrorMessage('https://hub.example/login?error=' + encodeURIComponent(reason)), 'Sign-in failed. Try again.');
+  }
+});
+
+test('no sign-in failure is shown without a reason or outside the login page', () => {
+  for (const path of ['/login', '/login?error=', '/login?next=%2F', '/apps/demo?error=access_denied']) {
+    assert.equal(loginErrorMessage('https://hub.example' + path), '');
+  }
 });

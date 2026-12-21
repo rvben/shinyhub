@@ -61,7 +61,7 @@ import { appCardActions } from '/static/views/app-card-actions.js';
 import { mayHoldApp, walkFolder } from '/static/views/folder-bundle.js';
 import { generalPatch } from '/static/views/general-settings.js';
 import { createAppCardLifecycle, requestAppRestart, restartConfirmationCopy } from '/static/views/app-card-lifecycle.js';
-import { applyLoginProviders, groupAccessWarningText, oidcAutoRedirectURL } from '/static/views/login-providers.js';
+import { applyLoginProviders, groupAccessWarningText, loginErrorMessage, oidcAutoRedirectURL } from '/static/views/login-providers.js';
 import { usagePrivacyErrorMessage } from '/static/views/usage-privacy.js';
 import { applyBranding } from '/static/views/branding.js';
 import { formatManifestSummary, renderDeployResult } from '/static/deploy-summary.js';
@@ -6961,6 +6961,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       showLoggedOut();
+      setError(loginError, loginErrorMessage(window.location.href));
       return;
     }
     if (!response.ok) {
