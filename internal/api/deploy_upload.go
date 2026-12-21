@@ -17,7 +17,9 @@ import (
 // reserveDeployUpload claims both paths before extraction, outside the slug
 // lock. Two requests in the same millisecond must never share cleanup rights.
 // An archive or a directory can survive independently after interrupted pruning.
-func reserveDeployUpload(root, slug string) (string, *os.File, error) {
+// The caller must call releaseDeployUpload when the request ends.
+func (s *Server) reserveDeployUpload(slug string) (string, *os.File, error) {
+	root := s.cfg.Storage.AppsDir
 	bundles := filepath.Join(root, slug, "bundles")
 	if err := os.MkdirAll(bundles, 0750); err != nil {
 		return "", nil, err
@@ -28,7 +30,12 @@ func reserveDeployUpload(root, slug string) (string, *os.File, error) {
 	for stamp := time.Now().UnixMilli(); ; stamp++ {
 		version := strconv.FormatInt(stamp, 10)
 		dir := deploy.BundleDir(root, slug, version)
+		// Registered before it exists, so retention never sees it unregistered.
+		if _, taken := s.uploadsInFlight.LoadOrStore(dir, struct{}{}); taken {
+			continue
+		}
 		if err := os.Mkdir(dir, 0755); err != nil {
+			s.uploadsInFlight.Delete(dir)
 			if errors.Is(err, os.ErrExist) {
 				continue
 			}
@@ -38,6 +45,7 @@ func reserveDeployUpload(root, slug string) (string, *os.File, error) {
 		if err == nil {
 			return version, out, nil
 		}
+		s.uploadsInFlight.Delete(dir)
 		if cleanupErr := os.Remove(dir); cleanupErr != nil {
 			return "", nil, errors.Join(err, cleanupErr)
 		}
@@ -45,6 +53,27 @@ func reserveDeployUpload(root, slug string) (string, *os.File, error) {
 			return "", nil, err
 		}
 	}
+}
+
+// releaseDeployUpload makes the upload subject to retention again. Until then
+// its files belong to a request that may still be waiting for the slug lock.
+func (s *Server) releaseDeployUpload(slug, version string) {
+	s.uploadsInFlight.Delete(deploy.BundleDir(s.cfg.Storage.AppsDir, slug, version))
+}
+
+// uploadDirsInFlight lists slug's reserved version directories. They are
+// pinned rather than counted as versions to keep: an upload that has not been
+// deployed must not take the place of a version that can be rolled back to.
+func (s *Server) uploadDirsInFlight(slug string) []string {
+	versions := filepath.Dir(deploy.BundleDir(s.cfg.Storage.AppsDir, slug, "0"))
+	var dirs []string
+	s.uploadsInFlight.Range(func(dir, _ any) bool {
+		if filepath.Dir(dir.(string)) == versions {
+			dirs = append(dirs, dir.(string))
+		}
+		return true
+	})
+	return dirs
 }
 
 // discardUpload is called for unstarted uploads and candidates confirmed

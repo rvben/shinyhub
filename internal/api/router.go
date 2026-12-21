@@ -235,6 +235,11 @@ type Server struct {
 	// operations serialize changes to the IDs for a given app.
 	pendingUploadCleanup sync.Map // app ID -> []int64 (deployment IDs)
 
+	// Version directories of uploads whose deploy request has not finished.
+	// They are on disk before the deploy holds the app operation lock, so
+	// retention run by another deploy must be told to leave them alone.
+	uploadsInFlight sync.Map // bundle dir -> struct{}
+
 	// Generation retirement is server-owned work. Cancellation prevents cleanup
 	// retries from outliving shutdown; durable deployment_replicas rows let the
 	// next owner resume safely.

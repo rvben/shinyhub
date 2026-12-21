@@ -2679,12 +2679,14 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		}
 		writeInternal(w, r, "could not "+stage, err)
 	}
-	version, out, err := reserveDeployUpload(s.cfg.Storage.AppsDir, slug)
+	version, out, err := s.reserveDeployUpload(slug)
 	if err != nil {
 		endReceive(err)
 		storeFailed("reserve bundle paths", err)
 		return
 	}
+	// Deferred first, so it runs after the slug lock below is released.
+	defer s.releaseDeployUpload(slug, version)
 	bundleZip := out.Name()
 	bundleDir := deploy.BundleDir(s.cfg.Storage.AppsDir, slug, version)
 
@@ -4051,7 +4053,8 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		if generationHandoff && prevActive != nil {
 			pinnedScheduleDirs = append(pinnedScheduleDirs, prevActive.BundleDir)
 		}
-		if err := deploy.PruneOldVersions(s.cfg.Storage.AppsDir, slug, s.cfg.Storage.VersionRetention, bundleDir, pinnedScheduleDirs...); err != nil {
+		if err := deploy.PruneOldVersions(s.cfg.Storage.AppsDir, slug, s.cfg.Storage.VersionRetention, bundleDir,
+			func() []string { return s.uploadDirsInFlight(slug) }, pinnedScheduleDirs...); err != nil {
 			slog.Error("prune_old_versions_failed", "slug", slug, "err", err)
 		}
 	}

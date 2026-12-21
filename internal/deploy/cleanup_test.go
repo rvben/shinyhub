@@ -29,7 +29,7 @@ func TestPruneOldVersions_KeepsNewest(t *testing.T) {
 	// counts against keep=5: 6 unpinned entries (001-006) minus keep=5 leaves
 	// exactly 1 to delete (the oldest, "001").
 	active := filepath.Join(appsDir, slug, "versions", "007")
-	if err := deploy.PruneOldVersions(appsDir, slug, 5, active); err != nil {
+	if err := deploy.PruneOldVersions(appsDir, slug, 5, active, nil); err != nil {
 		t.Fatalf("PruneOldVersions: %v", err)
 	}
 
@@ -70,7 +70,7 @@ func TestPruneOldVersions_SkipsActiveDir(t *testing.T) {
 
 	// Active dir is "001" (oldest) — must not be deleted even though it's outside retention.
 	active := filepath.Join(appsDir, slug, "versions", "001")
-	if err := deploy.PruneOldVersions(appsDir, slug, 5, active); err != nil {
+	if err := deploy.PruneOldVersions(appsDir, slug, 5, active, nil); err != nil {
 		t.Fatalf("PruneOldVersions: %v", err)
 	}
 
@@ -115,7 +115,7 @@ func TestPruneOldVersions_NothingToDelete(t *testing.T) {
 
 	// Fewer entries than retention limit — nothing should be deleted.
 	os.MkdirAll(filepath.Join(versionsDir, "001"), 0755)
-	if err := deploy.PruneOldVersions(appsDir, slug, 5, filepath.Join(appsDir, slug, "versions", "001")); err != nil {
+	if err := deploy.PruneOldVersions(appsDir, slug, 5, filepath.Join(appsDir, slug, "versions", "001"), nil); err != nil {
 		t.Fatalf("PruneOldVersions: %v", err)
 	}
 
@@ -149,7 +149,7 @@ func TestPruneOldVersions_PreservesSchedulePinnedBundle(t *testing.T) {
 	// keep=2, so nothing is deleted and all 4 versions/bundles survive.
 	active := filepath.Join(versionsDir, "004")
 	pinnedProducer := filepath.Join(versionsDir, "001")
-	if err := deploy.PruneOldVersions(appsDir, slug, 2, active, pinnedProducer); err != nil {
+	if err := deploy.PruneOldVersions(appsDir, slug, 2, active, nil, pinnedProducer); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"001", "002", "003", "004"} {
@@ -195,7 +195,7 @@ func TestPruneOldVersions_SkipsAndDoesNotBlockDuringBackup(t *testing.T) {
 	defer release()
 
 	done := make(chan error, 1)
-	go func() { done <- deploy.PruneOldVersions(appsDir, slug, 1, active) }()
+	go func() { done <- deploy.PruneOldVersions(appsDir, slug, 1, active, nil) }()
 
 	select {
 	case err := <-done:
@@ -216,6 +216,52 @@ func TestPruneOldVersions_SkipsAndDoesNotBlockDuringBackup(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(bundlesDir, name+".zip")); err != nil {
 			t.Errorf("expected bundle %s.zip to survive the skipped prune round: %v", name, err)
+		}
+	}
+}
+
+// TestPruneOldVersions_PinsUploadsThatArriveDuringThePrune covers an upload
+// that is reserved after the version directories were handled and before the
+// bundles are listed.
+func TestPruneOldVersions_PinsUploadsThatArriveDuringThePrune(t *testing.T) {
+	appsDir := t.TempDir()
+	versionsDir := filepath.Join(appsDir, "myapp", "versions")
+	bundlesDir := filepath.Join(appsDir, "myapp", "bundles")
+	create := func(name string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(versionsDir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(bundlesDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bundlesDir, name+".zip"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"001", "002", "003"} {
+		create(name)
+	}
+
+	var waiting []string
+	inFlight := func() []string {
+		seen := waiting
+		if waiting == nil {
+			for _, name := range []string{"004", "005"} {
+				create(name)
+				waiting = append(waiting, filepath.Join(versionsDir, name))
+			}
+		}
+		return seen
+	}
+	if err := deploy.PruneOldVersions(appsDir, "myapp", 1, filepath.Join(versionsDir, "003"), inFlight); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"001": false, "002": true, "003": true, "004": true, "005": true} {
+		for _, path := range []string{filepath.Join(versionsDir, name), filepath.Join(bundlesDir, name+".zip")} {
+			if _, err := os.Stat(path); (err == nil) != want {
+				t.Errorf("%s: kept = %v, want %v", path, err == nil, want)
+			}
 		}
 	}
 }

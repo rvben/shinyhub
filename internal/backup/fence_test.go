@@ -98,7 +98,7 @@ func fenceTestCommitAndPrune(t *testing.T, cfg *config.Config, slug string, appI
 	}); err != nil {
 		t.Fatalf("create deployment v2: %v", err)
 	}
-	if err := deploy.PruneOldVersions(cfg.Storage.AppsDir, slug, 1, newVersionDir); err != nil {
+	if err := deploy.PruneOldVersions(cfg.Storage.AppsDir, slug, 1, newVersionDir, nil); err != nil {
 		t.Fatalf("prune old versions: %v", err)
 	}
 }

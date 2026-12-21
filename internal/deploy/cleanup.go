@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/storage"
@@ -15,6 +16,11 @@ import (
 // count against `keep`: a pinned entry is kept in addition to the newest
 // `keep` unpinned ones, not in place of one of them.
 //
+// inFlight, when not nil, lists the version directories of uploads that are
+// waiting to be deployed, and pins them the same way. Uploads arrive while this
+// runs, so it is called after each directory is listed: an upload registered
+// before it creates its files is then either pinned or not in the listing.
+//
 // Retention is best-effort against a concurrent `shinyhub backup`: pruning
 // takes the backup fence exclusive and non-blocking before touching any file,
 // and skips this round entirely (logging it, returning nil rather than an
@@ -22,7 +28,7 @@ import (
 // stall the deploy holding this call for as long as the backup's tar walk
 // runs; a skipped round is caught up by the next deploy's prune once the
 // backup releases the fence.
-func PruneOldVersions(appsDir, slug string, keep int, activeDir string, pinnedDirs ...string) error {
+func PruneOldVersions(appsDir, slug string, keep int, activeDir string, inFlight func() []string, pinnedDirs ...string) error {
 	if keep <= 0 {
 		keep = 5
 	}
@@ -40,14 +46,26 @@ func PruneOldVersions(appsDir, slug string, keep int, activeDir string, pinnedDi
 	versionsDir := filepath.Join(appsDir, slug, "versions")
 	bundlesDir := filepath.Join(appsDir, slug, "bundles")
 
-	pinnedVersions := map[string]bool{filepath.Clean(activeDir): true}
-	pinnedBundles := map[string]bool{filepath.Join(bundlesDir, filepath.Base(activeDir)+".zip"): true}
-	for _, dir := range pinnedDirs {
-		if dir == "" {
-			continue
+	pinned := func() []string {
+		dirs := append([]string{activeDir}, pinnedDirs...)
+		if inFlight != nil {
+			dirs = append(dirs, inFlight()...)
 		}
-		pinnedVersions[filepath.Clean(dir)] = true
-		pinnedBundles[filepath.Join(bundlesDir, filepath.Base(dir)+".zip")] = true
+		return slices.DeleteFunc(dirs, func(dir string) bool { return dir == "" })
+	}
+	pinnedVersions := func() map[string]bool {
+		paths := map[string]bool{}
+		for _, dir := range pinned() {
+			paths[filepath.Clean(dir)] = true
+		}
+		return paths
+	}
+	pinnedBundles := func() map[string]bool {
+		paths := map[string]bool{}
+		for _, dir := range pinned() {
+			paths[filepath.Join(bundlesDir, filepath.Base(dir)+".zip")] = true
+		}
+		return paths
 	}
 
 	if err := pruneDir(versionsDir, keep, pinnedVersions, false); err != nil {
@@ -57,10 +75,11 @@ func PruneOldVersions(appsDir, slug string, keep int, activeDir string, pinnedDi
 }
 
 // pruneDir removes old entries in dir, keeping the newest `keep` unpinned
-// entries. pinned paths are never removed and never count against `keep`, so
-// the number of survivors can exceed `keep` when pinned entries exist.
+// entries. pinnedPaths is called once dir has been listed; the paths it returns
+// are never removed and never count against `keep`, so the number of survivors
+// can exceed `keep` when pinned entries exist.
 // isFiles=true treats entries as files (bundles); false treats them as directories (versions).
-func pruneDir(dir string, keep int, pinned map[string]bool, isFiles bool) error {
+func pruneDir(dir string, keep int, pinnedPaths func() map[string]bool, isFiles bool) error {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil
@@ -68,6 +87,7 @@ func pruneDir(dir string, keep int, pinned map[string]bool, isFiles bool) error 
 	if err != nil {
 		return err
 	}
+	pinned := pinnedPaths()
 
 	// os.ReadDir returns entries sorted by name (ascending = oldest first for timestamp names).
 	type candidate struct {
