@@ -500,7 +500,7 @@ def run(output):
                         """async () => {const r=await fetch('/api/auth/me'); return {status:r.status, body:r.ok?await r.json():null};}"""
                     )
 
-                def login(page, expected=200, token_outage=False):
+                def login(page, refusal=None, message=None, token_outage=False):
                     page.goto(hub + "/?next=%2Fidentity")
                     try:
                         page.locator(".oidc-login").click()
@@ -547,11 +547,17 @@ def run(output):
                         )
                     ) as response:
                         chooser.click()
-                    if response.value.status != (302 if expected == 200 else expected):
+                    if response.value.status != 302:
                         raise RuntimeError("Unexpected browser OIDC callback status")
-                    if expected == 200:
+                    if refusal is None:
                         page.wait_for_url(hub + "/identity")
                         expect(page.locator("#identity-card")).to_be_visible()
+                    else:
+                        # The login page names the reason and keeps the destination.
+                        page.wait_for_url(
+                            hub + f"/login?error={refusal}&next=%2Fidentity"
+                        )
+                        expect(page.locator("#login-error")).to_contain_text(message)
 
                 alice = new_page()
                 login(alice)
@@ -760,7 +766,7 @@ def run(output):
                     me(viewer)["status"] == 200 and me(role_page)["status"] == 200,
                 )
                 denied = new_page()
-                login(denied, 403)
+                login(denied, "not_allowed", "not allowed to sign in here")
                 check(
                     "Missing roles revoke existing browser sessions",
                     me(viewer)["status"] == 401 and me(role_page)["status"] == 401,
@@ -771,7 +777,12 @@ def run(output):
                 )
                 assign("viewers")
                 token_failure = new_page()
-                login(token_failure, 502, token_outage=True)
+                login(
+                    token_failure,
+                    "provider_error",
+                    "could not complete the request",
+                    token_outage=True,
+                )
                 check(
                     "Token endpoint failure cannot create a browser session",
                     me(token_failure)["status"] == 401
