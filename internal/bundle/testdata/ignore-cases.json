@@ -1,0 +1,134 @@
+[
+  {
+    "name": "comments, blank lines and surrounding spaces",
+    "ignore": "# note\n\n  .env  \n#.keep\n",
+    "paths": {
+      ".env": true,
+      "sub/.env": true,
+      "app.py": false,
+      ".keep": false,
+      ".envrc": false
+    }
+  },
+  {
+    "name": "CRLF line endings",
+    "ignore": ".env\r\nsecrets/\r\n",
+    "paths": {
+      ".env": true,
+      "secrets/": true,
+      "secrets/key.pem": true
+    }
+  },
+  {
+    "name": "trailing slash matches a directory only",
+    "ignore": "scratch/\n",
+    "paths": {
+      "scratch/": true,
+      "scratch/a.py": true,
+      "deep/scratch/a.py": true,
+      "scratch": false
+    }
+  },
+  {
+    "name": "leading slash anchors to the root",
+    "ignore": "/build\n",
+    "paths": {
+      "build/": true,
+      "build/x": true,
+      "src/build/x": false
+    }
+  },
+  {
+    "name": "star stays within a segment",
+    "ignore": "*.ipynb\ndata-*.csv\n",
+    "paths": {
+      "a.ipynb": true,
+      "nb/a.ipynb": true,
+      "data-1.csv": true,
+      "data-/x.csv": false,
+      "a.ipynbx": false
+    }
+  },
+  {
+    "name": "path with star and extension anchors to the root",
+    "ignore": "fixtures/*.csv\n",
+    "paths": {
+      "fixtures/a.csv": true,
+      "sub/fixtures/a.csv": false
+    }
+  },
+  {
+    "name": "double star",
+    "ignore": "**/logs\nlib/**\na/**/z.txt\n",
+    "paths": {
+      "logs/": true,
+      "x/y/logs/a": true,
+      "lib/x/y": true,
+      "a/z.txt": true,
+      "a/b/c/z.txt": true,
+      "az.txt": false
+    }
+  },
+  {
+    "name": "negation re-includes, last match wins",
+    "ignore": "fixtures/*\n!fixtures/seed.csv\n",
+    "paths": {
+      "fixtures/seed.csv": false,
+      "fixtures/big.csv": true,
+      "fixtures/": true
+    }
+  },
+  {
+    "name": "a later pattern excludes again",
+    "ignore": "*.txt\n!keep.txt\nsub/keep.txt\n",
+    "paths": {
+      "keep.txt": false,
+      "sub/keep.txt": true,
+      "a.txt": true
+    }
+  },
+  {
+    "name": "question mark is literal",
+    "ignore": "a?.txt\n",
+    "paths": {
+      "a?.txt": true,
+      "ab.txt": false
+    }
+  },
+  {
+    "name": "dots are literal",
+    "ignore": ".env\n",
+    "paths": {
+      "xenv": false,
+      "a/.env": true
+    }
+  },
+  {
+    "name": "character classes",
+    "ignore": "file[0-9].log\n[]x].tmp\n",
+    "paths": {
+      "file1.log": true,
+      "filea.log": false,
+      "].tmp": true,
+      "x.tmp": true,
+      "y.tmp": false
+    }
+  },
+  {
+    "name": "escaped hash and star",
+    "ignore": "\\#draft\nstar\\*.txt\n",
+    "paths": {
+      "#draft": true,
+      "star*.txt": true,
+      "stars.txt": false
+    }
+  },
+  {
+    "name": "a line that does not compile is dropped",
+    "ignore": "a(b\n.env\n",
+    "paths": {
+      "a(b": false,
+      ".env": true
+    }
+  }
+]

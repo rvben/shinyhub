@@ -8,7 +8,9 @@ When `shinyhub deploy` builds the upload zip, it applies two independent
 filtering layers: a per-tree ignore file (user-controlled, read from the
 bundle root) and `bundle.Rules` (platform-enforced policy). Both the CLI
 zipper and the server-side extractor call `bundle.DefaultRules()`, so
-client and server enforcement cannot drift.
+client and server enforcement cannot drift. A folder dropped on the dashboard
+goes through both layers too. A `.zip` you build yourself is uploaded as it is,
+so its ignore file has no effect.
 
 ## Ignore files
 

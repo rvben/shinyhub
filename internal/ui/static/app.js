@@ -58,7 +58,7 @@ import { renderDetailCapacity, markDetailCapacityError } from '/static/views/det
 import { appCardFacts } from '/static/views/app-card-facts.js';
 import { renderAppAttention } from '/static/views/app-attention.js';
 import { appCardActions } from '/static/views/app-card-actions.js';
-import { inspectBundleEntry } from '/static/views/bundle-filter.js';
+import { mayHoldApp, walkFolder } from '/static/views/folder-bundle.js';
 import { createAppCardLifecycle, requestAppRestart, restartConfirmationCopy } from '/static/views/app-card-lifecycle.js';
 import { applyLoginProviders, groupAccessWarningText, oidcAutoRedirectURL } from '/static/views/login-providers.js';
 import { usagePrivacyErrorMessage } from '/static/views/usage-privacy.js';
@@ -5888,74 +5888,6 @@ document.addEventListener('DOMContentLoaded', () => {
     return jsZipPromise;
   }
 
-  function readEntriesAll(dirReader) {
-    // webkit's readEntries returns results in chunks; loop until empty.
-    return new Promise((resolve, reject) => {
-      const all = [];
-      function readBatch() {
-        dirReader.readEntries((entries) => {
-          if (entries.length === 0) { resolve(all); return; }
-          all.push(...entries);
-          readBatch();
-        }, reject);
-      }
-      readBatch();
-    });
-  }
-
-  function fileFromEntry(entry) {
-    return new Promise((resolve, reject) => entry.file(resolve, reject));
-  }
-
-  // Walks a DirectoryEntry tree, yielding { relativePath, file } for every
-  // accepted file. rootEntry itself contributes no prefix — mirrors the CLI's
-  // filepath.Rel(dir, path) behavior so the archive contains the folder's
-  // contents, not the folder itself.
-  //
-  // Cache dirs (e.g. .venv, __pycache__) are silently skipped.
-  // Data dirs, dataset dirs, oversize files, and data-extension files are
-  // recorded in the rejections Map under the corresponding decision key.
-  async function* walkFolder(rootEntry, rules, rejections) {
-    const queue = [{ entry: rootEntry, path: '' }];
-    while (queue.length > 0) {
-      const { entry, path } = queue.shift();
-      if (entry.isDirectory) {
-        const reader = entry.createReader();
-        const children = await readEntriesAll(reader);
-        for (const child of children) {
-          const childPath = path ? `${path}/${child.name}` : child.name;
-          if (child.isDirectory) {
-            // Inspect with size=0 — directory decisions don't depend on size.
-            const decision = inspectBundleEntry(rules, childPath, 0);
-            if (decision === 'skipCacheDir') {
-              continue; // silent skip
-            }
-            if (decision !== 'accept') {
-              const arr = rejections.get(decision) || [];
-              arr.push(childPath);
-              rejections.set(decision, arr);
-              continue;
-            }
-          }
-          queue.push({ entry: child, path: childPath });
-        }
-      } else if (entry.isFile) {
-        const file = await fileFromEntry(entry);
-        const decision = inspectBundleEntry(rules, path, file.size);
-        if (decision === 'skipCacheDir') {
-          continue;
-        }
-        if (decision !== 'accept') {
-          const arr = rejections.get(decision) || [];
-          arr.push(path);
-          rejections.set(decision, arr);
-          continue;
-        }
-        yield { relativePath: path, file };
-      }
-    }
-  }
-
   // buildZipNative and supportsCompressionStream are defined in zip-writer.js,
   // loaded before this script in index.html.
 
@@ -6005,10 +5937,8 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const hasAppPy = fileList.some(f => f.relativePath === 'app.py' || f.relativePath.endsWith('/app.py'));
-    const hasAppR  = fileList.some(f => f.relativePath === 'app.R'  || f.relativePath.endsWith('/app.R'));
-    if (!hasAppPy && !hasAppR) {
-      setError(deployError, 'Bundle contains no app.py or app.R at any level. Did you drop the wrong folder?');
+    if (!mayHoldApp(fileList.map(f => f.relativePath))) {
+      setError(deployError, 'No app entrypoint at the top level of this folder. Drop the folder that contains app.py, app.R, or ui.R and server.R, or add a shinyhub.toml with an [app] command.');
       return;
     }
 

@@ -3541,23 +3541,17 @@ func TestLogPaneWiring(t *testing.T) {
 }
 
 // TestBrowserBundleFilterIsShared guards that the browser's folder-drop deploy
-// classifies bundle entries through the shared, unit-tested predicate. Inlining
-// the rules back into app.js's IIFE would put them out of reach of jsdom, which
-// is how the client half silently skipped the slash-bearing cache directories
-// (renv/library) that the CLI excludes.
+// selects files through the unit-tested walk (jstests/folder-bundle.test.js).
+// A walk inlined in app.js's IIFE is out of reach of jsdom, and there it
+// drifted from the CLI's rules unnoticed.
 func TestBrowserBundleFilterIsShared(t *testing.T) {
-	assertContains(t, "app.js", "import { inspectBundleEntry } from '/static/views/bundle-filter.js';",
-		"app.js must classify dropped-folder entries through the shared bundle filter")
-	b, err := fs.ReadFile(ui.Static(), "app.js")
-	if err != nil {
-		t.Fatalf("read app.js: %v", err)
-	}
-	if strings.Contains(string(b), "function inspectBundleEntry(") {
-		t.Fatal("app.js: inspectBundleEntry must live in views/bundle-filter.js, where jsdom can test it")
-	}
-	// Both call sites must go through it, or an entry class escapes the rules.
-	if n := strings.Count(string(b), "inspectBundleEntry(rules,"); n != 2 {
-		t.Fatalf("app.js: want both the directory and file walk to classify through the shared filter, got %d call sites", n)
+	assertContains(t, "app.js", "import { mayHoldApp, walkFolder } from '/static/views/folder-bundle.js';",
+		"app.js must select dropped-folder files through the shared walk")
+	assertContains(t, "app.js", "of walkFolder(rootEntry, rules, rejections)",
+		"the dropped folder is read by the shared walk")
+	for _, inlined := range []string{"function inspectBundleEntry(", "function* walkFolder(", "readEntries("} {
+		assertNotContains(t, "app.js", inlined,
+			"the folder walk and its rules must live in views/, where the JS tests reach them")
 	}
 }
 
