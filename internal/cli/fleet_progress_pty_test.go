@@ -149,7 +149,7 @@ func TestFleetProgressPTYHelper(t *testing.T) {
 }
 
 const fleetPTYHarness = `
-import errno, json, os, subprocess, sys, tempfile
+import errno, json, os, subprocess, sys, tempfile, threading
 try:
     import fcntl, pty, struct, termios
     master, slave = pty.openpty()
@@ -161,22 +161,27 @@ with tempfile.TemporaryFile() as stdout:
     proc = subprocess.Popen([sys.argv[1], "-test.run=^TestFleetProgressPTYHelper$"],
                             stdout=stdout if sys.argv[2] == "json" else slave,
                             stderr=slave, close_fds=True)
-    os.close(slave)
     chunks = []
-    try:
+    def read_terminal():
         while True:
             try:
                 data = os.read(master, 65536)
             except OSError as exc:
                 if exc.errno == errno.EIO:
-                    break
+                    return
                 raise
             if not data:
-                break
+                return
             chunks.append(data)
-    finally:
-        os.close(master)
+    reader = threading.Thread(target=read_terminal)
+    reader.start()
     code = proc.wait()
+    # macOS discards unread output when the last slave descriptor closes, so
+    # this one stays open until the reader has everything.
+    termios.tcdrain(slave)
+    os.close(slave)
+    reader.join()
+    os.close(master)
     stdout.seek(0)
     result = {"terminal": b"".join(chunks).decode("utf-8"),
               "stdout": stdout.read().decode("utf-8")}
