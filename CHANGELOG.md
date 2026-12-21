@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.27.2](https://github.com/rvben/shinyhub/compare/v0.27.1...v0.27.2) - 2026-12-21
+
+### Fixed
+
+- **dev**: remove expired preview apps whatever time zone set the expiry ([49d4819](https://github.com/rvben/shinyhub/commit/49d4819041aecccc63cd009badd7ba3fb5d00fe5))
+- **schedules**: let one app's missing digest not block other deploy runs ([14b38f6](https://github.com/rvben/shinyhub/commit/14b38f614cc4f2031fa4d9ecc8ae6c57abe38231))
+- **auth**: end the support session when its administrator signs out ([e1bbbdf](https://github.com/rvben/shinyhub/commit/e1bbbdf76b2c5a2ded6776b1b4aaa95718557156))
+- **auth**: keep OIDC usernames distinct when subjects share a prefix ([179b99e](https://github.com/rvben/shinyhub/commit/179b99ec09840b3e12e0fc69681851372311fe9b))
+- **auth**: explain a failed provider sign-in on the login page ([2cd4b7d](https://github.com/rvben/shinyhub/commit/2cd4b7db30c3b18d9bff54e8ee5afd3eba0c8db1))
+- **ui**: save only the General settings that were edited ([9315998](https://github.com/rvben/shinyhub/commit/93159984a62ec09fc83fd0e19c853ca102233887))
+- **ui**: apply ignore files to a folder dropped on the dashboard ([27bcd58](https://github.com/rvben/shinyhub/commit/27bcd58fc45f6a297c34b5e48d089ec9d580fd79))
+- **backup**: finish a backup while apps write to their files ([bd62542](https://github.com/rvben/shinyhub/commit/bd625421ae3061bd966f160605aeacfa64bb43c8))
+- **backup**: empty result caches when a backup is restored ([bf4e176](https://github.com/rvben/shinyhub/commit/bf4e1761b8c86523c04e5e80b119939f16b11914))
+- **lifecycle**: do not restart a replica that a resize removed ([506aba9](https://github.com/rvben/shinyhub/commit/506aba979a2c5888d727e5f6c971a7602f826294))
+- **data**: measure and list app data while the app changes it ([fe37236](https://github.com/rvben/shinyhub/commit/fe37236aeedbff647dde7572db8225f5b117088a))
+- **deploy**: keep version retention away from uploads in progress ([7ab6849](https://github.com/rvben/shinyhub/commit/7ab6849e24bbb6a3c65a98c459600e37a78fcc15))
+- **proxy**: stop clients from forging or removing identity headers ([49b7447](https://github.com/rvben/shinyhub/commit/49b74474760f23b36ba6e21c0e0d37366b72543b))
+
 ## [0.27.1](https://github.com/rvben/shinyhub/compare/v0.27.0...v0.27.1) - 2026-12-14
 
 ### Fixed
