@@ -148,7 +148,8 @@ brings up the new version. Pass --start to deploy and start in one step. Pass
 user-facing route when it is public, and open it in your default browser.
 
 Slug and URL: the app is served at <host>/app/<slug>/. The slug defaults to the
-directory name (sanitized); override it with --slug. Slug rule: lowercase
+directory name (sanitized), or with --git to the repository name, also when
+--subdir selects an app inside it; override it with --slug. Slug rule: lowercase
 letters, digits, and single hyphens; it must not start or end with a hyphen.
 
 Remote development: --watch performs an initial deployment, then deploys the
