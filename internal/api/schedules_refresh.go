@@ -12,9 +12,9 @@ import (
 	"github.com/rvben/shinyhub/internal/db"
 )
 
-// acquireRefreshOperation preserves both the fleet and cross-process app fences
-// while allowing cancellation before admission, without detached lock waiters.
-func (s *Server) acquireRefreshOperation(ctx context.Context, slug string) (func(), error) {
+// waitAppOperation preserves both the fleet and cross-process app fences while
+// allowing cancellation before admission, without detached lock waiters.
+func (s *Server) waitAppOperation(ctx context.Context, slug string) (func(), error) {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -38,7 +38,7 @@ func (s *Server) handleRefreshStaleSchedule(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	release, err := s.acquireRefreshOperation(r.Context(), app.Slug)
+	release, err := s.waitAppOperation(r.Context(), app.Slug)
 	if err != nil {
 		writeError(w, http.StatusRequestTimeout, "schedule refresh admission failed: "+err.Error())
 		return

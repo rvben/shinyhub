@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rvben/shinyhub/internal/db"
 )
@@ -32,6 +33,7 @@ func TestRunSchedule_TombstonedWhileQueuedIsAConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	setManualRunAdmissionWait(t, time.Minute)
 	release := sync.OnceFunc(srv.acquireDeployLock("queued-run"))
 	defer release()
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -44,7 +46,7 @@ func TestRunSchedule_TombstonedWhileQueuedIsAConflict(t *testing.T) {
 	}()
 	// The run reaches the lock only after authorization has read the app,
 	// so the tombstone lands after that read.
-	waitForGoroutineIn(t, done, "(*Server).handleRunSchedule", "(*Server).acquireDeployLock")
+	waitForGoroutineIn(t, done, "(*Server).handleRunSchedule", "(*Server).waitAppOperation")
 	if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: "queued-run", Status: "deleting"}); err != nil {
 		t.Fatal(err)
 	}
@@ -61,4 +63,11 @@ func TestRunSchedule_TombstonedWhileQueuedIsAConflict(t *testing.T) {
 	if len(runs) != 0 {
 		t.Fatalf("refused run recorded %d runs: %+v", len(runs), runs)
 	}
+}
+
+func setManualRunAdmissionWait(t *testing.T, wait time.Duration) {
+	t.Helper()
+	previous := manualRunAdmissionWait
+	manualRunAdmissionWait = wait
+	t.Cleanup(func() { manualRunAdmissionWait = previous })
 }

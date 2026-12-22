@@ -2704,3 +2704,70 @@ func TestManager_ReportScheduleRunTransitions_InheritedInterruptions(t *testing.
 }
 
 func intPtrTest(i int) *int { return &i }
+
+// A person who presses "run now" while a required producer run owns the
+// schedule gets an answer. The request holds the app's deploy lock, so waiting
+// for the producer would also block every deploy and restart of the app.
+func TestManager_ManualRunIsRefusedWhileARequiredProducerOwnsTheSchedule(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		waiting bool // the producer is still waiting for the barrier
+	}{{"running", false}, {"waiting", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobs.SetManualAdmissionBudget(t, 50*time.Millisecond)
+			st := newFakeStore(makeSchedule("concurrent", 30), makeApp())
+			m := newTestManager(t, &fakeRuntime{}, st)
+			defer m.Stop(context.Background())
+			release := sync.OnceFunc(m.AcquireProducerGates([]int64{st.schedule.ID}))
+			defer release()
+			want := 0
+			if tc.waiting {
+				if _, err := m.RunDeployObligation(&db.ScheduleDeployObligation{
+					ID: 1, ScheduleID: st.schedule.ID, DeploymentID: st.deployments[0].ID,
+					ProducerCommandJSON: st.schedule.CommandJSON,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				want = 1
+			}
+			done := make(chan error, 1)
+			go func() { _, err := m.Run(st.schedule.ID, "manual", nil); done <- err }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, jobs.ErrScheduleBusy) {
+					t.Fatalf("Run = %v, want ErrScheduleBusy", err)
+				}
+			case <-time.After(3 * time.Second):
+				release()
+				<-done
+				t.Fatal("a manual run waited for the producer")
+			}
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if len(st.runs) != want {
+				t.Fatalf("refused run left %d rows, want %d", len(st.runs), want)
+			}
+		})
+	}
+}
+
+// A cron boundary has nobody waiting for an answer and queues as before.
+func TestManager_CronRunWaitsForARequiredProducer(t *testing.T) {
+	jobs.SetManualAdmissionBudget(t, 20*time.Millisecond)
+	st := newFakeStore(makeSchedule("concurrent", 30), makeApp())
+	m := newTestManager(t, &fakeRuntime{}, st)
+	defer m.Stop(context.Background())
+	release := sync.OnceFunc(m.AcquireProducerGates([]int64{st.schedule.ID}))
+	defer release()
+	done := make(chan error, 1)
+	go func() { _, err := m.Run(st.schedule.ID, "schedule", nil); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("cron run returned %v while the producer owned the schedule", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatalf("cron run after the producer finished: %v", err)
+	}
+}

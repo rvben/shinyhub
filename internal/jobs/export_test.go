@@ -19,3 +19,11 @@ func SetProducerCheckBudget(t interface{ Cleanup(func()) }, d time.Duration) {
 	producerCheckBudget = func(time.Duration) time.Duration { return d }
 	t.Cleanup(func() { producerCheckBudget = nil })
 }
+
+// SetManualAdmissionBudget replaces how long a manual run waits for a busy
+// schedule for the duration of a test.
+func SetManualAdmissionBudget(t interface{ Cleanup(func()) }, d time.Duration) {
+	previous := manualAdmissionBudget
+	manualAdmissionBudget = d
+	t.Cleanup(func() { manualAdmissionBudget = previous })
+}

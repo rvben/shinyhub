@@ -181,6 +181,15 @@ var ErrAppCompatibilityQuarantined = fmt.Errorf("app is compatibility-quarantine
 // left for startup reconciliation to finish.
 var ErrAppDeleting = fmt.Errorf("app is being deleted")
 
+// ErrScheduleBusy refuses a manual run while a required producer run of the
+// same schedule is waiting or running. That run holds the schedule for as long
+// as its command takes, which can be hours.
+var ErrScheduleBusy = fmt.Errorf("a required deployment run of this schedule is waiting or running; try again when it finishes")
+
+// manualAdmissionBudget bounds how long a manual run waits for the schedule.
+// It covers another admission's brief hold, not a producer run's execution.
+var manualAdmissionBudget = 2 * time.Second
+
 // defaultMaxConcurrentRuns bounds total simultaneously executing schedule
 // runs across the manager.
 const defaultMaxConcurrentRuns = 32
@@ -737,9 +746,28 @@ func (m *Manager) runAdmitted(ctx context.Context, scheduleID int64, trigger str
 	// Enter the read fence before loading any mutable declaration or deployment
 	// state. Otherwise a caller can snapshot command A, wait behind a deployment
 	// that publishes command B, and then execute stale A against B's bundle.
-	if refresh == nil {
-		admission.Lock()
-	} else if err := waitAdmission(ctx, admission.TryLock); err != nil {
+	//
+	// A manual caller holds the app's deploy lock while it waits for an answer,
+	// so it gets a bounded wait. A cron boundary queues for as long as it takes.
+	manual := refresh == nil && trigger == "manual"
+	waitCtx := ctx
+	if manual {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, manualAdmissionBudget)
+		defer cancel()
+	}
+	enter := func(lock func(), try func() bool) error {
+		if refresh == nil && !manual {
+			lock()
+			return nil
+		}
+		err := waitAdmission(waitCtx, try)
+		if err != nil && manual && ctx.Err() == nil {
+			return ErrScheduleBusy
+		}
+		return err
+	}
+	if err := enter(admission.Lock, admission.TryLock); err != nil {
 		return 0, err
 	}
 	// Keep ordinary and recovery admission serialized through durable insertion.
@@ -749,9 +777,7 @@ func (m *Manager) runAdmitted(ctx context.Context, scheduleID int64, trigger str
 			return id, err
 		}
 	}
-	if refresh == nil {
-		gate.RLock()
-	} else if err := waitAdmission(ctx, gate.TryRLock); err != nil {
+	if err := enter(gate.RLock, gate.TryRLock); err != nil {
 		return 0, err
 	}
 	if refresh != nil {

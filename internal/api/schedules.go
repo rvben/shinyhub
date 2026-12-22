@@ -984,13 +984,28 @@ func (s *Server) handleCancelScheduleActivation(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, a)
 }
 
+// manualRunAdmissionWait bounds how long a manual run waits for another
+// operation on the app. A deploy can hold the app for minutes, and a run that
+// starts long after the click, or after the caller gave up, is unexpected.
+var manualRunAdmissionWait = 2 * time.Second
+
 // POST /api/apps/{slug}/schedules/{id}/run
 func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 	app, ok := s.requireManageApp(w, r, chi.URLParam(r, "slug"))
 	if !ok {
 		return
 	}
-	release := s.acquireDeployLock(app.Slug)
+	ctx, cancel := context.WithTimeout(r.Context(), manualRunAdmissionWait)
+	defer cancel()
+	release, err := s.waitAppOperation(ctx, app.Slug)
+	if err != nil {
+		if ctx.Err() == nil {
+			writeInternal(w, r, "failed to start run", err)
+			return
+		}
+		writeError(w, http.StatusConflict, "another operation on this app is in progress; try again when it finishes")
+		return
+	}
 	defer release()
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
@@ -1030,6 +1045,12 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 		// deletion that ran while the request waited for the deploy lock.
 		if errors.Is(err, jobs.ErrAppDeleting) {
 			writeError(w, http.StatusConflict, "app is being deleted")
+			return
+		}
+		// The schedule cannot run right now; each message says what to do.
+		if errors.Is(err, jobs.ErrScheduleBusy) || errors.Is(err, jobs.ErrAppDeploying) ||
+			errors.Is(err, jobs.ErrAppCompatibilityQuarantined) {
+			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
 		writeInternal(w, r, "failed to start run", err)

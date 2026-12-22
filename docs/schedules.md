@@ -618,7 +618,7 @@ Every run records **why** it started in its `trigger` field, visible in
 | `schedule` | A cron boundary arrived while the server was running. The normal case. |
 | `missed` | A catch-up dispatched at startup by `missed = "run_once"`, because one or more boundaries passed since the last successful run started: the server was down, or the runs at those boundaries failed, timed out or were interrupted. Corresponds to no cron boundary. |
 | `deploy` | A run admitted by `deploy_trigger`, including restart recovery for an interrupted run that still applies to the current bundle. |
-| `manual` | Started by an operator via the CLI, UI, or `POST /api/schedules/{id}/run`. |
+| `manual` | Started by an operator via the CLI, UI, or `POST /api/apps/{slug}/schedules/{id}/run`. Refused with `409` while a required `deploy` run of the same schedule is waiting or running; try again when it finishes. |
 | `register` | Legacy history from the removed v0.12.x `run_on_register` first-fire. Upgraded rows retain this value; v0.13 does not create new `register` runs. |
 
 `missed` distinguishes a backfill from an on-time fire, so "did the catch-up
