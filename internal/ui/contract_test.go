@@ -4173,7 +4173,7 @@ func TestScheduleHandlersHardened(t *testing.T) {
 		t.Fatalf("read views/schedule-surface.js: %v", err)
 	}
 	surfaceSrc := string(sb)
-	historyStart := strings.Index(surfaceSrc, "async function loadScheduleRunPage(")
+	historyStart := strings.Index(surfaceSrc, "async function loadScheduleRuns(")
 	if historyStart < 0 {
 		t.Fatal("views/schedule-surface.js: could not find paginated schedule run-history loader")
 	}

@@ -280,7 +280,7 @@ for (const action of ['pagination', 'retry']) {
       button.focus();
       button.click();
       if (moveOutside) h.outside.focus();
-      pending.resolve(response({items:[run({id:11})], total:action === 'pagination' ? 11 : 1}));
+      pending.resolve(response({items:action === 'pagination' ? [run({id:11}), ...firstPage] : [run({id:11})], total:action === 'pagination' ? 11 : 1}));
       await settle();
       assert.equal(button.isConnected, false);
       assert.equal(h.doc.activeElement, moveOutside ? h.outside : host);
@@ -289,7 +289,7 @@ for (const action of ['pagination', 'retry']) {
       const historyPaths = h.calls.filter(call => call.path.includes('/runs?')).map(call => call.path);
       assert.deepEqual(historyPaths, [
         '/api/apps/forecast/schedules/7/runs?limit=10&offset=0',
-        `/api/apps/forecast/schedules/7/runs?limit=10&offset=${action === 'pagination' ? 10 : 0}`,
+        `/api/apps/forecast/schedules/7/runs?limit=${action === 'pagination' ? 20 : 10}&offset=0`,
       ]);
     });
   }
@@ -332,4 +332,186 @@ test('a list replaced from outside is rendered again even when the data is uncha
   h.doc.getElementById('schedules-list').innerHTML = '<p>Replaced</p>';
   await h.poll();
   assert.equal(h.doc.querySelector('.schedule-name-link').textContent, 'Refresh data');
+});
+
+// historyServer answers the runs endpoint from `runs`, honoring limit and offset.
+function historyServer(state) {
+  return async path => {
+    if (!path.includes('/runs?')) return response([schedule(state.schedule)]);
+    if (state.fail) return response({}, 503);
+    const query = new URLSearchParams(path.split('?')[1]);
+    const offset = Number(query.get('offset')), limit = Math.min(Number(query.get('limit')), 200);
+    return response({items: state.runs.slice(offset, offset + limit), total: state.runs.length});
+  };
+}
+const manyRuns = count => Array.from({length: count}, (_, index) => run({id: count - index}));
+const runIDs = h => [...h.doc.querySelectorAll('[data-schedule-history] [data-run-action="logs"]')].map(el => Number(el.dataset.runId));
+
+test('polling a running schedule keeps the loaded history and the open actions menu', async t => {
+  const state = {schedule: {active_run_id: 25, last_run_status: 'running'}, runs: manyRuns(25)};
+  state.runs[0].status = 'running';
+  const h = harness(t, historyServer(state));
+  h.mount('forecast', {selectedScheduleID: 7});
+  await settle();
+  h.doc.querySelector('[data-load-more-runs]').click();
+  await settle();
+  assert.equal(runIDs(h).length, 20);
+  const menu = h.doc.querySelector('[data-schedule-actions-menu] .kebab-list');
+  menu.hidden = false;
+  const logs = h.doc.querySelector('[data-run-id="10"]');
+  logs.focus();
+
+  await h.poll();
+  assert.equal(runIDs(h).length, 20, 'a poll must not collapse the history');
+  assert.equal(menu.isConnected && !menu.hidden, true, 'a poll must not close the menu');
+  assert.equal(h.doc.activeElement, logs, 'unchanged rows keep the focus');
+
+  state.runs = [run({id: 26, status: 'running'}), run({id: 25}), ...state.runs.slice(1)];
+  await h.poll();
+  assert.equal(runIDs(h)[0], 26);
+  assert.equal(runIDs(h).length, 20);
+  assert.equal(h.doc.activeElement.dataset.scheduleFocus, 'run-10-logs', 'rebuilt rows return the focus');
+
+  // The run ends: the detail itself changes and is rebuilt.
+  state.schedule = {active_run_id: null, last_run_status: 'succeeded'};
+  state.runs[0] = run({id: 26});
+  await h.poll();
+  assert.equal(h.doc.querySelector('[data-schedule-actions-menu] .kebab-list').isConnected, true);
+  assert.equal(runIDs(h).length, 20, 'a rebuilt detail keeps the loaded amount');
+});
+
+test('a failed history poll keeps the rows and the next poll catches up', async t => {
+  const state = {schedule: {active_run_id: 3, last_run_status: 'running'}, runs: manyRuns(3)};
+  state.runs[0].status = 'running';
+  const h = harness(t, historyServer(state));
+  h.mount('forecast', {selectedScheduleID: 7});
+  await settle();
+  state.schedule = {active_run_id: null, last_run_status: 'succeeded'};
+  state.runs[0] = run({id: 3});
+  state.fail = true;
+  await h.poll();
+  assert.deepEqual(runIDs(h), [3, 2, 1]);
+  assert.equal(h.doc.querySelector('[data-run-history-retry]'), null);
+  assert.ok(h.doc.querySelector('[data-run-action="cancel"]'), 'the row still shows the last known state');
+
+  state.fail = false;
+  await h.poll();
+  assert.equal(h.doc.querySelector('[data-run-action="cancel"]'), null, 'the finished run must not stay shown as running');
+});
+
+test('a poll that overtakes Load more still delivers the extra rows', async t => {
+  const state = {schedule: {active_run_id: 25, last_run_status: 'running'}, runs: manyRuns(25)};
+  const answer = historyServer(state);
+  const stuck = deferred();
+  let overtaken = false;
+  const h = harness(t, path => path.includes('limit=20') && !overtaken ? (overtaken = true, stuck.promise) : answer(path));
+  h.mount('forecast', {selectedScheduleID: 7});
+  await settle();
+  h.doc.querySelector('[data-load-more-runs]').click();
+  await h.poll();
+  assert.equal(runIDs(h).length, 20);
+  assert.equal(h.doc.querySelector('[data-load-more-runs]').disabled, false);
+});
+
+test('a run that starts before Load more does not repeat a row', async t => {
+  const state = {schedule: {}, runs: manyRuns(15)};
+  const h = harness(t, historyServer(state));
+  h.mount('forecast', {selectedScheduleID: 7});
+  await settle();
+  state.runs = [run({id: 16}), ...state.runs];
+  h.doc.querySelector('[data-load-more-runs]').click();
+  await settle();
+  assert.deepEqual(runIDs(h), Array.from({length: 16}, (_, index) => 16 - index), 'every run once, the new one included');
+});
+
+test('a refresh keeps more rows than one request can return', async t => {
+  const state = {schedule: {active_run_id: 230, last_run_status: 'running'}, runs: manyRuns(230)};
+  state.runs[0].status = 'running';
+  const h = harness(t, historyServer(state));
+  h.mount('forecast', {selectedScheduleID: 7});
+  await settle();
+  for (let page = 0; page < 21; page += 1) {
+    h.doc.querySelector('[data-load-more-runs]').click();
+    await settle();
+  }
+  assert.equal(runIDs(h).length, 220);
+  await h.poll();
+  assert.equal(runIDs(h).length, 220);
+});
+
+test('a refresh drops rows the server no longer keeps', async t => {
+  const state = {schedule: {active_run_id: 230, last_run_status: 'running'}, runs: manyRuns(230)};
+  state.runs[0].status = state.runs[205].status = 'running';
+  const h = harness(t, historyServer(state));
+  h.mount('forecast', {selectedScheduleID: 7});
+  await settle();
+  for (let page = 0; page < 22; page += 1) {
+    h.doc.querySelector('[data-load-more-runs]').click();
+    await settle();
+  }
+  assert.equal(runIDs(h).length, 230);
+  state.runs = state.runs.slice(0, 210);
+  state.runs[205] = run({id: 25});
+  await h.poll();
+  assert.equal(runIDs(h).length, 210);
+  assert.equal(h.doc.querySelectorAll('[data-run-action="cancel"]').length, 1, 'only the first run is still running');
+});
+
+test('Load more brings the rows that are already shown up to date', async t => {
+  const state = {schedule: {active_run_id: 25, last_run_status: 'running'}, runs: manyRuns(25)};
+  state.runs[0].status = 'running';
+  const answer = historyServer(state);
+  let hold = false;
+  const h = harness(t, path => hold && path.includes('limit=10&') ? new Promise(() => {}) : answer(path));
+  h.mount('forecast', {selectedScheduleID: 7});
+  await settle();
+  // The run ends, and its last refresh is overtaken by Load more.
+  state.schedule = {active_run_id: null, last_run_status: 'succeeded'};
+  state.runs[0] = run({id: 25});
+  hold = true;
+  h.poll();
+  await settle();
+  h.doc.querySelector('[data-load-more-runs]').click();
+  await settle();
+  assert.equal(runIDs(h).length, 20);
+  assert.equal(h.doc.querySelector('[data-run-action="cancel"]'), null, 'the finished run must not stay shown as running');
+});
+
+test('rows the server drops between two requests are not shown', async t => {
+  const state = {schedule: {}, runs: manyRuns(230)};
+  const answer = historyServer(state);
+  const h = harness(t, async path => {
+    const result = await answer(path);
+    if (state.prune && path.includes('/runs?')) state.runs = state.runs.slice(0, 25);
+    return result;
+  });
+  h.mount('forecast', {selectedScheduleID: 7});
+  await settle();
+  for (let page = 0; page < 20; page += 1) {
+    h.doc.querySelector('[data-load-more-runs]').click();
+    await settle();
+  }
+  assert.equal(runIDs(h).length, 210);
+  state.prune = true;
+  h.doc.querySelector('[data-load-more-runs]').click();
+  await settle();
+  assert.equal(runIDs(h).length, 25);
+  assert.match(h.doc.querySelector('.schedule-history-footer').textContent, /Showing 25 of 25/);
+});
+
+test('a failed request for the first run does not say that there are none', async t => {
+  const state = {schedule: {}, runs: []};
+  const h = harness(t, historyServer(state));
+  h.mount('forecast', {selectedScheduleID: 7});
+  await settle();
+  assert.match(h.doc.querySelector('[data-schedule-history]').textContent, /No runs yet/);
+  state.schedule = {active_run_id: 1, last_run_status: 'running'};
+  state.runs = [run({id: 1, status: 'running'})];
+  state.fail = true;
+  await h.poll();
+  assert.doesNotMatch(h.doc.querySelector('[data-schedule-history]').textContent, /No runs yet/);
+  assert.ok(h.doc.querySelector('[data-run-history-retry]'));
+  state.fail = false;
+  await h.poll();
+  assert.deepEqual(runIDs(h), [1]);
 });

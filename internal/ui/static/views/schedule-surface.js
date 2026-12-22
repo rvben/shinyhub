@@ -30,6 +30,10 @@ import { escapeHtml } from './html-escape.js';
 // confirm dialogs and forms while this module stays loadable under jsdom.
 //
 // Exactly one surface is mounted at a time; load() with options replaces it.
+const historyPageSize = 10;
+// The runs endpoint returns at most this many rows per request.
+const historyRequestLimit = 200;
+
 export function createScheduleSurface({
   document,
   api,
@@ -116,6 +120,14 @@ export function createScheduleSurface({
     return () => stopScheduleSurface(surface);
   }
 
+  function resetRunHistory(surface) {
+    surface.detailRuns = null;
+    surface.detailTotal = 0;
+    // How many rows the reader asked for; refreshes fetch this many again.
+    surface.detailRunCount = historyPageSize;
+    surface.historyStale = false;
+  }
+
   function clearScheduleAccess(surface) {
     surface.accessDenied = true;
     surface.requests.invalidate();
@@ -124,8 +136,7 @@ export function createScheduleSurface({
     surface.schedules = null;
     surface.renderedDetailID = null;
     surface.renderedDetailSignature = null;
-    surface.detailRuns = [];
-    surface.detailTotal = 0;
+    resetRunHistory(surface);
     const list = document.getElementById('schedules-list');
     list.replaceChildren();
     list.setAttribute('aria-busy', 'false');
@@ -186,8 +197,8 @@ export function createScheduleSurface({
         router.navigate(`/apps/${encodeURIComponent(surface.slug)}/schedules`, {replace: true});
         return;
       }
-      const forceDetail = announce || (selected && scheduleState(selected).key === 'running');
-      await renderScheduleDetail(surface, selected, forceDetail);
+      const refreshHistory = announce || surface.historyStale || (selected && scheduleState(selected).key === 'running');
+      await renderScheduleDetail(surface, selected, refreshHistory);
       if (!current()) return;
       if (keepFocus && focusedScheduleKey) {
         const replacement = Array.from(document.querySelectorAll('[data-schedule-focus]'))
@@ -350,7 +361,9 @@ export function createScheduleSurface({
     });
   }
 
-  async function renderScheduleDetail(surface, schedule, force = false) {
+  // The detail is rebuilt only when what it shows changed, so an open menu
+  // survives a poll. refreshHistory re-reads the runs of an unchanged detail.
+  async function renderScheduleDetail(surface, schedule, refreshHistory = false) {
     const workspace = document.getElementById('schedules-workspace');
     const detail = document.getElementById('schedule-detail');
     if (!workspace || !detail) return;
@@ -359,11 +372,17 @@ export function createScheduleSurface({
     if (!schedule) {
       surface.renderedDetailID = null;
       surface.renderedDetailSignature = null;
+      resetRunHistory(surface);
       detail.replaceChildren();
       return;
     }
     const detailSignature = scheduleDetailSignature(schedule);
-    if (!force && String(surface.renderedDetailID) === String(schedule.id) && surface.renderedDetailSignature === detailSignature) return;
+    const sameSchedule = String(surface.renderedDetailID) === String(schedule.id);
+    if (sameSchedule && surface.renderedDetailSignature === detailSignature) {
+      if (refreshHistory) await loadScheduleRuns(surface, schedule);
+      return;
+    }
+    if (!sameSchedule) resetRunHistory(surface);
     surface.historyRequests.invalidate();
     const openDiagnostics = [...detail.querySelectorAll('details[open]')].map(node => node.querySelector('summary')?.textContent);
     surface.renderedDetailID = schedule.id;
@@ -453,7 +472,10 @@ export function createScheduleSurface({
     detail.querySelector('[data-detail-action="run"]')?.addEventListener('click', e => {
       actions.runScheduleNow(surface.slug, schedule.id, schedule.name, e.currentTarget);
     });
-    detail.querySelector('[data-detail-action="edit"]')?.addEventListener('click', () => actions.openScheduleForm(surface.slug, schedule));
+    detail.querySelector('[data-detail-action="edit"]')?.addEventListener('click', () => {
+      // Read at click time: the detail outlives the poll that rendered it.
+      actions.openScheduleForm(surface.slug, (surface.schedules || []).find(item => item.id === schedule.id) || schedule);
+    });
     detail.querySelector('[data-detail-action="delete"]')?.addEventListener('click', e => {
       actions.deleteSchedule(surface.slug, schedule.id, schedule.name, e.currentTarget);
     });
@@ -464,11 +486,17 @@ export function createScheduleSurface({
       actions.retryScheduleConvergence(surface.slug, schedule.id, schedule.name, e.currentTarget);
     });
 
-    await loadScheduleRunPage(surface, schedule, 0, true);
+    // Show the runs already loaded while the current ones are fetched.
+    if (surface.detailRuns) renderScheduleRuns(surface, schedule, surface.detailTotal);
+    await loadScheduleRuns(surface, schedule);
     if (!surface.stopped && surface === mountedScheduleSurface && String(surface.renderedDetailID) === String(schedule.id)) detail.setAttribute('aria-busy', 'false');
   }
 
-  async function loadScheduleRunPage(surface, schedule, offset, replace) {
+  // loadScheduleRuns reads the newest runs, as many as the reader asked for.
+  // Load more is the same read of a larger amount: new runs shift the pages, so
+  // appending one would repeat rows and leave the others out of date. Runs that
+  // are already shown stay when a request fails; the next poll then tries again.
+  async function loadScheduleRuns(surface, schedule, {more = false} = {}) {
     const host = document.querySelector('[data-schedule-history]');
     if (!host || surface.stopped || surface !== mountedScheduleSurface) return;
     const request = surface.historyRequests.begin();
@@ -480,34 +508,59 @@ export function createScheduleSurface({
     const current = () => !surface.stopped && surface === mountedScheduleSurface && surface.historyRequests.isCurrent(request)
       && host.isConnected && host === document.querySelector('[data-schedule-history]');
     host.setAttribute('aria-busy', 'true');
+    // Until this lands the shown rows may be out of date.
+    surface.historyStale = true;
+    const wanted = surface.detailRunCount, runs = new Map();
     try {
-      const response = await api(`/api/apps/${encodeURIComponent(surface.slug)}/schedules/${schedule.id}/runs?limit=10&offset=${offset}`, {signal: request.signal});
-      if (!current()) return;
-      if (response.status === 401) { await handleUnauthorized(); return; }
-      if (response.status === 403) { clearScheduleAccess(surface); return; }
-      if (!response.ok) throw new Error('response');
-      const body = await response.json();
-      if (!current()) return;
-      const page = Array.isArray(body) ? body : body?.items;
-      if (!Array.isArray(page)) throw new Error('Invalid run history');
-      const total = Number.isFinite(body.total) ? body.total : page.length;
+      let total = 0;
+      for (let offset = 0; offset < wanted; offset += historyRequestLimit) {
+        const limit = Math.min(wanted - offset, historyRequestLimit);
+        const response = await api(`/api/apps/${encodeURIComponent(surface.slug)}/schedules/${schedule.id}/runs?limit=${limit}&offset=${offset}`, {signal: request.signal});
+        if (!current()) return;
+        if (response.status === 401) { await handleUnauthorized(); return; }
+        if (response.status === 403) { clearScheduleAccess(surface); return; }
+        if (!response.ok) throw new Error('response');
+        const body = await response.json();
+        if (!current()) return;
+        const page = Array.isArray(body) ? body : body?.items;
+        if (!Array.isArray(page)) throw new Error('Invalid run history');
+        total = Number.isFinite(body.total) ? body.total : offset + page.length;
+        // A run that starts between two requests repeats a row.
+        for (const run of page) if (!runs.has(run.id)) runs.set(run.id, run);
+        if (page.length < limit) break;
+      }
       surface.detailTotal = total;
-      surface.detailRuns = replace ? page : [...(surface.detailRuns || []), ...page];
+      // The server drops the oldest runs, and may do so between two requests.
+      surface.detailRuns = [...runs.values()].slice(0, total);
+      surface.historyStale = false;
       renderScheduleRuns(surface, schedule, total);
     } catch {
       if (!current()) return;
-      if (replace) host.innerHTML = '<div class="schedule-load-error" role="alert"><p>Run history could not be loaded.</p><button type="button" class="env-btn-secondary" data-run-history-retry>Try again</button></div>';
-      else {
-        flashToast('More run history could not be loaded. Try again.', 'error');
-        renderScheduleRuns(surface, schedule, surface.detailTotal || (surface.detailRuns || []).length);
+      // An empty history says nothing about the runs this request was for.
+      if (!surface.detailRuns?.length) {
+        surface.detailRuns = null;
+        // A message that is already there stays: it is announced when added.
+        if (!host.querySelector('[data-run-history-retry]')) {
+          host.innerHTML = '<div class="schedule-load-error" role="alert"><p>Run history could not be loaded.</p><button type="button" class="env-btn-secondary" data-run-history-retry>Try again</button></div>';
+          host.querySelector('[data-run-history-retry]').addEventListener('click', () => loadScheduleRuns(surface, schedule));
+        }
+      } else {
+        if (more) flashToast('More run history could not be loaded. Try again.', 'error');
+        surface.detailRunCount = Math.max(historyPageSize, surface.detailRuns.length);
+        renderScheduleRuns(surface, schedule, surface.detailTotal);
       }
-      host.querySelector('[data-run-history-retry]')?.addEventListener('click', () => loadScheduleRunPage(surface, schedule, 0, true));
     } finally {
       document.removeEventListener('focusin', focusMoved);
       document.removeEventListener('pointerdown', focusMoved, true);
       if (current()) {
         host.setAttribute('aria-busy', 'false');
-        if (keepFocus) host.focus({preventScroll: true});
+        // Disabling or replacing the focused control takes the focus away.
+        const usable = focused?.isConnected && !focused.disabled;
+        if (keepFocus && !(usable && document.activeElement === focused)) {
+          const key = !more && focused.dataset?.scheduleFocus;
+          const replacement = usable ? focused : key && [...host.querySelectorAll('[data-schedule-focus]')].find(el => el.dataset.scheduleFocus === key);
+          (replacement || host).focus({preventScroll: true});
+        }
       }
     }
   }
@@ -516,8 +569,21 @@ export function createScheduleSurface({
     const host = document.querySelector('[data-schedule-history]');
     const runs = surface.detailRuns || [];
     if (!host) return;
+    // Unchanged rows stay in place: replacing them would drop the focus and any
+    // selected text on every poll.
+    const commit = markup => {
+      if (surface.renderedRunsMarkup === markup && surface.renderedRunsRoot && host.firstElementChild === surface.renderedRunsRoot) {
+        const more = host.querySelector('[data-load-more-runs]');
+        if (more) more.disabled = false;
+        return false;
+      }
+      host.innerHTML = markup;
+      surface.renderedRunsMarkup = markup;
+      surface.renderedRunsRoot = host.firstElementChild;
+      return true;
+    };
     if (runs.length === 0) {
-      host.innerHTML = '<div class="schedule-runs-empty"><h4>No runs yet</h4><p>The first scheduled or manual run will appear here.</p></div>';
+      commit('<div class="schedule-runs-empty"><h4>No runs yet</h4><p>The first scheduled or manual run will appear here.</p></div>');
       return;
     }
     const rows = runs.map(run => {
@@ -551,11 +617,12 @@ export function createScheduleSurface({
       </tr>`;
     }).join('');
     const remaining = Math.max(0, total - runs.length);
-    host.innerHTML = `<table>
+    const rendered = commit(`<table>
       <thead><tr><th scope="col">Job result</th><th scope="col">Started</th><th scope="col">Duration</th><th scope="col">Trigger</th><th scope="col">Exit</th><th scope="col">Activation</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    <div class="schedule-history-footer"><span>Showing ${runs.length} of ${total}</span>${remaining ? `<button type="button" class="env-btn-secondary" data-load-more-runs data-schedule-focus="schedule-${schedule.id}-load-more">Load ${Math.min(10, remaining)} more</button>` : ''}</div>`;
+    <div class="schedule-history-footer"><span>Showing ${runs.length} of ${total}</span>${remaining ? `<button type="button" class="env-btn-secondary" data-load-more-runs data-schedule-focus="schedule-${schedule.id}-load-more">Load ${Math.min(10, remaining)} more</button>` : ''}</div>`);
+    if (!rendered) return;
 
     host.querySelectorAll('[data-run-action]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -566,7 +633,10 @@ export function createScheduleSurface({
     });
     host.querySelector('[data-load-more-runs]')?.addEventListener('click', e => {
       e.currentTarget.disabled = true;
-      loadScheduleRunPage(surface, schedule, runs.length, false);
+      // Read now, not at render time: these rows can outlive several polls. A
+      // poll that overtakes this request then fetches the larger amount.
+      surface.detailRunCount = surface.detailRuns.length + historyPageSize;
+      loadScheduleRuns(surface, schedule, {more: true});
     });
   }
 
