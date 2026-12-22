@@ -448,7 +448,7 @@ func (p *Proxy) bindClientLocked(slug, clientID string, slotID int) {
 				if w.assignedClients == 0 {
 					// Dispatch via goroutine: the callback must never run
 					// inline under the write lock (re-entry / deadlock).
-					if term := p.terminateWorkerLocked(slug, w); term != nil {
+					if term := p.retireWorkerLocked(slug, w); term != nil {
 						safego.Go("proxy elastic client migrate terminate", term)
 					}
 				}
@@ -616,7 +616,7 @@ func (p *Proxy) graceExpiry(slug, clientID string, armed *clientSlot) func() {
 			if w, ok := pool.workers[slotID]; ok {
 				w.assignedClients--
 				if w.assignedClients == 0 {
-					term = p.terminateWorkerLocked(slug, w)
+					term = p.retireWorkerLocked(slug, w)
 				}
 			}
 		}

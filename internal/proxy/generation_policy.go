@@ -141,6 +141,20 @@ func (p *Proxy) terminateWorkerLocked(slug string, w *replicaBackend) func() {
 	return nil
 }
 
+// retireWorkerLocked is terminateWorkerLocked for a worker whose last client
+// has left. It also stops routing to the worker: the callback runs after the
+// lock is released and does not look at occupancy again, so a visitor placed
+// there in between would lose the session. The status keeps the worker out of
+// use when a settings drain is undone, the flag refuses a late registration.
+func (p *Proxy) retireWorkerLocked(slug string, w *replicaBackend) func() {
+	term := p.terminateWorkerLocked(slug, w)
+	if term != nil {
+		w.status = workerDraining
+		w.draining.Store(true)
+	}
+	return term
+}
+
 func (p *Proxy) hasRetainedClientLocked(slug string, pool *backendPool, r *http.Request) bool {
 	if _, err := r.Cookie(clientCookiePrefix + slug); err != nil {
 		return false

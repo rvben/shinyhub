@@ -415,3 +415,50 @@ func TestMemoryGuard_GroupedBindToBootingAllowedUnderPressure(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+// TestEmptiedWorkerTakesNoNewClients covers the time between the decision to
+// stop a worker whose last client left and the stop itself. The stop does not
+// look at occupancy again, so a visitor placed there would lose the session.
+func TestEmptiedWorkerTakesNoNewClients(t *testing.T) {
+	const slug = "emptied"
+	for _, tc := range []struct {
+		name  string
+		empty func(p *Proxy, cid string)
+	}{
+		{"grace period over", func(p *Proxy, cid string) {
+			p.mu.RLock()
+			cs := p.clients[slug][cid]
+			p.mu.RUnlock()
+			p.graceExpiry(slug, cid, cs)()
+		}},
+		{"client moved to another worker", func(p *Proxy, cid string) {
+			p.bindClient(slug, cid, p.reserveWorker(slug, cid))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New()
+			p.SetPoolMode(slug, config.IsolationGrouped, 2, 3)
+			p.SetSpawnFunc(func(string, int) {})
+			stopping := make(chan struct{})
+			p.SetTerminateFunc(func(string, int) { close(stopping) })
+
+			rec := coldGet(p, slug)
+			assertSplashPinned(t, rec, slug, 0, "first visitor")
+			if err := p.RegisterElasticWorker(slug, 0, "http://127.0.0.1:1", nil, 0); err != nil {
+				t.Fatal(err)
+			}
+			undoDrain := p.BeginSettingsDrain(slug)
+			tc.empty(p, findCookie(extractCookies(rec), clientCookiePrefix+slug).Value)
+			undoDrain()
+			select {
+			case <-stopping:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the emptied worker was not stopped")
+			}
+
+			if got := p.placeClient(slug, "second-visitor"); got.kind != placedBind || got.slotID == 0 {
+				t.Fatalf("second visitor placement = %+v, want another worker than the one being stopped", got)
+			}
+		})
+	}
+}
