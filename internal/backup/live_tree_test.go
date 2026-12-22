@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // archiveTree runs addTree over root and returns the archived file contents.
@@ -152,5 +154,50 @@ func TestAddTreeFailsWhenTheRootVanishesMidWalk(t *testing.T) {
 	t.Cleanup(func() { testHookAfterFileHeader = nil })
 	if err := addTree(tar.NewWriter(io.Discard), root, "app-data/", original); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("err = %v, want not-exist", err)
+	}
+}
+
+// An app can swap a file for a link or a pipe right after the walk saw it. The
+// link's target may lie outside the tree, and opening a pipe waits for a writer.
+func TestAddTreeLeavesOutAFileReplacedByALinkOrPipe(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("outside the tree"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, replace := range map[string]func(p string) error{
+		"symlink": func(p string) error { return os.Symlink(outside, p) },
+		"pipe":    func(p string) error { return syscall.Mkfifo(p, 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			live := filepath.Join(root, "live.csv")
+			for _, p := range []string{live, filepath.Join(root, "z.csv")} {
+				if err := os.WriteFile(p, []byte("kept"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testHookBeforeFileOpen = func(src string) {
+				if src != live {
+					return
+				}
+				if err := os.Remove(live); err != nil {
+					t.Error(err)
+				}
+				if err := replace(live); err != nil {
+					t.Error(err)
+				}
+			}
+			t.Cleanup(func() { testHookBeforeFileOpen = nil })
+			done := make(chan map[string][]byte, 1)
+			go func() { done <- archiveTree(t, root) }()
+			select {
+			case got := <-done:
+				if len(got) != 1 || string(got["app-data/z.csv"]) != "kept" {
+					t.Errorf("archived %q, want only z.csv", got)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the backup is still waiting on the replaced file")
+			}
+		})
 	}
 }

@@ -892,6 +892,10 @@ func writeManifest(tw *tar.Writer, m Manifest) error {
 	return nil
 }
 
+// testHookBeforeFileOpen runs (in tests only) after the walk found a regular
+// file and before it is opened, so a test can replace the file in that window.
+var testHookBeforeFileOpen func(src string)
+
 // testHookAfterFileHeader runs (in tests only) once a file's size has been
 // written to its header and before its bytes are read, so a test can change the
 // file, or the entries after it, in that window.
@@ -903,7 +907,10 @@ var testHookAfterFileHeader func(src string)
 // continued with an entry shorter than its header says; missing is the number
 // of bytes filled in.
 func addFile(tw *tar.Writer, src, name string) (missing int64, err error) {
-	f, err := os.Open(src)
+	if testHookBeforeFileOpen != nil {
+		testHookBeforeFileOpen(src)
+	}
+	f, err := openRegular(src)
 	if err != nil {
 		return 0, fmt.Errorf("open %s: %w", src, err)
 	}
@@ -934,6 +941,32 @@ func addFile(tw *tar.Writer, src, name string) (missing int64, err error) {
 		return 0, fmt.Errorf("write %s: %w", name, err)
 	}
 	return missing, nil
+}
+
+// errNotRegular reports a path that stopped being a regular file.
+var errNotRegular = errors.New("no longer a regular file")
+
+// openRegular opens p only if it is a regular file at that moment. An app can
+// replace a file between the walk that found it and this call. A symlink must
+// not be followed, or the archive would hold a file from outside the tree, and
+// a pipe without a writer must not block the backup.
+func openRegular(p string) (*os.File, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if fi, statErr := os.Lstat(p); statErr == nil && !fi.Mode().IsRegular() {
+			return nil, errNotRegular
+		}
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errNotRegular
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // zeros is an endless reader of zero bytes.
@@ -1004,6 +1037,10 @@ func addEntry(tw *tar.Writer, root, p, prefix string, fi os.FileInfo) error {
 		})
 	case fi.Mode().IsRegular():
 		missing, err := addFile(tw, p, name)
+		if errors.Is(err, errNotRegular) {
+			slog.Warn("backup: file was replaced by something else while the backup ran; left out", "path", p)
+			return nil
+		}
 		if missing > 0 {
 			slog.Warn("backup: file shrank while it was archived; filled up with zeros", "path", p, "missing_bytes", missing)
 		}
