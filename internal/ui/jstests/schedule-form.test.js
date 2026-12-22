@@ -198,3 +198,20 @@ test('a deploy-triggered schedule can choose keep_serving and submits it', async
   await settle();
   assert.equal(JSON.parse(h.requests[0].options.body).on_failure, 'keep_serving');
 });
+
+test('roll timing accepts any whole number of seconds', t => {
+  const h = harness(t);
+  for (const id of ['sched-min-roll-interval', 'sched-max-defer-age']) {
+    h.field(id).value = '90';
+    assert.equal(h.field(id).checkValidity(), true, id);
+  }
+});
+
+test('a number in exponent notation is saved as the value the field accepted', t => {
+  const h = harness(t);
+  h.open('forecast', existing);
+  h.field('sched-min-roll-interval').value = '2e2';
+  h.field('sched-timeout').value = '1e3';
+  h.submit();
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {timeout_seconds:1000, min_roll_interval_seconds:200});
+});

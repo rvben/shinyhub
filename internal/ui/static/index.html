@@ -1846,7 +1846,7 @@
             <p id="sched-on-success-help">A roll starts one temporary surge replica, waits for health, then replaces serving replicas one at a time without dropping below the warm floor.</p>
             <div id="sched-roll-options" hidden>
               <label for="sched-min-roll-interval">Minimum roll interval <span>seconds · optional</span></label>
-              <input id="sched-min-roll-interval" name="min_roll_interval_seconds" type="number" min="0" step="60" value="0" inputmode="numeric" aria-describedby="sched-min-roll-help">
+              <input id="sched-min-roll-interval" name="min_roll_interval_seconds" type="number" min="0" step="1" value="0" inputmode="numeric" aria-describedby="sched-min-roll-help">
               <p id="sched-min-roll-help">Coalesces high-cadence successes. For example, 3600 rolls at most once per hour.</p>
               <label for="sched-roll-fallback">When a surge does not fit</label>
               <select id="sched-roll-fallback" name="roll_fallback" aria-describedby="sched-roll-fallback-help">
@@ -1855,7 +1855,7 @@
               </select>
               <p id="sched-roll-fallback-help">Restarting in place makes fresh data visible without surge memory, but the app is unavailable while it starts.</p>
               <label for="sched-max-defer-age">Maximum defer age <span>seconds · optional</span></label>
-              <input id="sched-max-defer-age" name="max_defer_age_seconds" type="number" min="0" step="60" value="0" inputmode="numeric" aria-describedby="sched-max-defer-help">
+              <input id="sched-max-defer-age" name="max_defer_age_seconds" type="number" min="0" step="1" value="0" inputmode="numeric" aria-describedby="sched-max-defer-help">
               <p id="sched-max-defer-help">Zero retries indefinitely. A non-zero age fails the activation loudly after capacity remains unavailable.</p>
             </div>
           </section>

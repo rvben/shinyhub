@@ -3,12 +3,13 @@
 // after success; otherwise they read as their defaults.
 export function readScheduleForm(form) {
   const value = id => form.querySelector(`#${id}`).value;
+  const number = id => form.querySelector(`#${id}`).valueAsNumber;
   const rolling = value('sched-on-success') === 'roll';
   return {
     name: value('sched-name').trim(),
     cron_expr: value('sched-cron').trim(),
     command: value('sched-command').split('\n').map(line => line.trim()).filter(Boolean),
-    timeout_seconds: parseInt(value('sched-timeout'), 10),
+    timeout_seconds: number('sched-timeout'),
     overlap_policy: value('sched-overlap'),
     missed_policy: value('sched-missed'),
     enabled: form.querySelector('#sched-enabled').checked,
@@ -16,9 +17,9 @@ export function readScheduleForm(form) {
     deploy_trigger: value('sched-deploy-trigger'),
     on_failure: value('sched-on-failure'),
     on_success: value('sched-on-success'),
-    min_roll_interval_seconds: rolling ? parseInt(value('sched-min-roll-interval') || '0', 10) : 0,
+    min_roll_interval_seconds: rolling ? number('sched-min-roll-interval') || 0 : 0,
     roll_fallback: rolling ? value('sched-roll-fallback') : 'defer',
-    max_defer_age_seconds: rolling ? parseInt(value('sched-max-defer-age') || '0', 10) : 0,
+    max_defer_age_seconds: rolling ? number('sched-max-defer-age') || 0 : 0,
   };
 }
 
