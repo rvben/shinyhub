@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -964,5 +965,42 @@ func TestDataList_DataBytesExcludesTheBundle(t *testing.T) {
 	}
 	if resp.UsedBytes <= resp.DataBytes {
 		t.Errorf("used_bytes = %d and data_bytes = %d; with a bundle on disk the two must not be equal", resp.UsedBytes, resp.DataBytes)
+	}
+}
+
+// readHook runs onRead before the first byte of an upload is read.
+type readHook struct {
+	io.Reader
+	onRead func()
+}
+
+func (h *readHook) Read(b []byte) (int, error) {
+	if h.onRead != nil {
+		h.onRead()
+		h.onRead = nil
+	}
+	return h.Reader.Read(b)
+}
+
+// An app that starts while a file is being uploaded runs without that file, so
+// the requested restart must look at the app after the upload.
+func TestDataPut_RestartsAppThatStartedDuringTheUpload(t *testing.T) {
+	srv, store := newDataTestServer(t, t.TempDir(), t.TempDir(), 0)
+	_, token := seedOwnerAndApp(t, store, "owner", "demo")
+	srv.SetDeployRunForTest(func(deploy.Params) (*deploy.PoolResult, error) {
+		return &deploy.PoolResult{Replicas: []deploy.Result{{Index: 0, PID: 1234, Port: 9999}}}, nil
+	})
+	req := dataPutReq(t, "demo", "seed.txt", []byte("hi"), token)
+	req.URL.RawQuery = "restart=true"
+	req.Body = io.NopCloser(&readHook{Reader: req.Body, onRead: func() {
+		seedRunningApp(t, store, "demo", t.TempDir())
+	}})
+	rr := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rr, req)
+	var resp struct {
+		Restarted bool `json:"restarted"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil || rr.Code != http.StatusOK || !resp.Restarted {
+		t.Fatalf("status %d, restarted %t, decode error %v; want a restart", rr.Code, resp.Restarted, err)
 	}
 }

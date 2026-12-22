@@ -322,20 +322,27 @@ func (s *Server) maybeRestartForChange(r *http.Request, app *db.App, slug string
 	if s.manager == nil {
 		return false, nil
 	}
-	if app.Status != "running" && app.Status != "degraded" {
-		return false, nil
-	}
 	// Serialize with any deploy/restart on the same slug. The active
 	// deployment is read inside the lock so a concurrent deploy can't make
 	// us relaunch a stale bundle after it promoted a newer one.
 	release := s.acquireDeployLock(slug)
 	defer release()
-	var fetchErr error
-	app, fetchErr = s.store.GetAppBySlug(slug)
-	if fetchErr != nil {
-		return false, fetchErr
+	current, err := s.store.GetAppBySlug(slug)
+	if err != nil {
+		return false, err
 	}
-	return s.restartForChangeLocked(r, app, slug, false)
+	if current.ID != app.ID {
+		// Another app took the slug; the caller was not authorized for it.
+		return false, db.ErrNotFound
+	}
+	// The caller read app before the change, which for a large upload is long
+	// ago. Only the state under the lock shows an app that has started since,
+	// possibly before the change was stored.
+	serving := func(a *db.App) bool { return a.Status == "running" || a.Status == "degraded" }
+	if !serving(app) && !serving(current) {
+		return false, nil
+	}
+	return s.restartForChangeLocked(r, current, slug, false)
 }
 
 // restartForChangeLocked requires the app-operation lock. Mount revocation
