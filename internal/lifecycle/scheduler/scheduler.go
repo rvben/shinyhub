@@ -313,9 +313,10 @@ func (s *Scheduler) dispatch(t dispatchTarget, trigger string) {
 	}
 }
 
-// dispatchMissedIfDue runs the schedule once immediately if more than one cron
-// interval has passed since the last successful run. The schedule's effective
-// timezone is applied via the prefixed spec so missed-run detection uses
+// dispatchMissedIfDue runs the schedule once immediately if a cron boundary has
+// passed since the last successful run started. That covers a boundary missed
+// while the server was down and one whose run did not succeed: both leave the
+// schedule's data overdue. The schedule's effective timezone is applied via the prefixed spec so missed-run detection uses
 // local-calendar semantics (same as the registration path).
 func (s *Scheduler) dispatchMissedIfDue(sched *db.Schedule) {
 	last, err := s.store.LastSuccessfulRun(sched.ID)

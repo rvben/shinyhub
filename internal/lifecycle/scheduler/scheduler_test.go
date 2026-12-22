@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rvben/shinyhub/internal/db"
+	"github.com/rvben/shinyhub/internal/dbtest"
 	"github.com/rvben/shinyhub/internal/schedulespec"
 )
 
@@ -235,6 +236,68 @@ func TestScheduler_BoundaryFire_KeepsScheduleTrigger(t *testing.T) {
 
 	if got := jobs.triggerFor(3); got != TriggerSchedule {
 		t.Fatalf("boundary-fire trigger = %q, want %q", got, TriggerSchedule)
+	}
+}
+
+// A boundary whose run failed while the server was up leaves the data as overdue
+// as a boundary the server was down for, so run_once retries it at startup. The
+// successful run after the boundary is the control: nothing is overdue then.
+func TestScheduler_MissedRun_RetriesFailedBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		latest string
+		want   int
+	}{{"failed", 1}, {"succeeded", 0}} {
+		t.Run(tc.latest, func(t *testing.T) {
+			store := dbtest.New(t)
+			if err := store.CreateUser(db.CreateUserParams{Username: "owner", Role: "developer"}); err != nil {
+				t.Fatal(err)
+			}
+			owner, err := store.GetUserByUsername("owner")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.CreateApp(db.CreateAppParams{Slug: "app", Name: "App", OwnerID: owner.ID}); err != nil {
+				t.Fatal(err)
+			}
+			app, err := store.GetAppBySlug("app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := store.CreateSchedule(db.CreateScheduleParams{
+				AppID: app.ID, Name: "refresh", CronExpr: "@every 24h", CommandJSON: `["true"]`, Enabled: true,
+				TimeoutSeconds: 60, OverlapPolicy: "skip", MissedPolicy: "run_once", DeployTrigger: "never",
+				OnSuccess: "none", RollFallback: "defer",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			for _, run := range []struct {
+				status string
+				age    time.Duration
+			}{{"succeeded", 25 * time.Hour}, {tc.latest, time.Hour}} {
+				if _, err := store.DB().Exec(`INSERT INTO schedule_runs (schedule_id, status, trigger, started_at, log_path) VALUES (?, ?, 'schedule', ?, '')`,
+					id, run.status, now.Add(-run.age)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			jobs := &fakeJobs{}
+			s := New(jobs, store, time.UTC)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if err := s.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Stop()
+			if tc.want > 0 {
+				waitForCallCount(t, jobs, tc.want, 2*time.Second)
+			} else {
+				time.Sleep(150 * time.Millisecond)
+			}
+			if got := jobs.callCount(); got != tc.want {
+				t.Fatalf("catch-up runs = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 

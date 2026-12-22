@@ -485,7 +485,7 @@ mirrors the CLI fields.
 | `cmd_json` | one of | TOML string containing a JSON array of argv. Use this when shell quoting is awkward. |
 | `timeout_seconds` | no | Wall-clock cap before SIGTERM. Defaults to 3600. |
 | `overlap` | no | `skip` (default), `queue`, or `concurrent`. |
-| `missed` | no | `skip` (default) or `run_once`. |
+| `missed` | no | `skip` (default) or `run_once`, which runs once at server startup when a boundary has passed since the last successful run. |
 | `disabled` | no | When `true`, the schedule row exists but the runner skips ticks. |
 | `deploy_trigger` | no | `never` (default), `first_deploy`, or `bundle_change`. `bundle_change` requires the authoritative last writer to match the current content digest and canonical command; changing code behind an unchanged `cmd` therefore dispatches again. See [Deploy-triggered runs](#deploy-triggered-runs). |
 | `on_success` | no | `none` (default) or `roll`. A roll replaces serving replicas after a successful job so process-global data is re-imported. |

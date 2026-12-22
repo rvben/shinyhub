@@ -121,7 +121,7 @@ Fields:
 | `cmd` | Command to run inside the bundle dir. Shell-quoted; use `--cmd-json` for exact control. For a Python app on the native runtime, prefix with `uv run` (see the note above). |
 | `timeout` | Seconds before SIGTERM; SIGKILL after a 10-second grace. |
 | `overlap` | `skip` (default) drops new ticks while one is in flight; `queue` holds at most one extra; `concurrent` allows overlap. |
-| `missed` | `skip` (default) ignores ticks missed during downtime; `run_once` dispatches one catch-up at startup, recorded with `trigger: "missed"` (see "Run provenance" below). |
+| `missed` | `skip` (default) ignores ticks missed during downtime; `run_once` dispatches one catch-up at startup when a boundary has passed since the last successful run started, whether the server was down or the run at that boundary did not succeed. It is recorded with `trigger: "missed"` (see "Run provenance" below). A schedule that has never succeeded gets no catch-up. |
 | `deploy_trigger` | `never` (default), `first_deploy`, or `bundle_change`. The last mode requires the authoritative last writer to match the current bundle digest and canonical command. CLI flag: `--deploy-trigger`. |
 | `inputs` | Optional manifest-only list of bundle-relative file globs for `bundle_change`, e.g. `["helpers/**", "queries/**", "uv.lock"]`. Unset or empty retains whole-bundle invalidation. |
 | `on_success` | `none` (default) leaves serving processes unchanged. `roll` durably and gracefully replaces this app's replicas after a successful run so module-scope data is re-imported. |
@@ -616,13 +616,15 @@ Every run records **why** it started in its `trigger` field, visible in
 | `trigger` | Meaning |
 |---|---|
 | `schedule` | A cron boundary arrived while the server was running. The normal case. |
-| `missed` | A catch-up dispatched at startup by `missed = "run_once"`, because one or more boundaries passed while the server was down. Corresponds to no cron boundary. |
+| `missed` | A catch-up dispatched at startup by `missed = "run_once"`, because one or more boundaries passed since the last successful run started: the server was down, or the runs at those boundaries failed, timed out or were interrupted. Corresponds to no cron boundary. |
 | `deploy` | A run admitted by `deploy_trigger`, including restart recovery for an interrupted run that still applies to the current bundle. |
 | `manual` | Started by an operator via the CLI, UI, or `POST /api/schedules/{id}/run`. |
 | `register` | Legacy history from the removed v0.12.x `run_on_register` first-fire. Upgraded rows retain this value; v0.13 does not create new `register` runs. |
 
 `missed` distinguishes a backfill from an on-time fire, so "did the catch-up
-policy cover last night's outage?" is answerable from run history alone.
+policy cover last night's outage?" is answerable from run history. A `missed`
+run does not by itself mean the server was down: a failed run at the last
+boundary is also retried at the next startup, so check the runs before it.
 
 > **Compatibility:** catch-up runs previously recorded `trigger: "schedule"`,
 > indistinguishable from an on-time fire. Tooling that filters run history on
@@ -866,7 +868,7 @@ either sees the old file or the new one - never a partial write.
 - **Control-plane ownership.** Only the active control-plane owner runs the scheduler. Clustered deployments use the shared PostgreSQL ownership lease; do not run independent servers against one SQLite file. Plain scheduled jobs do not require producer/activation support. Deploy-triggered producers and automatic serving-data activation retain the topology restrictions documented in [runtime capabilities](runtime-capabilities.md).
 - **No per-schedule env or resource overrides.** Schedules inherit from the app.
 - **Timezone.** Each schedule fires in its effective timezone (see "Timezone resolution" above). Schedules without an explicit timezone inherit the server default; the fallback is always UTC, never the host `TZ`. Server-default changes take effect on restart - running schedules are not hot-reloaded on config change.
-- **`run_once` catch-up runs at startup only.** It does not re-fire missed runs from arbitrary points in time.
+- **`run_once` catch-up runs at startup only.** It starts one run however many boundaries passed, and a run that failed while the server was up is retried only at the next startup.
 - **Native runtime read-only enforcement.** RO is a convention for native (filesystem permits writes through the symlink). Producer semantics require native execution; use atomic replacement and appropriate filesystem permissions for the data contract.
 - **Activation scope.** `on_success = "roll"` supports self-rolls for multiplex and grouped apps on the native runtime. Unsupported topology is rejected when the schedule or app placement is written; `roll_fallback` applies only to a supported roll that fails capacity admission.
 
