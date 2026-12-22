@@ -1293,7 +1293,7 @@ func TestScheduleOnFailureContract(t *testing.T) {
 		"the schedule form must offer keep_serving under the value the API validates")
 	assertContains(t, "app.js", "getElementById('sched-on-failure').value = existing.on_failure || 'quarantine'",
 		"editing a schedule must load its saved on_failure policy, or saving resets it")
-	assertContains(t, "app.js", "on_failure: newForm.querySelector('#sched-on-failure').value",
+	assertContains(t, "views/schedule-form-settings.js", "on_failure: value('sched-on-failure')",
 		"the schedule form must submit on_failure")
 	assertContains(t, "views/schedule-ui.js", "schedule.on_failure === 'keep_serving'",
 		"schedule helpers must read on_failure from the schedule DTO")

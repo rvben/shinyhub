@@ -14,6 +14,7 @@ import { createSessionController } from '/static/views/session-controller.js';
 import { createPeopleDirectory } from '/static/views/people-directory.js';
 import { scalingSettingsSnapshot, scalingSettingsPatch } from '/static/views/scaling-settings.js';
 import { resourceSettingsPatch } from '/static/views/resource-settings.js';
+import { readScheduleForm, scheduleFormBaseline, scheduleFormPatch } from '/static/views/schedule-form-settings.js';
 import { createNewPersonController } from '/static/views/new-person.js';
 import { createRouter } from '/static/router.js';
 import { startAuthenticatedRouter } from '/static/auth-navigation.js';
@@ -7232,32 +7233,18 @@ document.addEventListener('DOMContentLoaded', () => {
     newForm.querySelector('#sched-on-failure').addEventListener('change', refreshFailurePolicy);
     refreshFailurePolicy();
 
+    const baseline = existing ? scheduleFormBaseline(newForm, existing) : null;
     newForm.addEventListener('submit', async e => {
       e.preventDefault();
-      const name = newForm.querySelector('#sched-name').value.trim();
-      const cronExpr = newForm.querySelector('#sched-cron').value.trim();
-      const command = newForm.querySelector('#sched-command').value.split('\n').map(l => l.trim()).filter(Boolean);
-      const timeoutSeconds = parseInt(newForm.querySelector('#sched-timeout').value, 10);
-      const overlapPolicy = newForm.querySelector('#sched-overlap').value;
-      const missedPolicy = newForm.querySelector('#sched-missed').value;
-      const enabled = newForm.querySelector('#sched-enabled').checked;
-      const onSuccess = newForm.querySelector('#sched-on-success').value;
-      const deployTrigger = newForm.querySelector('#sched-deploy-trigger').value;
-      const minRollIntervalSeconds = onSuccess === 'roll'
-        ? parseInt(newForm.querySelector('#sched-min-roll-interval').value || '0', 10)
-        : 0;
-      const rollFallback = onSuccess === 'roll'
-        ? newForm.querySelector('#sched-roll-fallback').value
-        : 'defer';
-      const maxDeferAgeSeconds = onSuccess === 'roll'
-        ? parseInt(newForm.querySelector('#sched-max-defer-age').value || '0', 10)
-        : 0;
-
       const newErrEl = document.getElementById('schedule-form-error');
       setError(newErrEl, '');
 
-      const timezone = newForm.querySelector('#sched-timezone').value.trim();
-      const body = JSON.stringify({name, cron_expr: cronExpr, command, timeout_seconds: timeoutSeconds, overlap_policy: overlapPolicy, missed_policy: missedPolicy, enabled, timezone, deploy_trigger: deployTrigger, on_failure: newForm.querySelector('#sched-on-failure').value, on_success: onSuccess, min_roll_interval_seconds: minRollIntervalSeconds, roll_fallback: rollFallback, max_defer_age_seconds: maxDeferAgeSeconds});
+      let settings = readScheduleForm(newForm);
+      if (existing) {
+        settings = scheduleFormPatch(settings, baseline);
+        if (Object.keys(settings).length === 0) { closeScheduleForm(); return; }
+      }
+      const body = JSON.stringify(settings);
       const submitBtn = newForm.querySelector('button[type="submit"]');
       if (submitBtn) submitBtn.disabled = true;
       try {

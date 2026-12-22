@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { escapeHtml } from '../static/views/html-escape.js';
+import { readScheduleForm, scheduleFormBaseline, scheduleFormPatch } from '../static/views/schedule-form-settings.js';
 
 const html = readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
@@ -33,7 +34,7 @@ function harness(t) {
   const requests = [], refreshed = [];
   const scope = {
     document:doc,
-    escapeHtml,
+    escapeHtml, readScheduleForm, scheduleFormBaseline, scheduleFormPatch,
     api:async (path, options) => { requests.push({path, options}); return {ok:true, status:200}; },
     loadSchedules:async slug => refreshed.push(slug),
     modalTrap:() => ({activate() {}, release() {}}),
@@ -76,7 +77,7 @@ test('opening and reopening an existing schedule preserve every saved policy sel
   assert.equal(h.requests.length, 0);
 });
 
-test('editing only cron submits the existing deployment, rollout and execution policies unchanged', async t => {
+test('editing only cron submits only cron, so settings changed elsewhere since are kept', async t => {
   const h = harness(t);
   h.open('forecast', existing);
   h.field('sched-cron').value = '30 6 * * *';
@@ -87,10 +88,42 @@ test('editing only cron submits the existing deployment, rollout and execution p
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].path, '/api/apps/forecast/schedules/7');
   assert.equal(h.requests[0].options.method, 'PATCH');
-  const {id, ...saved} = existing;
-  assert.deepEqual(JSON.parse(h.requests[0].options.body), {...saved, cron_expr:'30 6 * * *'});
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {cron_expr:'30 6 * * *'});
   assert.deepEqual(h.refreshed, ['forecast']);
   assert.equal(h.field('schedule-form-modal').hidden, true);
+});
+
+test('saving an unchanged schedule closes the form without a request', async t => {
+  const h = harness(t);
+  h.open('forecast', existing);
+  h.submit();
+  await settle();
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.field('schedule-form-modal').hidden, true);
+});
+
+// The form shows one command argument per line, so an argument that holds a
+// line break cannot be read back. It must survive an edit of something else.
+test('an argument the form cannot represent survives an edit of another field', async t => {
+  const h = harness(t);
+  h.open('forecast', {...existing, command:['python', '-c', 'import a\nprint(a)']});
+  h.field('sched-timeout').value = '600';
+  h.submit();
+  await settle();
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {timeout_seconds:600});
+});
+
+// The form shows a normalized value where the stored one does not apply, so
+// what it shows on save must be sent even though the user never touched it.
+test('a stored policy that the form replaced on opening is sent as shown', async t => {
+  const h = harness(t);
+  h.open('forecast', {...existing, on_success:'none', min_roll_interval_seconds:0, roll_fallback:'defer', max_defer_age_seconds:0});
+  assert.equal(h.field('sched-on-failure').value, 'quarantine');
+  h.field('sched-deploy-trigger').value = 'bundle_change';
+  h.field('sched-deploy-trigger').dispatchEvent(new h.doc.defaultView.Event('change', {bubbles:true}));
+  h.submit();
+  await settle();
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {deploy_trigger:'bundle_change', on_failure:'quarantine'});
 });
 
 test('switching from edit to create resets advanced values and submits a new schedule', async t => {
