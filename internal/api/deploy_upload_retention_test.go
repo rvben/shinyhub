@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
@@ -32,6 +33,21 @@ func TestDeployRetentionIgnoresUploadsStillInFlight(t *testing.T) {
 		t.Helper()
 		if rec := deployBareGeneration(t, srv, token, slug, source, true); rec.Code != http.StatusOK {
 			t.Fatalf("deploy %q: %d %s", source, rec.Code, rec.Body.String())
+		}
+		// The replaced version stops in the background. Until it has, its
+		// files stay and the next deploy is refused. The serving version keeps
+		// no row in this ledger, so any row belongs to a replaced one.
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			var rows int
+			if err := store.DB().QueryRow(`SELECT COUNT(*) FROM deployment_replicas`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if rows == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d replicas of a replaced version remain after deploy %q", rows, source)
+			}
 		}
 	}
 	// whileWaiting deploys an app whose upload has been extracted, and runs
