@@ -64,8 +64,8 @@ func hasGitURLScheme(body string) bool {
 
 // parseGitSource decomposes git+<url>[@ref][#subdir]. The "git+" prefix is
 // stripped; the optional "#subdir" is split first (so a ref cannot contain
-// '#'), then the optional "@ref" (rightmost '@' after the scheme so URLs
-// containing '@', e.g. ssh://git@host, keep their userinfo).
+// '#'), then the optional "@ref". Only an '@' in the URL's path starts a ref:
+// one before the path is userinfo, as in ssh://git@host/repo.
 func parseGitSource(raw string) (ParsedSource, *Problem) {
 	body := strings.TrimPrefix(raw, "git+")
 	// Only scheme URLs (https://, ssh://, git://) are supported; SCP-style
@@ -84,22 +84,20 @@ func parseGitSource(raw string) (ParsedSource, *Problem) {
 				"(use git+https://, git+ssh://, git+http://, or git+git://)", raw)}
 	}
 	var ref string
-	// Find a '@' that is part of "@ref", not the userinfo of an ssh URL.
-	// Strategy: ignore any '@' before the scheme's "://"; take the last '@'
-	// in the remainder.
-	scan := body
-	off := 0
-	if k := strings.Index(body, "://"); k >= 0 {
-		off = k + 3
-		scan = body[off:]
+	// Look for "@ref" after the host. A URL without a path has no repository
+	// to pin, so there an '@' can only be userinfo.
+	path := len(body)
+	off := strings.Index(body, "://") + 3
+	if i := strings.IndexByte(body[off:], '/'); i >= 0 {
+		path = off + i
 	}
-	if i := strings.LastIndexByte(scan, '@'); i >= 0 {
-		ref = scan[i+1:]
+	if i := strings.LastIndexByte(body[path:], '@'); i >= 0 {
+		ref = body[path+i+1:]
 		if ref == "" {
 			return ParsedSource{}, &Problem{Msg: fmt.Sprintf(
 				"invalid git source %q: '@' with no ref", raw)}
 		}
-		body = body[:off+i]
+		body = body[:path+i]
 	}
 	if body == "" {
 		return ParsedSource{}, &Problem{Msg: fmt.Sprintf("invalid git source %q: empty URL", raw)}

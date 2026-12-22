@@ -44,6 +44,12 @@ func TestParseSource_Git(t *testing.T) {
 		{"git+https://x.com/r.git#sub/dir", "https://x.com/r.git", "", "sub/dir"},
 		{"git+https://x.com/r.git@v1.2#apps/a", "https://x.com/r.git", "v1.2", "apps/a"},
 		{"git+ssh://git@h/r.git@deadbeef", "ssh://git@h/r.git", "deadbeef", ""},
+		// Without a ref, the '@' of the userinfo is part of the URL.
+		{"git+ssh://git@h/r.git", "ssh://git@h/r.git", "", ""},
+		{"git+ssh://git@h/r.git#sub/dir", "ssh://git@h/r.git", "", "sub/dir"},
+		{"git+ssh://git@h/r.git@v1#sub/dir", "ssh://git@h/r.git", "v1", "sub/dir"},
+		{"git+https://user@x.com/r.git", "https://user@x.com/r.git", "", ""},
+		{"git+https://user@x.com:8443/r.git@main", "https://user@x.com:8443/r.git", "main", ""},
 	}
 	for _, c := range cases {
 		s, prob := ParseSource(c.in, t.TempDir())
