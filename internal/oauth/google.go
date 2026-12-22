@@ -13,8 +13,11 @@ import (
 // GoogleUser holds the fields we need from the Google userinfo endpoint.
 type GoogleUser struct {
 	ID    string `json:"id"`    // Stable numeric user ID (as string)
-	Email string `json:"email"` // Always present and verified
+	Email string `json:"email"` // Always present; see VerifiedEmail
 	Name  string `json:"name"`  // Display name (may be empty)
+	// VerifiedEmail is false when Google has not confirmed that the account
+	// owns Email, and nil when the response does not say.
+	VerifiedEmail *bool `json:"verified_email"`
 }
 
 // googleUserinfoURL is the production Google userinfo endpoint.

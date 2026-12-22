@@ -423,6 +423,19 @@ func (s *Store) SetEmailFromIdP(id int64, email string) error {
 	return nil
 }
 
+// ClearEmailFromIdP removes the stored address of an IdP-governed account whose
+// identity provider now marks the address unverified, so an address stored by an
+// earlier login is not forwarded to apps either. A locally-managed account is
+// left alone, as in SetEmailFromIdP.
+func (s *Store) ClearEmailFromIdP(id int64) error {
+	if _, err := s.db.Exec(
+		`UPDATE users SET email = '' WHERE id = ? AND password_hash NOT LIKE '$2%'`, id,
+	); err != nil {
+		return fmt.Errorf("clear email from idp: %w", err)
+	}
+	return nil
+}
+
 // DeleteUser permanently removes a user and all their associated data
 // (FK cascades handle oauth_accounts and api_keys). It refuses (ErrLastAdmin)
 // to delete the final admin, in one transaction under the role-mutation lock so

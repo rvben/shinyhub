@@ -47,6 +47,7 @@ func TestOIDCPolicyYAMLAndEnvironment(t *testing.T) {
     missing_groups: empty
     require_groups: true
     auto_redirect: true
+    allow_unverified_email: true
 `), 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +57,7 @@ func TestOIDCPolicyYAMLAndEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := cfg.OAuth.OIDC
-	if o.UsernameClaim != "corp" || !o.UsernameRequired || !o.UsernameStripDomain || o.LinkExisting != "username" || o.MissingGroups != "empty" || !o.RequireGroups || !o.AutoRedirect {
+	if o.UsernameClaim != "corp" || !o.UsernameRequired || !o.UsernameStripDomain || o.LinkExisting != "username" || o.MissingGroups != "empty" || !o.RequireGroups || !o.AutoRedirect || !o.AllowUnverifiedEmail {
 		t.Fatalf("YAML not applied: %+v", o)
 	}
 	t.Setenv("SHINYHUB_OIDC_USERNAME_CLAIM", "other")
@@ -66,12 +67,13 @@ func TestOIDCPolicyYAMLAndEnvironment(t *testing.T) {
 	t.Setenv("SHINYHUB_OIDC_MISSING_GROUPS", "reject")
 	t.Setenv("SHINYHUB_OIDC_REQUIRE_GROUPS", "false")
 	t.Setenv("SHINYHUB_OIDC_AUTO_REDIRECT", "false")
+	t.Setenv("SHINYHUB_OIDC_ALLOW_UNVERIFIED_EMAIL", "false")
 	cfg, err = Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	o = cfg.OAuth.OIDC
-	if o.UsernameClaim != "other" || o.UsernameRequired || o.UsernameStripDomain || o.LinkExisting != "off" || o.MissingGroups != "reject" || o.RequireGroups || o.AutoRedirect {
+	if o.UsernameClaim != "other" || o.UsernameRequired || o.UsernameStripDomain || o.LinkExisting != "off" || o.MissingGroups != "reject" || o.RequireGroups || o.AutoRedirect || o.AllowUnverifiedEmail {
 		t.Fatalf("env not applied: %+v", o)
 	}
 }

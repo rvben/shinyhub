@@ -74,3 +74,32 @@ func TestSetEmailFromIdP(t *testing.T) {
 		t.Errorf("idp set email on a local account: got %q, want empty", got.Email)
 	}
 }
+
+// Clearing removes only an address an identity provider supplied; an account
+// with a local password manages its own.
+func TestClearEmailFromIdP(t *testing.T) {
+	for _, tc := range []struct{ name, hash, want string }{
+		{"sso", "", ""},
+		{"local", "$2y$10$hash", "kept@corp.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := mustOpenDB(t)
+			if err := store.CreateUser(db.CreateUserParams{Username: tc.name, PasswordHash: tc.hash, Role: "viewer"}); err != nil {
+				t.Fatal(err)
+			}
+			user, err := store.GetUserByUsername(tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.DB().Exec(`UPDATE users SET email = ? WHERE id = ?`, "kept@corp.example", user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.ClearEmailFromIdP(user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := store.GetUserByID(user.ID); err != nil || got.Email != tc.want {
+				t.Fatalf("email = %q (%v), want %q", got.Email, err, tc.want)
+			}
+		})
+	}
+}

@@ -257,8 +257,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// Persist the IdP email so native session requests forward X-Shinyhub-Email.
 	// No-op for local-password accounts or when the email claim is absent.
-	if err := s.store.SetEmailFromIdP(user.ID, oidcUser.Email); err != nil {
-		reqLog(r).Warn("oidc_email_failed", "err", err)
+	unverified := oidcUser.EmailUnverified && !s.cfg.OAuth.OIDC.AllowUnverifiedEmail
+	if err := s.storeIdPEmail(r, user.ID, oidcUser.Email, unverified, providerOIDC); err != nil {
+		signInInternal(w, r, returnPath, "internal server error", err)
+		return
 	}
 
 	// Authoritative role reconciliation from IdP groups. Only when the provider

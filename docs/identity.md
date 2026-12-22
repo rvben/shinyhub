@@ -129,7 +129,7 @@ key and cannot be reached with the old one.
 | `X-Shinyhub-User-Id` | Decimal user ID | Integer encoded as a string |
 | `X-Shinyhub-Role` | One of `viewer`, `developer`, `operator`, `admin` | The user's global platform role |
 | `X-Shinyhub-App-Role` | One of `owner`, `manager`, `viewer` | The user's capability on THIS app: `owner` owns it; `manager` covers platform admins/operators and manager-role members (by membership or group rule); everyone else who passed the access gate is `viewer`. Absent when the membership lookup was unavailable. Changes propagate within ~30 s (cached) |
-| `X-Shinyhub-Email` | Email address | Present when the IdP asserts one: from the forward-auth `email_header`, or persisted from an OAuth/OIDC login for native sessions. Absent for local-password accounts and anonymous visitors |
+| `X-Shinyhub-Email` | Email address | Present when the IdP asserts one: from the forward-auth `email_header`, or persisted from an OAuth/OIDC login for native sessions. Absent for local-password accounts, anonymous visitors, and an OIDC or Google login whose provider marks the address unverified (see [Unverified email addresses](native-oidc.md#unverified-email-addresses)) |
 | `X-Shinyhub-Name` | Display name | The user's friendly name when the IdP asserts one: from the forward-auth `name_header`, or persisted from an OAuth/OIDC login for native sessions. Absent for local-password accounts and anonymous visitors |
 | `X-Shinyhub-Groups` | Comma-joined sorted group names | Capped at 100 names; group names that contain a comma are omitted from this header (they appear in the JWT claim instead) |
 | `X-Shinyhub-Groups-Truncated` | `"true"` | Present only when the group list exceeded 100 and was truncated |

@@ -207,12 +207,33 @@ The full flow is exercised end to end against a mock IdP in
 |---|---|---|
 | `sub` | Stable provider identity | The account key (`oauth_accounts.provider_id`); a `sub` is required |
 | `email` | User email + username seed | Persisted; forwarded to apps as `X-Shinyhub-Email`. The local-part seeds the ShinyHub username |
+| `email_verified` | Whether `email` is used | An explicit `false` withholds the address from apps, see [Unverified email addresses](#unverified-email-addresses). An absent claim does not |
 | `name` | Display name | Persisted; forwarded to apps as `X-Shinyhub-Name` |
 | `groups_claim` (default `groups`) | Group memberships | Drive the platform role (below) and reach apps verbatim (below) |
 
 The ShinyHub username is derived once, at first login, from the available claims:
 email local-part, else a slugified `name`, else `oidc-<digest of sub>`. It is only a
 handle; the durable identity is `sub`.
+
+### Unverified email addresses
+
+Apps can grant access by `X-Shinyhub-Email`, and at some providers people can type
+in any address themselves. When the ID token says `email_verified: false`,
+ShinyHub therefore does not store or forward the address, and removes one stored
+by an earlier sign-in. The person still signs in as usual, apps receive no
+`X-Shinyhub-Email`, and the server logs `oauth_email_unverified_withheld`.
+
+Keycloak and authentik can send `false` for addresses that an administrator
+entered or a directory supplied. Mark those addresses verified at the provider.
+If only trusted sources can set an address there, you can instead accept them all:
+
+```yaml
+oauth:
+  oidc:
+    allow_unverified_email: true                  # default false
+```
+
+A change takes effect for each person at their next sign-in.
 
 
 ## Groups and platform roles
@@ -474,6 +495,7 @@ Additional `oauth.oidc` options (all default to disabled/legacy behavior):
 | `username_claim` | Read a top-level string claim as the first-login username. Converted to lowercase without lossy character substitution; allowed characters are ASCII letters, digits, `.`, `_`, `-`, maximum 64 bytes; `.` and `..` are refused. Existing linked users retain their stored username. |
 | `username_required` | Refuse login if the configured username claim is absent. A present malformed/empty claim is always refused. |
 | `username_strip_domain` | Explicitly strip the suffix beginning with `@` before username validation. |
+| `allow_unverified_email` | Store and forward an address the provider marks `email_verified: false`. Off by default, see [Unverified email addresses](#unverified-email-addresses). |
 | `link_existing` | `off` (default), or `username` for a controlled migration using a trusted configured username claim. Email linking is deliberately unsupported. |
 | `missing_groups` | `preserve` (default): retain stored groups and role; `reject`: refuse login; `empty`: replace the snapshot with no groups and reconcile the default role. Applies to the configured claim, including `roles`. |
 | `require_groups` | Refuse sign-in with zero roles/groups, including an explicitly empty array. |

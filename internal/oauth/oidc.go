@@ -26,11 +26,14 @@ type OIDCProvider struct {
 
 // OIDCUser holds the claims extracted from the ID token.
 type OIDCUser struct {
-	SID                string
-	GroupsOverage      bool
-	Claims             map[string]json.RawMessage
-	Sub                string
-	Email              string
+	SID           string
+	GroupsOverage bool
+	Claims        map[string]json.RawMessage
+	Sub           string
+	Email         string
+	// EmailUnverified is true when the provider explicitly marks Email as not
+	// verified. An absent email_verified claim leaves it false.
+	EmailUnverified    bool
 	Name               string
 	Groups             []string
 	GroupsClaimPresent bool
@@ -140,11 +143,24 @@ func (p *OIDCProvider) VerifyIDToken(ctx context.Context, tok *oauth2.Token, exp
 		Sub: sub,
 		SID: sid, Claims: claims, GroupsOverage: claimNames["groups"] != "" || hasGroups,
 		Email:                email,
+		EmailUnverified:      claimIsFalse(claims["email_verified"]),
 		Name:                 name,
 		Groups:               groups,
 		GroupsClaimPresent:   hasValue && decoded,
 		GroupsClaimMalformed: hasValue && !decoded,
 	}, nil
+}
+
+// claimIsFalse reports whether a boolean claim is explicitly false. Some
+// providers send booleans as strings, so "false" counts too. An absent claim is
+// not false: many providers never send email_verified.
+func claimIsFalse(raw json.RawMessage) bool {
+	var b bool
+	if len(raw) > 0 && string(raw) != "null" && json.Unmarshal(raw, &b) == nil {
+		return !b
+	}
+	var s string
+	return json.Unmarshal(raw, &s) == nil && strings.EqualFold(strings.TrimSpace(s), "false")
 }
 
 // decodeGroupsClaim normalizes an OIDC groups claim that may be a JSON array of

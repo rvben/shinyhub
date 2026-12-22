@@ -236,9 +236,11 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		reqLog(r).Warn("oauth_display_name_failed", "provider", "google", "err", err)
 	}
 	// Persist the IdP email so native session requests forward X-Shinyhub-Email.
-	// No-op for local-password accounts. Google always sends a verified email.
-	if err := s.store.SetEmailFromIdP(user.ID, gUser.Email); err != nil {
-		reqLog(r).Warn("oauth_email_failed", "provider", "google", "err", err)
+	// No-op for local-password accounts.
+	unverified := gUser.VerifiedEmail != nil && !*gUser.VerifiedEmail
+	if err := s.storeIdPEmail(r, user.ID, gUser.Email, unverified, providerGoogle); err != nil {
+		signInInternal(w, r, returnPath, "internal server error", err)
+		return
 	}
 
 	_, err = s.setBrowserSession(w, r, user.ContextUser(), time.Time{})
@@ -253,4 +255,20 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		Detail: db.AuditDetail(map[string]any{"grant": grantSessionCookie, "provider": providerGoogle}),
 	})
 	http.Redirect(w, r, oauthReturnPath(returnPath), http.StatusFound)
+}
+
+// storeIdPEmail saves the address a provider asserted at sign-in, which apps
+// receive as X-Shinyhub-Email and may authorize on. An address the provider
+// marks unverified may belong to somebody else, so it is not stored and any
+// address saved by an earlier sign-in is removed; failing to remove it is
+// returned, because the session would forward it.
+func (s *Server) storeIdPEmail(r *http.Request, userID int64, email string, unverified bool, provider string) error {
+	if unverified && strings.TrimSpace(email) != "" {
+		reqLog(r).Warn("oauth_email_unverified_withheld", "provider", provider, "user_id", userID)
+		return s.store.ClearEmailFromIdP(userID)
+	}
+	if err := s.store.SetEmailFromIdP(userID, email); err != nil {
+		reqLog(r).Warn("oauth_email_failed", "provider", provider, "err", err)
+	}
+	return nil
 }
