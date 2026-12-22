@@ -441,3 +441,41 @@ func TestEnvSet_RestartFlag_RestartFailure(t *testing.T) {
 		t.Errorf("error kind = %q, want server_error", kind)
 	}
 }
+
+// A command that changes nothing restarts nothing, even with --restart. That
+// must be said, with the command that does restart the app: an earlier save
+// whose restart failed leaves the app on older values.
+func TestEnv_RestartSkippedOrPendingNamesTheCommandThatRestarts(t *testing.T) {
+	file := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, body, want string
+		args             []string
+	}{
+		{"set unchanged", `{"changed":false}`, "was not restarted", []string{"env", "set", "demo", "FOO=bar", "--restart"}},
+		{"apply unchanged", `{"items":[],"total":0}`, "was not restarted", []string{"env", "apply", "demo", file, "--restart"}},
+		{"set without restart", `{"changed":true,"restart_required":true}`, "restart demo for this to take effect", []string{"env", "set", "demo", "FOO=bar"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, reqs, setResp := setupCLITest(t)
+			setResp(200, tc.body)
+			_, stderr, err := execCLISplit(t, tc.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(stderr, tc.want) || !strings.Contains(stderr, "shinyhub apps restart demo") {
+				t.Fatalf("stderr = %q", stderr)
+			}
+			if strings.Contains(stderr, "--restart") {
+				t.Fatalf("stderr suggests a re-run that restarts nothing: %q", stderr)
+			}
+			for _, r := range *reqs {
+				if r.Method == "POST" {
+					t.Fatalf("unexpected restart request: %+v", r)
+				}
+			}
+		})
+	}
+}

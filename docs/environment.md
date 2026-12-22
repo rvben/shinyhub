@@ -57,7 +57,10 @@ draining application path. Bulk updates apply once after all edits, including
 batches that only delete variables. The API exposes it as
 `POST /api/apps/<slug>/env/apply`; individual PUT/DELETE requests may also request
 `?restart=true`. Saving succeeds independently of application: a failed restart
-is reported so the operator can retry without re-entering secret values.
+is reported, and the saved values stay saved. Retry it with
+`shinyhub apps restart <slug>` or **Apply saved changes**. Repeating the same
+`--restart` command does not retry: it finds the values already saved, and a
+command that changes nothing never restarts the app.
 
 ## Reserved prefix
 

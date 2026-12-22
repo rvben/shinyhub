@@ -279,12 +279,12 @@ func applyEnvPlan(cfg *cliConfig, slug string, plan envApplyPlan, desiredByKey m
 		req.Header.Set("Authorization", authHeader(cfg.Token))
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			return applied, fmt.Errorf("changes saved, but apply failed: %w", err)
+			return applied, fmt.Errorf("changes saved, but restart failed (retry with `shinyhub apps restart %s`): %w", slug, err)
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode >= 400 {
 			body, _ := io.ReadAll(resp.Body)
-			return applied, fmt.Errorf("changes saved, but apply failed: %w", httpError(cfg.Token, "apply environment", resp, body))
+			return applied, fmt.Errorf("changes saved, but restart failed (retry with `shinyhub apps restart %s`): %w", slug, httpError(cfg.Token, "apply environment", resp, body))
 		}
 	}
 	return applied, nil
@@ -501,6 +501,9 @@ func newEnvApplyCmd() *cobra.Command {
 		}
 
 		applied, applyErr := applyEnvPlan(cfg, slug, plan, desiredByKey, flags.restart)
+		if flags.restart && applied == 0 && applyErr == nil {
+			printRestartSkipped(cmd, slug)
+		}
 		if envApplyFormat == formatJSON {
 			out := struct {
 				envApplyPlan

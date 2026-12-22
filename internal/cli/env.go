@@ -101,11 +101,13 @@ func newEnvCmd() *cobra.Command {
 		}
 
 		if !changed {
-			// Value was already set to this exact value; no restart needed.
-			// restart_required is always included and always false here: an
-			// unchanged value can never leave a running app out of sync. Keeping
-			// the key present in both outcomes gives "env set" one stable JSON
-			// shape instead of a field that only appears on some responses.
+			// This call changed nothing, so it restarts nothing: re-running a
+			// provisioning script must not drop sessions. restart_required
+			// describes this call and is false; the key is present in both
+			// outcomes to give "env set" one stable JSON shape.
+			if setFlags.restart {
+				printRestartSkipped(cmd, slug)
+			}
 			return renderAction(cmd, "unchanged",
 				map[string]any{"slug": slug, "key": key, "restart_required": false},
 				fmt.Sprintf("%s: %s unchanged", slug, key))
@@ -125,12 +127,12 @@ func newEnvCmd() *cobra.Command {
 			restartReq.Header.Set("Authorization", authHeader(cfg.Token))
 			restartResp, err := httpClient.Do(restartReq)
 			if err != nil {
-				return fmt.Errorf("env var saved, but restart failed: %w", err)
+				return fmt.Errorf("env var saved, but restart failed (retry with `shinyhub apps restart %s`): %w", slug, err)
 			}
 			defer restartResp.Body.Close()
 			if restartResp.StatusCode >= 400 {
 				restartBody, _ := io.ReadAll(restartResp.Body)
-				return fmt.Errorf("env var saved, but restart failed: %w",
+				return fmt.Errorf("env var saved, but restart failed (retry with `shinyhub apps restart %s`): %w", slug,
 					httpError(cfg.Token, "restart", restartResp, restartBody))
 			}
 		} else if rr, _ := result["restart_required"].(bool); rr {
@@ -248,8 +250,18 @@ func newEnvCmd() *cobra.Command {
 
 // printRestartNudge tells the user a running app must be restarted for an env
 // change to take effect, written to stderr so it never pollutes JSON output.
+// It names only `apps restart`: the change is already saved, and repeating the
+// env command with --restart finds nothing to change and so restarts nothing.
 func printRestartNudge(cmd *cobra.Command, slug string) {
 	fmt.Fprintf(cmd.ErrOrStderr(),
-		"Note: restart %s for this to take effect - shinyhub apps restart %s (or re-run with --restart)\n",
+		"Note: restart %s for this to take effect - shinyhub apps restart %s\n",
+		slug, slug)
+}
+
+// printRestartSkipped explains why --restart did nothing. The app may still run
+// with older values, for example when the restart after an earlier save failed.
+func printRestartSkipped(cmd *cobra.Command, slug string) {
+	fmt.Fprintf(cmd.ErrOrStderr(),
+		"Note: nothing changed, so %s was not restarted. If it still runs with older values: shinyhub apps restart %s\n",
 		slug, slug)
 }
