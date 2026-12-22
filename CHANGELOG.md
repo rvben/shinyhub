@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.27.3](https://github.com/rvben/shinyhub/compare/v0.27.2...v0.27.3) - 2026-12-22
+
+### Upgrade notes
+
+- With generic OIDC sign-in, an email address the provider marks `email_verified: false` is no longer passed to apps in `X-Shinyhub-Email` after the user's next sign-in. If your provider sends that value for addresses you trust, set `oauth.oidc.allow_unverified_email: true` (`SHINYHUB_OIDC_ALLOW_UNVERIFIED_EMAIL`).
+
+### Fixed
+
+- **api**: restart an app that started while its data or settings were changing ([ef1f5ac](https://github.com/rvben/shinyhub/commit/ef1f5aca7fc6404b6b15a88ea0949b7d32331fcf))
+- **ui**: accept any number of seconds for schedule roll timing ([1eb7d03](https://github.com/rvben/shinyhub/commit/1eb7d03690443cbe579d192a9fb7478ae0ddbb77))
+- **proxy**: place no visitor on a worker that is being stopped ([fc97852](https://github.com/rvben/shinyhub/commit/fc97852ea63c477018e28b3a24c1d2555db7c1a4))
+- **ui**: keep schedule run history in place while the page refreshes ([5aab3b6](https://github.com/rvben/shinyhub/commit/5aab3b63df7db3cdb5d47be3fdb6af18a7ceb9ee))
+- **ui**: send only the edited fields when saving a schedule ([63b9568](https://github.com/rvben/shinyhub/commit/63b95682860beab5fff9a2c35c4ee58e037000b7))
+- **ui**: save only the hibernation settings that were edited ([ac20cb8](https://github.com/rvben/shinyhub/commit/ac20cb81905818edd75a5dafa08edbcef32dc5b5))
+- **fleet**: accept git+ssh sources that name a user ([5767aeb](https://github.com/rvben/shinyhub/commit/5767aeb29ceea8527457a126d8d5d43d5c724c77))
+- **cli**: name the command that restarts an app after an environment change ([833190c](https://github.com/rvben/shinyhub/commit/833190c66091183f514e6ecc837aeb86a529500c))
+- **cli**: report whether data push --restart restarted the app ([c2ed783](https://github.com/rvben/shinyhub/commit/c2ed783666d8fa224e12caf66b4292f64a515973))
+- **api**: list every project for a service credential without an app allowlist ([a8b66e6](https://github.com/rvben/shinyhub/commit/a8b66e67fbe43c8bc2963252648dcc2a8d45aceb))
+- **logs**: keep following an app's log across rotation ([c759507](https://github.com/rvben/shinyhub/commit/c759507efb6f0ea8710d1fc07ba9a12566410704))
+- **schedules**: answer Run now at once when the schedule cannot start ([e4d2d35](https://github.com/rvben/shinyhub/commit/e4d2d356178af50c07571e79021af5da77f0c5dd))
+- **proxy**: hold session limits when new visitors arrive together ([e1150eb](https://github.com/rvben/shinyhub/commit/e1150eb22dee92a22846b87e6580264f5738a34c))
+- **db**: list apps and runs created together in one stable order ([658d32c](https://github.com/rvben/shinyhub/commit/658d32ca904e55f604ed7876acdc9fe2cf6f0f4a))
+- **backup**: leave out a file replaced while the backup runs ([3ccd976](https://github.com/rvben/shinyhub/commit/3ccd976b1dc4ef710ee32fe69a4e7e49356123bf))
+- **auth**: withhold email addresses the identity provider marks unverified ([839c8a3](https://github.com/rvben/shinyhub/commit/839c8a3c0d536d7d4d212dd65e9e85ec59c15e60))
+- **deploy**: report and audit schedules changed by a parallel update ([f16952d](https://github.com/rvben/shinyhub/commit/f16952d0ae83cc3a1c9b4c7cb61972ed8c8959ca))
+
 ## [0.27.2](https://github.com/rvben/shinyhub/compare/v0.27.1...v0.27.2) - 2026-12-21
 
 ### Fixed
