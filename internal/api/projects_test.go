@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/db"
 )
 
@@ -228,5 +230,37 @@ func TestProjectWrites_AuditRecordsDetail(t *testing.T) {
 	deleted := latestAuditDetail(t, store, db.AuditProjectDelete)
 	if deleted["name"] != "Revenue" || deleted["description"] != "Revenue dashboards" {
 		t.Errorf("project.delete detail = %v, want the metadata the row held when it was deleted", deleted)
+	}
+}
+
+// An unrestricted service credential sees every app whatever its role, so the
+// project list must match: every project, counting every app.
+func TestListProjectsUnrestrictedServiceCredentialSeesEveryProject(t *testing.T) {
+	srv, store := newTestServer(t)
+	ownerID, _ := mkUser(t, store, "owner", "developer")
+	mkProjectApp(t, store, "hidden", "secret", "private", ownerID)
+
+	const role = "developer"
+	deploy, err := store.UpsertSystemUser(db.SystemUsernameDeploy, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "shk_" + strings.Repeat("a", 64)
+	srv.SetDeployToken(auth.NewDeployToken(raw, &auth.ContextUser{ID: deploy.ID, Username: deploy.Username, Role: role}))
+
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Token "+raw)
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, req)
+		return rec
+	}
+	apps := get("/api/apps")
+	if apps.Code != http.StatusOK || !strings.Contains(apps.Body.String(), `"hidden"`) {
+		t.Fatalf("the service credential must see the private app: %d %s", apps.Code, apps.Body.String())
+	}
+	got := projectList(t, get("/api/projects"))
+	if got["secret"] != 1 {
+		t.Fatalf("projects = %v, want secret with 1 app", got)
 	}
 }

@@ -19,8 +19,10 @@ import (
 // handleListProjects returns the projects the caller may see. A privileged app
 // operator (admin or operator) sees every project including ones with no apps,
 // because they are the audience for the "create it before you deploy into it"
-// flow. Everyone else sees exactly the projects their visible apps reference,
-// through the SAME predicate the apps list uses (internal/db.appVisibleToUserWhere).
+// flow. So does a service credential without an app allowlist, which reaches
+// every app whatever its role. Everyone else sees exactly the projects their
+// visible apps reference, through the SAME predicate the apps list uses
+// (internal/db.appVisibleToUserWhere).
 //
 // A deploy token restricted to specific apps is NOT a privileged operator even
 // when its role says otherwise: scope beats role, so a scoped identity takes the
@@ -44,7 +46,7 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case u.HasAppScopeRestriction():
 		items, err = s.scopedProjects(u)
-	case isPrivilegedAppOperator(u):
+	case u.IsServiceAccount() || isPrivilegedAppOperator(u):
 		items, err = s.store.ListProjects(0, 0)
 	default:
 		items, err = s.store.ListProjectsVisibleToUser(u.ID)
