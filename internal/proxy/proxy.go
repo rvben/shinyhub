@@ -465,9 +465,13 @@ type Proxy struct {
 	// cancelElasticLifetime only cancels a timer; called under mu and must not
 	// call back into the proxy or wait for an app operation.
 	cancelElasticLifetime func(string, int)
-	mu                    poolMutex
-	pools                 map[string]*backendPool
-	poolEpoch             map[string]uint64 // incremented whenever Deregister invalidates a pool generation
+	// Test hooks: each runs between choosing a backend from a read-locked
+	// snapshot and claiming a place on it. Nil outside tests.
+	beforeElasticBind    func()
+	beforeReplicaReserve func()
+	mu                   poolMutex
+	pools                map[string]*backendPool
+	poolEpoch            map[string]uint64 // incremented whenever Deregister invalidates a pool generation
 	// slotSeq records, per slug, the lowest elastic slot ID a freshly created
 	// pool must start from. Deregister and BeginHibernate raise it to the
 	// retiring pool's nextSlotID before dropping the pool, and recovery can
@@ -3967,6 +3971,9 @@ routeLookup:
 				// needs the write lock. Upgrade and re-validate: pool or worker may
 				// have changed in the RUnlock->Lock gap.
 				p.mu.RUnlock()
+				if hook := p.beforeElasticBind; hook != nil {
+					hook()
+				}
 				p.mu.Lock()
 				pool2 := p.pools[slug]
 				if pool2 == nil || !poolIsElastic(pool2) {
@@ -3985,11 +3992,25 @@ routeLookup:
 					http.Error(rec, "Serving deployment changed", http.StatusConflict)
 					return
 				}
-				wkr = wkr2
 				// Re-check the binding under the write lock: another request for the
-				// same client may have bound it in the gap. Without the grouped-cap
-				// increment, assignedClients under-counts and a worker can exceed cap.
+				// same client may have bound it in the gap, and other new clients may
+				// have taken the last place on this worker. Either way the decision
+				// no longer holds, so decide again on the current state; binding here
+				// regardless would put two clients on one per_session worker.
 				cs := p.lookupClientSlot(slug, cid)
+				if (cs == nil && wkr2.assignedClients >= perWorkerCap(pool2.mode, pool2.groupedSize)) ||
+					(cs != nil && cs.slotID != d.slotID) {
+					p.mu.Unlock()
+					p.mu.RLock()
+					pool = p.pools[slug]
+					if pool != nil && poolIsElastic(pool) {
+						goto routeElastic
+					}
+					p.mu.RUnlock()
+					p.serveMissPage(rec, r, slug, nil)
+					return
+				}
+				wkr = wkr2
 				if cs == nil {
 					if p.clients[slug] == nil {
 						p.clients[slug] = make(map[string]*clientSlot)
@@ -4105,6 +4126,7 @@ routeLookup:
 		}
 	}
 
+selectReplica:
 	picked, isStickyHit, saturated := p.pickReplicaLocked(pool, slug, r)
 	if picked == nil {
 		// poolHasAny passed (at least one slot is registered) but every live
@@ -4192,11 +4214,24 @@ routeLookup:
 		rejectSupportBackendMismatch(rec, r, slug, routedAppID)
 		return
 	}
+	if hook := p.beforeReplicaReserve; hook != nil {
+		hook()
+	}
+	// Requests pick concurrently under the read lock, so the free place seen
+	// above may be gone by now. Claim it atomically and pick again when another
+	// request got there first; a pinned session is always admitted.
+	newConns, claimed := p.claimReplica(pool, slug, picked, isStickyHit)
+	if !claimed {
+		// This replica will not serve the request, so it must not be recorded
+		// as having done so if the next pick finds none.
+		replicaIndex, deploymentID, routedAppID = -1, 0, 0
+		relayBackend = upgrade.RelayBackend{}
+		goto selectReplica
+	}
 	probe := IsPlatformProbe(r.Context())
 	if !isStickyHit && !probe {
 		http.SetCookie(rec, p.routingCookie(r, slug, p.stickyCookieValue(slug, picked.index, picked.deploymentID)))
 	}
-	newConns := picked.activeConns.Add(1)
 	p.connOpened(slug)
 	p.mu.RUnlock()
 	defer picked.activeConns.Add(-1)
@@ -4657,6 +4692,22 @@ func (p *Proxy) pickReplicaLocked(pool *backendPool, slug string, r *http.Reques
 		saturated = true
 	}
 	return best, false, saturated
+}
+
+// claimReplica counts one more connection on rep and returns the new count. For
+// a new session on a capped pool it claims only a place that is still free, and
+// reports false when the replica filled up, or its count moved, since it was
+// picked. The caller must hold p.mu (read or write).
+func (p *Proxy) claimReplica(pool *backendPool, slug string, rep *replicaBackend, sticky bool) (int64, bool) {
+	if sticky || pool.maxSessions <= 0 {
+		return rep.activeConns.Add(1), true
+	}
+	local := rep.activeConns.Load()
+	relayed := p.relaySessions(slug, rep.deploymentID, rep.index, rep.targetURL)
+	if local+relayed >= int64(pool.maxSessions) || !rep.activeConns.CompareAndSwap(local, local+1) {
+		return 0, false
+	}
+	return local + 1, true
 }
 
 // poolHasAny reports whether the pool can route (or schedule) an incoming
