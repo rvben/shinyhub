@@ -677,6 +677,8 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "path", Type: "string", Desc: "Effective destination inside the data dir"},
 		{Name: "local", Type: "string", Desc: "Local source file"},
 		{Name: "bytes", Type: "integer", Desc: "File size in bytes"},
+		{Name: "restarted", Type: "boolean", Desc: "Whether --restart restarted the app; absent with --dry-run"},
+		{Name: "restart_error", Type: "string", Desc: "Why the restart failed; the file is stored and the exit code is non-zero"},
 		{Name: "dry_run", Type: "boolean", Desc: "Present and true when --dry-run skipped the upload"},
 	}},
 	// ro: a pull changes nothing on the server. It does write a local file, but

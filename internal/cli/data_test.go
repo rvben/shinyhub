@@ -29,7 +29,7 @@ func TestDataPush_DefaultDestIsBasename(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runDataPush(cfg.Host, cfg.Token, "demo", localFile, "", false, dataStallTimeout); err != nil {
+	if _, err := runDataPush(cfg.Host, cfg.Token, "demo", localFile, "", false, dataStallTimeout); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -66,7 +66,7 @@ func TestDataPush_RestartFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runDataPush(cfg.Host, cfg.Token, "demo", localFile, "subdir/x", true, dataStallTimeout); err != nil {
+	if _, err := runDataPush(cfg.Host, cfg.Token, "demo", localFile, "subdir/x", true, dataStallTimeout); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -108,7 +108,7 @@ func TestDataPush_QuotaError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = runDataPush(cfg.Host, cfg.Token, "demo", localFile, "", false, dataStallTimeout)
+	_, err = runDataPush(cfg.Host, cfg.Token, "demo", localFile, "", false, dataStallTimeout)
 	if err == nil {
 		t.Fatal("expected quota error, got nil")
 	}
@@ -137,7 +137,7 @@ func TestDataPush_StallTimeoutAbortsHungServer(t *testing.T) {
 
 	const stallTimeout = 150 * time.Millisecond
 	start := time.Now()
-	err := runDataPush(srv.URL, "tok", "demo", localFile, "", false, stallTimeout)
+	_, err := runDataPush(srv.URL, "tok", "demo", localFile, "", false, stallTimeout)
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -260,5 +260,49 @@ func TestDataCmd_RegisteredWithRoot(t *testing.T) {
 	}
 	if !found {
 		t.Error("expected 'data' command to be registered with root")
+	}
+}
+
+// The server stores the file and answers 200 even when the requested restart
+// failed. The command must still report the upload, then fail.
+func TestDataPush_FailedRestartIsAnError(t *testing.T) {
+	localFile := filepath.Join(t.TempDir(), "seed.txt")
+	if err := os.WriteFile(localFile, []byte("hi"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, body string
+		failure    bool
+		restarted  bool
+	}{
+		{"restarted", `{"path":"seed.txt","size":2,"restarted":true}`, false, true},
+		{"app not running", `{"path":"seed.txt","size":2,"restarted":false}`, false, false},
+		{"restart failed", `{"path":"seed.txt","size":2,"restarted":false,"restart_error":"no free port"}`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, setResp := setupCLITest(t)
+			setResp(200, tc.body)
+			stdout, _, err := execCLISplit(t, "data", "push", "demo", localFile, "--restart", "--output", "json")
+			if (err != nil) != tc.failure {
+				t.Fatalf("error = %v, want failure %t", err, tc.failure)
+			}
+			table, _, _ := execCLISplit(t, "data", "push", "demo", localFile, "--restart", "--output", "table")
+			if skipped := !tc.restarted && !tc.failure; strings.Contains(table, "not restarted") != skipped {
+				t.Fatalf("summary = %q, want a skipped restart mentioned: %t", table, skipped)
+			}
+			if tc.failure && (!strings.Contains(err.Error(), "file uploaded, but app restart failed") || !strings.Contains(err.Error(), "no free port")) {
+				t.Fatalf("error must keep both outcomes: %v", err)
+			}
+			var receipt map[string]any
+			if err := json.Unmarshal([]byte(stdout), &receipt); err != nil {
+				t.Fatalf("stdout is not one JSON document: %v %q", err, stdout)
+			}
+			if receipt["status"] != "uploaded" || receipt["restarted"] != tc.restarted {
+				t.Fatalf("receipt = %+v", receipt)
+			}
+			if _, has := receipt["restart_error"]; has != tc.failure {
+				t.Fatalf("receipt = %+v", receipt)
+			}
+		})
 	}
 }

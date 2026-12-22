@@ -83,12 +83,27 @@ func newDataPushCmd() *cobra.Command {
 				dataPushSummary(localFile, dest, size, true))
 		}
 
-		if err := runDataPush(cfg.Host, cfg.Token, slug, localFile, dest, flags.restart, flags.timeout); err != nil {
+		result, err := runDataPush(cfg.Host, cfg.Token, slug, localFile, dest, flags.restart, flags.timeout)
+		if err != nil {
 			return err
 		}
-		return renderAction(cmd, "uploaded",
-			map[string]any{"slug": slug, "path": dest, "local": localFile, "bytes": size},
-			dataPushSummary(localFile, dest, size, false))
+		fields := map[string]any{"slug": slug, "path": dest, "local": localFile, "bytes": size, "restarted": result.Restarted}
+		if result.RestartError != "" {
+			fields["restart_error"] = result.RestartError
+		}
+		summary := dataPushSummary(localFile, dest, size, false)
+		if result.Restarted {
+			summary += "; app restarted"
+		} else if flags.restart && result.RestartError == "" {
+			summary += "; app is not running, so it was not restarted"
+		}
+		if err := renderAction(cmd, "uploaded", fields, summary); err != nil {
+			return err
+		}
+		if result.RestartError != "" {
+			return fmt.Errorf("file uploaded, but app restart failed: %s", result.RestartError)
+		}
+		return nil
 	}
 	return pushCmd
 }
@@ -456,20 +471,20 @@ func dataTransferError(op string, timeout time.Duration, watchdog *stallWatchdog
 // is aborted if it makes no progress for timeout: no bytes read from the local
 // file while streaming the body, or no response headers once the body is
 // fully sent.
-func runDataPush(host, token, slug, localFile, dest string, restart bool, timeout time.Duration) error {
+func runDataPush(host, token, slug, localFile, dest string, restart bool, timeout time.Duration) (dataPushResult, error) {
 	if dest == "" {
 		dest = filepath.Base(localFile)
 	}
 
 	f, err := os.Open(localFile)
 	if err != nil {
-		return fmt.Errorf("open file: %w", err)
+		return dataPushResult{}, fmt.Errorf("open file: %w", err)
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("stat file: %w", err)
+		return dataPushResult{}, fmt.Errorf("stat file: %w", err)
 	}
 
 	encodedPath := encodeDataPath(dest)
@@ -484,7 +499,7 @@ func runDataPush(host, token, slug, localFile, dest string, restart bool, timeou
 
 	req, err := http.NewRequestWithContext(ctx, "PUT", rawURL, watchdog)
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return dataPushResult{}, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Authorization", authHeader(token))
 	req.Header.Set("Content-Type", "application/octet-stream")
@@ -496,9 +511,9 @@ func runDataPush(host, token, slug, localFile, dest string, restart bool, timeou
 	resp, err := client.Do(req)
 	if err != nil {
 		if watchdog.stalled.Load() {
-			return dataStallError("upload", timeout)
+			return dataPushResult{}, dataStallError("upload", timeout)
 		}
-		return fmt.Errorf("upload: %w", err)
+		return dataPushResult{}, fmt.Errorf("upload: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -512,20 +527,31 @@ func runDataPush(host, token, slug, localFile, dest string, restart bool, timeou
 			RemainingBytes int64
 		}
 		if err := json.Unmarshal(body, &qe); err == nil && qe.QuotaBytes > 0 {
-			return fmt.Errorf("quota exceeded: would use %s of %s quota (%s remaining)",
+			return dataPushResult{}, fmt.Errorf("quota exceeded: would use %s of %s quota (%s remaining)",
 				humanBytes(qe.WouldBeBytes),
 				humanBytes(qe.QuotaBytes),
 				humanBytes(qe.RemainingBytes),
 			)
 		}
-		return fmt.Errorf("quota exceeded (HTTP 413): %s", body)
+		return dataPushResult{}, fmt.Errorf("quota exceeded (HTTP 413): %s", body)
 	}
 
 	if resp.StatusCode >= 400 {
-		return httpError(token, "push data", resp, body)
+		return dataPushResult{}, httpError(token, "push data", resp, body)
 	}
 
-	return nil
+	var result dataPushResult
+	if err := json.Unmarshal(body, &result); err != nil && restart {
+		return dataPushResult{}, fmt.Errorf("file uploaded, but the restart could not be confirmed; check the app with `shinyhub apps show %s`", slug)
+	}
+	return result, nil
+}
+
+// dataPushResult is what the server reports about the restart that a stored
+// upload asked for. A failed restart does not undo the upload.
+type dataPushResult struct {
+	Restarted    bool   `json:"restarted"`
+	RestartError string `json:"restart_error"`
 }
 
 // runDataRm deletes a file from an app's data dir.
