@@ -378,17 +378,7 @@ func (s *Server) applyManifestScheduleReconciliation(r *http.Request, app *db.Ap
 		if len(plannedCreates) > 0 && plannedCreates[0][spec.Name] == id {
 			created = true
 		}
-		auditAction := "schedule_update"
-		resultAction := "updated"
-		if created {
-			auditAction = "schedule_create"
-			resultAction = "created"
-		}
-		effectiveTZ := effectiveTZLabel(timezones[i], s.cfg.Scheduler.Location)
-		s.audit(r, auditAction, "schedule", fmt.Sprintf("%d", id),
-			db.AuditDetail(map[string]any{"app": app.Slug, "name": spec.Name, "effective_timezone": effectiveTZ}))
-
-		results = append(results, ManifestScheduleResult{Name: spec.Name, Action: resultAction, ScheduleID: id})
+		results = append(results, s.recordManifestSchedule(r, app, spec.Name, id, timezones[i], created))
 	}
 	// Persistence is already atomic. Reload every committed row; if one reload
 	// fails the caller keeps the app stopped rather than exposing this new
@@ -399,13 +389,54 @@ func (s *Server) applyManifestScheduleReconciliation(r *http.Request, app *db.Ap
 		}
 	}
 	for _, schedule := range retirements {
-		s.audit(r, "schedule_retire", "schedule", fmt.Sprintf("%d", schedule.ID), db.AuditDetail(map[string]any{"app": app.Slug, "name": schedule.Name}))
-		results = append(results, ManifestScheduleResult{Name: schedule.Name, Action: "retired", ScheduleID: schedule.ID})
+		results = append(results, s.recordManifestRetirement(r, app, schedule))
 		if err := s.reloadScheduler(schedule.ID, app.Slug, schedule.Name); err != nil {
 			return results, err
 		}
 	}
 	return results, nil
+}
+
+// recordManifestSchedule audits one committed [[schedule]] declaration and
+// returns its deploy response entry.
+func (s *Server) recordManifestSchedule(r *http.Request, app *db.App, name string, id int64, timezone *string, created bool) ManifestScheduleResult {
+	auditAction, action := "schedule_update", "updated"
+	if created {
+		auditAction, action = "schedule_create", "created"
+	}
+	s.audit(r, auditAction, "schedule", fmt.Sprintf("%d", id), db.AuditDetail(map[string]any{
+		"app": app.Slug, "name": name, "effective_timezone": effectiveTZLabel(timezone, s.cfg.Scheduler.Location),
+	}))
+	return ManifestScheduleResult{Name: name, Action: action, ScheduleID: id}
+}
+
+// recordManifestRetirement audits one schedule the bundle no longer declares
+// and returns its deploy response entry.
+func (s *Server) recordManifestRetirement(r *http.Request, app *db.App, schedule *db.Schedule) ManifestScheduleResult {
+	s.audit(r, "schedule_retire", "schedule", fmt.Sprintf("%d", schedule.ID), db.AuditDetail(map[string]any{"app": app.Slug, "name": schedule.Name}))
+	return ManifestScheduleResult{Name: schedule.Name, Action: "retired", ScheduleID: schedule.ID}
+}
+
+// recordHandoffSchedules audits the declarations a generation handoff committed
+// together with its cutover and returns their deploy response entries. committed
+// holds the app's schedule rows as read back after the cutover; previous holds
+// the rows from before the deploy, without the placeholders it created.
+func (s *Server) recordHandoffSchedules(r *http.Request, app *db.App, specs []deploy.ScheduleSpec, committed, previous []*db.Schedule) []ManifestScheduleResult {
+	existed := make(map[string]bool, len(previous))
+	for _, schedule := range previous {
+		existed[schedule.Name] = true
+	}
+	byName := make(map[string]*db.Schedule, len(committed))
+	for _, schedule := range committed {
+		byName[schedule.Name] = schedule
+	}
+	results := make([]ManifestScheduleResult, 0, len(specs))
+	for _, spec := range specs {
+		if schedule := byName[spec.Name]; schedule != nil {
+			results = append(results, s.recordManifestSchedule(r, app, schedule.Name, schedule.ID, schedule.Timezone, !existed[schedule.Name]))
+		}
+	}
+	return results
 }
 
 // manifestScheduleParams is the stored form of one [[schedule]] declaration.

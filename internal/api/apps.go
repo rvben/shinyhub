@@ -3892,10 +3892,6 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 			deployResponse.fail(http.StatusInternalServerError, "working route was preserved but deployment cutover requires startup repair", "", "commit")
 			return
 		}
-		for _, schedule := range prestartPlan.retirements {
-			s.audit(r, "schedule_retire", "schedule", fmt.Sprintf("%d", schedule.ID), db.AuditDetail(map[string]any{"app": app.Slug, "name": schedule.Name}))
-			manifestSummary.Schedules = append(manifestSummary.Schedules, ManifestScheduleResult{Name: schedule.Name, Action: "retired", ScheduleID: schedule.ID})
-		}
 		s.applyHandoffProxySettings(app)
 		if manifest != nil && !manifest.App.IsZero() {
 			s.audit(r, "update_app", "app", slug, manifestAppDetail(manifest.App))
@@ -3904,11 +3900,17 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		if schedules, reloadErr := s.store.ListSchedulesByApp(app.ID); reloadErr != nil {
 			deployWarnings = append(deployWarnings, "deployment is serving but schedule reload requires reconciliation: "+reloadErr.Error())
 		} else {
+			if manifest != nil {
+				manifestSummary.Schedules = s.recordHandoffSchedules(r, app, manifest.Schedules, schedules, prestartPlan.previousDeclarations)
+			}
 			for _, schedule := range schedules {
 				if reloadErr := s.reloadScheduler(schedule.ID, slug, schedule.Name); reloadErr != nil {
 					deployWarnings = append(deployWarnings, "deployment is serving but schedule reload requires reconciliation: "+reloadErr.Error())
 				}
 			}
+		}
+		for _, schedule := range prestartPlan.retirements {
+			manifestSummary.Schedules = append(manifestSummary.Schedules, s.recordManifestRetirement(r, app, schedule))
 		}
 		// The candidate is now the durable and routed authority. Keep the old
 		// generation ledger until its sessions drain and physical stop succeeds.
