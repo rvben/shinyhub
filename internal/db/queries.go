@@ -769,7 +769,7 @@ func (s *Store) ListAPIKeys(userID int64) ([]APIKeyInfo, error) {
 	rows, err := s.db.Query(
 		`SELECT id, name, created_at, expires_at, last_used_at, credential_type, credential_role,
 		        app_scope, unrestricted, created_by_user_id, external_id
-		 FROM api_keys WHERE user_id = ? AND credential_type = 'personal' ORDER BY created_at DESC`,
+		 FROM api_keys WHERE user_id = ? AND credential_type = 'personal' ORDER BY created_at DESC, id DESC`,
 		userID)
 	if err != nil {
 		return nil, err
@@ -796,7 +796,7 @@ func (s *Store) ListAllAPIKeys() ([]APIKeyAdminInfo, error) {
 		       k.user_id, u.username
 		FROM api_keys k JOIN users u ON u.id = k.user_id
 		WHERE k.credential_type = 'personal'
-		ORDER BY k.created_at DESC`)
+		ORDER BY k.created_at DESC, k.id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -920,7 +920,7 @@ func (s *Store) ListServiceCredentials(userID int64) ([]APIKeyInfo, error) {
 	rows, err := s.db.Query(`SELECT id, name, created_at, expires_at, last_used_at, credential_type,
 		credential_role, app_scope, unrestricted, created_by_user_id, external_id
 		FROM api_keys WHERE user_id = ? AND credential_type IN ('service', 'deploy_token')
-		ORDER BY created_at DESC`, userID)
+		ORDER BY created_at DESC, id DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1555,7 +1555,7 @@ func (s *Store) ListApps(limit, offset int) ([]*App, error) {
 	}
 	return s.queryApps(`
 		SELECT `+appColumns+deploymentSummarySQL+`
-		FROM apps ORDER BY created_at DESC
+		FROM apps ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, limit, offset)
 }
 
@@ -1572,7 +1572,7 @@ func (s *Store) ListAppsLean(limit, offset int) ([]*App, error) {
 	}
 	rows, err := s.db.Query(`
 		SELECT `+appColumnsLean+`
-		FROM apps ORDER BY created_at DESC
+		FROM apps ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, err
@@ -1622,7 +1622,7 @@ func (s *Store) ListAppsInSlugs(slugs []string, limit, offset int) ([]*App, erro
 		SELECT `+appColumns+deploymentSummarySQL+`
 		FROM apps
 		WHERE `+s.d.slugAllowlistClause()+`
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, arg, limit, offset)
 }
 
@@ -1818,7 +1818,7 @@ func (s *Store) ListAppsVisibleToUser(userID int64, limit, offset int) ([]*App, 
 		SELECT `+appColumns+deploymentSummarySQL+`
 		FROM apps
 		WHERE `+appVisibleToUserWhere+`
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, userID, userID, userID, limit, offset)
 }
 
@@ -1832,7 +1832,7 @@ func (s *Store) ListAppsVisibleToUserLean(userID int64, limit, offset int) ([]*A
 		SELECT `+appColumnsLean+`
 		FROM apps
 		WHERE `+appVisibleToUserWhere+`
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, userID, userID, userID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -1884,7 +1884,7 @@ func (s *Store) ListAppsVisibleToUserInSlugs(userID int64, slugs []string, limit
 		FROM apps
 		WHERE (`+appVisibleToUserWhere+`)
 		  AND `+s.d.slugAllowlistClause()+`
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, userID, userID, userID, arg, limit, offset)
 }
 
@@ -1921,7 +1921,7 @@ func (s *Store) ListPublicApps(limit, offset int) ([]*App, error) {
 		SELECT `+appColumns+deploymentSummarySQL+`
 		FROM apps
 		WHERE access = 'public'
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, limit, offset)
 }
 

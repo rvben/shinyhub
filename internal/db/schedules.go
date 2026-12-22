@@ -608,7 +608,7 @@ func (s *Store) ListScheduleRuns(scheduleID int64, limit, offset int) ([]*Schedu
 	rows, err := s.db.Query(`SELECT `+scheduleRunSelectColumns+`
 		FROM schedule_runs r LEFT JOIN schedule_activations a ON a.schedule_run_id = r.id
 		WHERE r.schedule_id = ?
-		ORDER BY r.started_at DESC LIMIT ? OFFSET ?`, scheduleID, limit, offset)
+		ORDER BY r.started_at DESC, r.id DESC LIMIT ? OFFSET ?`, scheduleID, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -878,7 +878,7 @@ func (s *Store) LastSuccessfulRun(scheduleID int64) (*ScheduleRun, error) {
 	row := s.db.QueryRow(`SELECT `+scheduleRunSelectColumns+`
 		FROM schedule_runs r LEFT JOIN schedule_activations a ON a.schedule_run_id = r.id
 		WHERE r.schedule_id = ? AND r.status = 'succeeded'
-		ORDER BY r.started_at DESC LIMIT 1`, scheduleID)
+		ORDER BY r.started_at DESC, r.id DESC LIMIT 1`, scheduleID)
 	return scanScheduleRun(row)
 }
 

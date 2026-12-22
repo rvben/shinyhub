@@ -42,7 +42,7 @@ func (s *Store) ListAppSummaries(limit, offset int) ([]*AppSummary, error) {
 	}
 	rows, err := s.db.Query(`
 		SELECT `+appSummaryColumns+`
-		FROM apps ORDER BY created_at DESC
+		FROM apps ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, err
@@ -70,7 +70,7 @@ func (s *Store) ListAppSummariesVisibleToUser(userID int64, limit, offset int) (
 		SELECT `+appSummaryColumns+`
 		FROM apps
 		WHERE `+appVisibleToUserWhere+`
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, userID, userID, userID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -98,7 +98,7 @@ func (s *Store) ListPublicAppSummaries(limit, offset int) ([]*AppSummary, error)
 		SELECT `+appSummaryColumns+`
 		FROM apps
 		WHERE access = 'public'
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, err

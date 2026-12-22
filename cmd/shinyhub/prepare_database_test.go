@@ -18,7 +18,7 @@ var prepareAt = time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC)
 
 // pendingMigration is a migration whose effect the fixture can undo exactly
 // (it only creates an index), so Migrate genuinely re-applies it.
-const pendingMigration = 88
+const pendingMigration = 118
 
 // pendingStore opens an on-disk SQLite database with every migration applied
 // except pendingMigration, standing in for an upgrade that carries a new one.
