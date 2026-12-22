@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rvben/shinyhub/internal/logstream"
@@ -237,6 +238,9 @@ func (l *LogFile) Close() error {
 // side (LogFile) is open or closed.
 type LogReader struct {
 	path string
+	// snapshot identifies the file the last SnapshotTail read, which is the
+	// file its cursor belongs to.
+	snapshot atomic.Pointer[os.FileInfo]
 }
 
 // LogSource describes one retained replica log on local storage. Replica log
@@ -457,6 +461,7 @@ func (r *LogReader) SnapshotTail(n int) ([]logstream.Record, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	r.snapshot.Store(&info)
 	end := info.Size()
 	if n <= 0 || end == 0 {
 		return nil, end, nil
@@ -538,11 +543,49 @@ const followReadHeadroom = 64 * 1024
 // stays generous rather than tied to DefaultLogMaxSize.
 const maxLogFollowRead = 64 << 20
 
-// FollowFrom sends records written strictly after offset. If rotation replaced
-// the primary with a shorter file, the cursor resets to the new file's start so
-// the follower continues instead of seeking forever beyond EOF.
+// FollowFrom sends records written strictly after offset. It keeps the file it
+// is reading open, so when a rotation renames that file away the rest of it is
+// still delivered before the follower continues at the start of its successor.
+// GapBefore marks a record that follows output the follower could not read: the
+// file was truncated, or more than one rotation happened between two polls.
 func (r *LogReader) FollowFrom(ctx context.Context, offset int64, records chan<- logstream.Record) {
 	gapBeforeNext := false
+
+	// drain sends everything f holds beyond offset. It reports whether f was
+	// read to the end and whether the follower should go on.
+	drain := func(f *os.File) (complete, ok bool) {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return false, true
+		}
+		// Size the read to what is available now, so one poll keeps up
+		// whatever the configured per-app log size cap is.
+		limit := int64(maxLogFollowRead)
+		if info, err := f.Stat(); err == nil {
+			limit = max(info.Size()-offset, 0) + followReadHeadroom
+		}
+		data, err := io.ReadAll(io.LimitReader(f, limit))
+		if err != nil {
+			return false, true
+		}
+		for _, record := range logstream.RecordsFromBytes(data, offset) {
+			record.GapBefore = gapBeforeNext
+			select {
+			case records <- record:
+				offset = record.EndOffset
+				gapBeforeNext = false
+			case <-ctx.Done():
+				return false, false
+			}
+		}
+		return int64(len(data)) < limit, true
+	}
+
+	var cur *os.File
+	defer func() {
+		if cur != nil {
+			cur.Close()
+		}
+	}()
 
 	// A single Ticker reused across iterations avoids the per-iteration timer
 	// allocation (and goroutine) that time.After would leak over a long-lived
@@ -557,44 +600,86 @@ func (r *LogReader) FollowFrom(ctx context.Context, offset int64, records chan<-
 		case <-ticker.C:
 		}
 
-		f, err := os.Open(r.path)
-		if err != nil {
-			continue
+		// Look up the primary before reading the held file. Once the path names
+		// another file the held one gets no more writes, so the read below is
+		// its last. A missing path is a rotation in progress: keep reading the
+		// held file, which is still the live one.
+		next, nextInfo := openLogForFollow(r.path)
+		if cur == nil {
+			if next == nil {
+				continue
+			}
+			snapshot := r.snapshot.Load()
+			if snapshot == nil || os.SameFile(*snapshot, nextInfo) {
+				cur, next = next, nil
+				if nextInfo.Size() < offset {
+					offset = 0
+					gapBeforeNext = true
+				}
+			} else if backup, info := openLogForFollow(r.path + ".1"); backup != nil && os.SameFile(*snapshot, info) {
+				// The file the cursor belongs to was rotated away since the
+				// snapshot: finish it before going on with its successor.
+				cur = backup
+			} else {
+				if backup != nil {
+					backup.Close()
+				}
+				cur, next = next, nil
+				offset = 0
+				gapBeforeNext = true
+			}
 		}
-		info, statErr := f.Stat()
-		if statErr == nil && info.Size() < offset {
+
+		skipped := false
+		if next != nil {
+			curInfo, err := cur.Stat()
+			if err == nil && os.SameFile(curInfo, nextInfo) {
+				next.Close()
+				next = nil
+				if curInfo.Size() < offset {
+					offset = 0
+					gapBeforeNext = true
+				}
+			} else {
+				// One rotation leaves the held file as the backup. Anything
+				// else there means a whole file came and went unread. Look
+				// before the read below, which can take as long as the
+				// receiver does: a rotation in that time loses nothing,
+				// because both files are open.
+				backup, statErr := os.Stat(r.path + ".1")
+				skipped = err != nil || statErr != nil || !os.SameFile(curInfo, backup)
+			}
+		}
+		complete, ok := drain(cur)
+		if ok && next != nil {
+			if !complete || skipped {
+				gapBeforeNext = true
+			}
+			cur.Close()
+			cur, next = next, nil
 			offset = 0
-			gapBeforeNext = true
+			_, ok = drain(cur)
 		}
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			f.Close()
-			continue
-		}
-		// Size the read to what the stat just measured as available, so this
-		// poll keeps up regardless of the configured per-app log size cap.
-		// The stat result falls back to maxLogFollowRead on a Stat error.
-		limit := int64(maxLogFollowRead)
-		if statErr == nil {
-			if avail := info.Size() - offset; avail >= 0 {
-				limit = avail + followReadHeadroom
+		if !ok {
+			if next != nil {
+				next.Close()
 			}
-		}
-		data, readErr := io.ReadAll(io.LimitReader(f, limit))
-		f.Close()
-		if readErr != nil || len(data) == 0 {
-			continue
-		}
-		for _, record := range logstream.RecordsFromBytes(data, offset) {
-			if gapBeforeNext {
-				record.GapBefore = true
-				gapBeforeNext = false
-			}
-			select {
-			case records <- record:
-				offset = record.EndOffset
-			case <-ctx.Done():
-				return
-			}
+			return
 		}
 	}
+}
+
+// openLogForFollow opens the log at path together with its identity, or
+// returns nil when either is unavailable.
+func openLogForFollow(path string) (*os.File, os.FileInfo) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil
+	}
+	return f, info
 }

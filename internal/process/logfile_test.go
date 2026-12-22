@@ -503,3 +503,204 @@ func BenchmarkSnapshotTail(b *testing.B) {
 		})
 	}
 }
+
+// followAll collects followed records until stop is written or time runs out.
+func followAll(t *testing.T, ch <-chan logstream.Record, stop string) []logstream.Record {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	var got []logstream.Record
+	for {
+		select {
+		case record := <-ch:
+			got = append(got, record)
+			if record.Line == stop {
+				return got
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for %q; got %d records", stop, len(got))
+		}
+	}
+}
+
+// Output written between the follower's last read and a rotation sits in the
+// file that was renamed away. It must be delivered, in order, before the new
+// file's output, whichever of the two files is larger.
+func TestLogReaderFollowFromDeliversTheTailOfARotatedFile(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after int
+	}{{"new file shorter", 1}, {"new file longer", 20}} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "app.log")
+			lf, err := OpenLogFile(path, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lf.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ch := make(chan logstream.Record, 100)
+			go NewLogReader(path).FollowFrom(ctx, 0, ch)
+			write := func(line string) {
+				if _, err := lf.Write([]byte(line + "\n")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("first line of the old file")
+			got := followAll(t, ch, "first line of the old file")
+
+			want := []string{"first line of the old file", "unread one", "unread two"}
+			write("unread one")
+			write("unread two")
+			lf.mu.Lock()
+			lf.rotate()
+			lf.mu.Unlock()
+			for i := range tc.after {
+				want = append(want, fmt.Sprintf("new file line %d", i))
+				write(want[len(want)-1])
+			}
+			got = append(got, followAll(t, ch, want[len(want)-1])...)
+			if len(got) != len(want) {
+				t.Fatalf("got %+v, want lines %q", got, want)
+			}
+			for i, record := range got {
+				if record.Line != want[i] || record.GapBefore {
+					t.Fatalf("record %d = %+v, want %q without a gap", i, record, want[i])
+				}
+			}
+		})
+	}
+}
+
+// Two rotations between reads discard a whole file: only one backup is kept.
+// The follower reports that loss instead of joining the pieces silently.
+func TestLogReaderFollowFromReportsAFileLostToTwoRotations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	lf, err := OpenLogFile(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := make(chan logstream.Record, 100)
+	go NewLogReader(path).FollowFrom(ctx, 0, ch)
+	if _, err := lf.Write([]byte("read\n")); err != nil {
+		t.Fatal(err)
+	}
+	followAll(t, ch, "read")
+
+	for _, line := range []string{"kept by the open handle", "lost", "newest output, longer than the first file was"} {
+		if _, err := lf.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(line, "newest") {
+			break
+		}
+		lf.mu.Lock()
+		lf.rotate()
+		lf.mu.Unlock()
+	}
+	got := followAll(t, ch, "newest output, longer than the first file was")
+	if len(got) != 2 || got[0].Line != "kept by the open handle" || got[0].GapBefore || !got[1].GapBefore {
+		t.Fatalf("records = %+v", got)
+	}
+}
+
+// A rotation can fall between the snapshot and the follower's first look. The
+// cursor belongs to the file that was renamed away, so its unread end comes
+// first and nothing is reported missing.
+func TestLogReaderFollowFromFinishesTheFileOfTheSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		rotations int
+		want      []string
+		gap       bool
+	}{
+		{"one rotation", 1, []string{"after the snapshot", "successor 0, longer than everything written before it"}, false},
+		{"file already gone", 2, []string{"successor 1, longer than everything written before it"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "app.log")
+			lf, err := OpenLogFile(path, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lf.Close()
+			write := func(line string) {
+				if _, err := lf.Write([]byte(line + "\n")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("before")
+			reader := NewLogReader(path)
+			_, cursor, err := reader.SnapshotTail(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write("after the snapshot")
+			for i := range tc.rotations {
+				lf.mu.Lock()
+				lf.rotate()
+				lf.mu.Unlock()
+				write(fmt.Sprintf("successor %d, longer than everything written before it", i))
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ch := make(chan logstream.Record, 100)
+			go reader.FollowFrom(ctx, cursor, ch)
+			got := followAll(t, ch, tc.want[len(tc.want)-1])
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %+v, want lines %q", got, tc.want)
+			}
+			for i, record := range got {
+				if record.Line != tc.want[i] || record.GapBefore != (tc.gap && i == 0) {
+					t.Fatalf("record %d = %+v, want %q", i, record, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// A slow receiver can hold the follower up for longer than a rotation takes.
+// The follower already has both files open by then, so nothing is lost.
+func TestLogReaderFollowFromReportsNoGapForARotationWhileItSends(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	lf, err := OpenLogFile(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	reader := NewLogReader(path)
+	_, cursor, err := reader.SnapshotTail(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(lines string) {
+		if _, err := lf.Write([]byte(lines)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rotate := func() {
+		lf.mu.Lock()
+		defer lf.mu.Unlock()
+		lf.rotate()
+	}
+	write("one\ntwo\n")
+	rotate()
+	write("three\n")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := make(chan logstream.Record)
+	go reader.FollowFrom(ctx, cursor, ch)
+	got := followAll(t, ch, "one")
+	rotate()
+	write("four\n")
+	got = append(got, followAll(t, ch, "four")...)
+	for i, want := range []string{"one", "two", "three", "four"} {
+		if i >= len(got) || got[i].Line != want || got[i].GapBefore {
+			t.Fatalf("records = %+v, want one to four without a gap", got)
+		}
+	}
+}
