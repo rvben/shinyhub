@@ -2859,9 +2859,9 @@ func TestAuditDetailErrorIsFlaggedNotOrdinary(t *testing.T) {
 // using the CLI.
 //
 // index.html must carry the input and warning elements; app.js must read
-// app.min_warm_replicas when populating the tab and include min_warm_replicas in
-// the PATCH body sent by the hibernate save handler. If either side renames or
-// drops these identifiers the knob silently stops working.
+// app.min_warm_replicas when populating the tab and send an edited
+// min_warm_replicas in the PATCH body of the hibernate save handler. If either
+// side renames or drops these identifiers the knob silently stops working.
 func TestMinWarmReplicasUIContract(t *testing.T) {
 	assertContains(t, "index.html", `id="min-warm-replicas"`,
 		"index.html must keep #min-warm-replicas so the keep-warm number input is reachable via getElementById")
@@ -2870,7 +2870,7 @@ func TestMinWarmReplicasUIContract(t *testing.T) {
 	assertContains(t, "app.js", "app.min_warm_replicas",
 		"populateGeneralTab must read app.min_warm_replicas to seed the keep-warm input from PATCH /api/apps/:slug")
 	assertContains(t, "app.js", "min_warm_replicas",
-		"saveHibernateSettings must include min_warm_replicas in its PATCH body so the keep-warm floor is persisted")
+		"saveHibernateSettings must send an edited min_warm_replicas in its PATCH body so the keep-warm floor is persisted")
 }
 
 // TestKebabMenusAreWired guards both "⋯" menus. The dashboard CARD kebab and the

@@ -68,7 +68,7 @@ function harness(name,{request,detailApp,handleUnauthorized=async()=>{},confirm=
   const discard=doc.createElement('button');button.after(discard);
   const rec={btn:button,discard,dirtyEl:doc.getElementById(`${name}-dirty`),els:ids[name].map(id=>doc.getElementById(id))};
   const calls=[],confirmations=[],timers=[];
-  const scope={document:doc,directSettings,readDirectSetting,readAutoscaleForm,scalingSettingsSnapshot,scalingSettingsPatch,refreshDirectSetting,
+  const scope={document:doc,directSettings,readDirectSetting,readAutoscaleForm,scalingSettingsSnapshot,scalingSettingsPatch,refreshDirectSetting,populateDirectSetting,
     window:{setTimeout:(run,ms)=>timers.push({run,ms}),confirm:message=>{confirmations.push(message);return confirm(message);}},
     setError:(el,message)=>{el.textContent=message;el.hidden=!message;},setHidden:(el,hidden)=>{el.hidden=hidden;},
     currentIsolationChoice:()=>doc.getElementById('worker-isolation').value||'multiplex',
@@ -321,4 +321,43 @@ test('post-save detail refresh respects a replaced settings context for the same
   const run=new Function('document','api','markConfigurationBehaviorStale','refreshFleetSurfaces','applyConfigurationContext','updateWorkerCapacity',`let detailApp={slug:'test',id:1},detailLastEnvelope={};${refresh};return refreshDetailFleetState;`)(doc,()=>pending.promise,()=>paints++,()=>paints++,()=>paints++,()=>paints++);
   const result=run('test',()=>active);active=false;pending.resolve(response({app:{...initial,worker_isolation:'grouped'}}));await result;
   assert.equal(paints,0);
+});
+
+// Two people can have the same page open. Saving one hibernation setting must
+// not write back the other as it was when this page loaded.
+test('hibernation save sends only the settings that were edited', async () => {
+  const bodies = h => h.calls.filter(call => call.options?.method === 'PATCH').map(call => JSON.parse(call.options.body));
+
+  const warm = harness('hibernate');
+  warm.edit('min-warm-replicas', '1');
+  await warm.save();
+  assert.deepEqual(bodies(warm), [{min_warm_replicas: 1}]);
+
+  const idle = harness('hibernate');
+  idle.doc.getElementById('hibernate-custom-minutes-mode').value = 'custom';
+  idle.edit('hibernate-custom-minutes', '45');
+  await idle.save();
+  assert.deepEqual(bodies(idle), [{hibernate_timeout_minutes: 45}]);
+  idle.edit('min-warm-replicas', '2');
+  await idle.save();
+  assert.deepEqual(bodies(idle)[1], {min_warm_replicas: 2}, 'a saved value becomes the new baseline');
+
+  const mode = harness('hibernate');
+  mode.edit('hibernate-custom-minutes-mode', 'off');
+  await mode.save();
+  assert.deepEqual(bodies(mode), [{hibernate_timeout_minutes: 0}]);
+
+  const none = harness('hibernate');
+  await none.save();
+  assert.deepEqual(bodies(none), []);
+});
+
+test('hibernation save shows a value someone else changed meanwhile', async () => {
+  const h = harness('hibernate', {request: () => response({app: {min_warm_replicas: 1, hibernate_timeout_minutes: 90}})});
+  h.edit('min-warm-replicas', '1');
+  await h.save();
+  assert.equal(h.doc.getElementById('hibernate-custom-minutes-mode').value, 'custom');
+  assert.equal(h.doc.getElementById('hibernate-custom-minutes').value, '90');
+  assert.equal(h.dirty(), false);
+  assert.equal(h.doc.getElementById('hibernate-custom-minutes').disabled, false);
 });

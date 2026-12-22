@@ -2819,6 +2819,17 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!rec || rec.baseline === null) return false;
     return rec.baseline !== sectionSnapshot(rec);
   }
+  function settingEdited(name, id) {
+    const rec = settingsSections[name];
+    const index = rec.els.findIndex(el => el.id === id);
+    return rec.els[index].value !== rec.originals[index].value;
+  }
+  // A direct setting's number only counts while its mode is custom; in the
+  // other modes it is a display value.
+  function directSettingEdited(name, id) {
+    return settingEdited(name, `${id}-mode`)
+      || (document.getElementById(`${id}-mode`).value === 'custom' && settingEdited(name, id));
+  }
   function recomputeDirty(name) {
     const rec = settingsSections[name];
     if (!rec) return;
@@ -3669,14 +3680,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setHidden(statusEl, true);
     let desired;
     try {
-      const read = (id, key) => {
-        const rec = settingsSections.resources;
-        const index = rec.els.findIndex(el => el.id === id);
-        const modeIndex = rec.els.findIndex(el => el.id === `${id}-mode`);
-        const mode = rec.els[modeIndex].value;
-        const unchanged = mode === rec.originals[modeIndex].value && (mode !== 'custom' || rec.els[index].value === rec.originals[index].value);
-        return unchanged ? originalResourceSettings[key] : readDirectSetting(document, id);
-      };
+      const read = (id, key) => directSettingEdited('resources', id) ? readDirectSetting(document, id) : originalResourceSettings[key];
       desired = {
         memory_limit_mb: read('resources-memory', 'memory_limit_mb'),
         cpu_quota_percent: read('resources-cpu', 'cpu_quota_percent'),
@@ -3849,20 +3853,24 @@ document.addEventListener('DOMContentLoaded', () => {
     setError(errEl, '');
     setHidden(statusEl, true);
 
-    let payload;
-    try { payload = { hibernate_timeout_minutes: readDirectSetting(document, 'hibernate-custom-minutes') }; }
-    catch (error) { if (error.fieldId) document.getElementById(error.fieldId)?.setAttribute('aria-invalid', 'true'); setError(errEl, error.message); return; }
-
-    // Always include min_warm_replicas so the keep-warm floor is persisted
-    // alongside any hibernation-mode change.
-    const minWarmRaw = document.getElementById('min-warm-replicas').value.trim();
-    const minWarm = /^\d+$/.test(minWarmRaw) ? Number(minWarmRaw) : NaN;
-    if (!Number.isFinite(minWarm) || minWarm < 0 || minWarm > 1000) {
-      document.getElementById('min-warm-replicas').setAttribute('aria-invalid', 'true');
-      setError(errEl, 'Keep warm must be a whole number between 0 and 1000.');
-      return;
+    // Send only what was edited here, so a setting that someone else changed
+    // since this page loaded is not written back.
+    const payload = {};
+    if (directSettingEdited('hibernate', 'hibernate-custom-minutes')) {
+      try { payload.hibernate_timeout_minutes = readDirectSetting(document, 'hibernate-custom-minutes'); }
+      catch (error) { if (error.fieldId) document.getElementById(error.fieldId)?.setAttribute('aria-invalid', 'true'); setError(errEl, error.message); return; }
     }
-    payload.min_warm_replicas = Number(minWarm);
+    if (settingEdited('hibernate', 'min-warm-replicas')) {
+      const minWarmRaw = document.getElementById('min-warm-replicas').value.trim();
+      const minWarm = /^\d+$/.test(minWarmRaw) ? Number(minWarmRaw) : NaN;
+      if (!Number.isFinite(minWarm) || minWarm > 1000) {
+        document.getElementById('min-warm-replicas').setAttribute('aria-invalid', 'true');
+        setError(errEl, 'Keep warm must be a whole number between 0 and 1000.');
+        return;
+      }
+      payload.min_warm_replicas = minWarm;
+    }
+    if (Object.keys(payload).length === 0) { snapshotSettingsSection('hibernate'); return; }
 
     statusEl.textContent = 'Saving hibernation…';
     setHidden(statusEl, false);
@@ -3890,7 +3898,17 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    const result = await resp.json().catch(() => null);
     if (!current()) return;
+    // Adopt both returned values: the untouched one may have changed elsewhere.
+    const saved = result?.app;
+    if (Number.isInteger(saved?.min_warm_replicas)) {
+      const rec = settingsSections.hibernate;
+      document.getElementById('min-warm-replicas').value = saved.min_warm_replicas;
+      populateDirectSetting(document, 'hibernate-custom-minutes', saved.hibernate_timeout_minutes ?? null, !rec.btn.hidden);
+      // Preserve the shared save lock until saveSettingsSection releases it.
+      if (rec.saving) for (const id of ['hibernate-custom-minutes', 'hibernate-custom-minutes-mode']) document.getElementById(id).disabled = true;
+    }
     statusEl.textContent = 'Hibernation settings saved.';
     setHidden(statusEl, false);
     snapshotSettingsSection('hibernate');
