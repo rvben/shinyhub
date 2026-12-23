@@ -586,20 +586,31 @@ func TestElasticWarmSpare_RetryCannotCrossPoolGeneration(t *testing.T) {
 
 	unexpected := make(chan int, 1)
 	prx.SetSpawnFunc(func(_ string, replacement int) { unexpected <- replacement })
+	replaced := make(chan struct{})
 	spawner := &lifecycle.ElasticSpawner{
 		CanMutate:           lifecycle.AlwaysOwner,
 		AcquireAppOperation: lifecycle.NoAppOperationFence,
 		Store:               store, Proxy: prx,
-		WarmRetryDelay: func(int) time.Duration { return 15 * time.Millisecond },
+		// A deploy/stop invalidates the pool while the retry is pending. Reusing
+		// the slug for a fresh pool must not let stale delayed work provision into
+		// that new generation while its bundle may still be preparing. The delay
+		// is asked for once the retry belongs to the old pool and before its timer
+		// starts, so replacing the pool here always precedes the retry.
+		WarmRetryDelay: func(int) time.Duration {
+			prx.Deregister("missing")
+			prx.SetPoolMode("missing", config.IsolationPerSession, 1, 2)
+			prx.SetPoolWarmSpares("missing", 1)
+			close(replaced)
+			return time.Millisecond
+		},
 	}
 	reserveDirectSpawn(t, prx, "missing", slotID)
 	spawner.Spawn("missing", slotID)
-	// A deploy/stop invalidates the pool after the retry was scheduled. Reusing
-	// the slug for a fresh pool must not let stale delayed work provision into
-	// that new generation while its bundle may still be preparing.
-	prx.Deregister("missing")
-	prx.SetPoolMode("missing", config.IsolationPerSession, 1, 2)
-	prx.SetPoolWarmSpares("missing", 1)
+	select {
+	case <-replaced:
+	default:
+		t.Fatal("the failed warm spare scheduled no retry")
+	}
 
 	select {
 	case replacement := <-unexpected:
