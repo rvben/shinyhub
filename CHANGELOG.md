@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.27.4](https://github.com/rvben/shinyhub/compare/v0.27.3...v0.27.4) - 2026-12-24
+
+### Added
+
+- **schedules**: let an app start during a keep_serving data refresh ([da068c9](https://github.com/rvben/shinyhub/commit/da068c970d4b84e65b1049e0492517489ce61e6d))
+
+### Fixed
+
+- **schedules**: use the current timeout when a deploy-triggered job is retried ([470106f](https://github.com/rvben/shinyhub/commit/470106f9eb8a5ce35b3e3142a95787e825332340))
+- **schedules**: rerun a deploy-triggered job that another deployment overtook ([1a0fdb2](https://github.com/rvben/shinyhub/commit/1a0fdb24fd1e742042d9955cfedbe4647fec46bf))
+- **schedules**: rerun a producer whose publication may have been replaced ([b4fd692](https://github.com/rvben/shinyhub/commit/b4fd6926871e4b5cbfcda605b5df6e4fbc902d40))
+- **proxy**: answer only page loads with the deploying page ([136b952](https://github.com/rvben/shinyhub/commit/136b9529d2552efbb4decda73fa2c918d3737f3c))
+- **proxy**: keep refusing a failed app when its status cannot be read ([92afe16](https://github.com/rvben/shinyhub/commit/92afe16cef614711779c347abfbd49f9bc86f4c1))
+- **proxy**: say when an app waits for a data refresh, and keep waiting ([3da5718](https://github.com/rvben/shinyhub/commit/3da5718bf1099239fdd7769f2105c6115fed71d6))
+
 ## [0.27.3](https://github.com/rvben/shinyhub/compare/v0.27.2...v0.27.3) - 2026-12-22
 
 ### Upgrade notes
