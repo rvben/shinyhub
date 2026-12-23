@@ -374,7 +374,7 @@ func testInterruptedQuarantine(t *testing.T, redeploy bool) {
 		})
 	watcher.SetOperationInFlight(srv.DeployInFlight)
 	watcher.SetTryAppOperation(srv.TryAcquireAppOperation)
-	watcher.SetConsumerBootGate(srv.jobs.AcquireCompatibleConsumerBootGate)
+	watcher.SetConsumerBootGate(srv.jobs.AcquireServingConsumerBootGate)
 	watcher.RunOnce()
 	if release, err := srv.jobs.AcquireCompatibleConsumerBootGate(app.ID); !errors.Is(err, jobs.ErrAppCompatibilityQuarantined) {
 		if release != nil {

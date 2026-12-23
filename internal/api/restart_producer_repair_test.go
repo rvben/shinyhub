@@ -118,7 +118,7 @@ func TestProducerRepairSurvivesDatabaseAndServerRestart(t *testing.T) {
 				}
 				srv.SetJobs(jm, nil)
 				watcher := lifecycle.NewStandalone(lifecycle.Config{DefaultWorkerIsolation: "grouped"}, mgr, prx, s, nil)
-				watcher.SetConsumerBootGate(jm.AcquireCompatibleConsumerBootGate)
+				watcher.SetConsumerBootGate(jm.AcquireServingConsumerBootGate)
 				watcher.SetTryAppOperation(srv.TryAcquireAppOperation)
 				prx.SetWakeTrigger(watcher.WakeTrigger)
 				prx.SetAppStatusLookup(func(slug string) (string, string) {
@@ -131,7 +131,7 @@ func TestProducerRepairSurvivesDatabaseAndServerRestart(t *testing.T) {
 				prx.SetPoolSize(slug, app.Replicas)
 				prx.SetPoolAppID(slug, app.ID)
 				prx.SetPoolMode(slug, config.IsolationGrouped, 4, 4)
-				spawner := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, Store: s, Manager: mgr, Proxy: prx, RuntimeCfg: cfg.Runtime, AcquireConsumerBootGate: jm.AcquireCompatibleConsumerBootGate, AcquireAppOperation: srv.AcquireAppOperation}
+				spawner := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, Store: s, Manager: mgr, Proxy: prx, RuntimeCfg: cfg.Runtime, AcquireConsumerBootGate: jm.AcquireServingConsumerBootGate, AcquireAppOperation: srv.AcquireAppOperation}
 				prx.SetSpawnFunc(spawner.Spawn)
 				prx.SetTerminateFunc(spawner.Terminate)
 				closed := false

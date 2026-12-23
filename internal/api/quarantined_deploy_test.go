@@ -159,7 +159,7 @@ deploy_trigger = "bundle_change"
 		return deploy.RunReplica(p, index)
 	}
 	watcher := lifecycle.NewStandalone(lifecycle.Config{DefaultWorkerIsolation: "multiplex"}, srv.manager, srv.proxy, store, boot)
-	watcher.SetConsumerBootGate(srv.jobs.AcquireCompatibleConsumerBootGate)
+	watcher.SetConsumerBootGate(srv.jobs.AcquireServingConsumerBootGate)
 	watcher.SetTryAppOperation(srv.TryAcquireAppOperation)
 	srv.proxy.SetAppStatusLookup(func(slug string) (string, string) {
 		fresh, err := store.GetAppBySlug(slug)

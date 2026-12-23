@@ -22,6 +22,7 @@ import (
 	"github.com/rvben/shinyhub/internal/lifecycle"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/proxy"
+	"github.com/rvben/shinyhub/internal/schedulespec"
 )
 
 // recordingRuntime is a process.Runtime that records Start invocations and
@@ -438,6 +439,104 @@ func TestElasticWarmSpare_FreezesThenResumesOnDemand(t *testing.T) {
 	rt.mu.Unlock()
 	if suspendCalls != 1 || resumeCalls != 1 {
 		t.Fatalf("snapshot calls suspend/resume = %d/%d, want 1/1", suspendCalls, resumeCalls)
+	}
+}
+
+// A frozen spare of the serving deployment is resumed during a data refresh
+// that keeps the previous publication intact, and during no other.
+func TestElasticWarmSpare_ResumesDuringKeepServingRefresh(t *testing.T) {
+	for policy, want := range map[string]bool{schedulespec.OnFailureKeepServing: true, schedulespec.OnFailureQuarantine: false} {
+		t.Run(policy, func(t *testing.T) {
+			const slug = "warm-refresh"
+			store := mustOpenStore(t)
+			app := mustCreateElasticApp(t, store, slug)
+			dep, err := store.BeginDeployment(app.ID, "v0.0.1", mustMinimalBundle(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetDeploymentDigest(dep.ID, "sha256:v1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.PromoteDeployment(dep.ID); err != nil {
+				t.Fatal(err)
+			}
+			backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			t.Cleanup(backend.Close)
+			rt := &recordingRuntime{suspendFreed: true, exitOnSignal: true, endpointURL: backend.URL}
+			t.Cleanup(rt.closeExits)
+			mgr := process.NewManager(t.TempDir(), rt)
+			prx := proxy.New()
+			prx.SetPoolAppID(slug, app.ID)
+			prx.SetPoolMode(slug, config.IsolationPerSession, 1, 3)
+			prx.SetPoolWarmSpares(slug, 1)
+			prx.SetSpawnFunc(func(string, int) {})
+			prx.ReconcileElasticWarmSpares(slug)
+			spawner := &lifecycle.ElasticSpawner{
+				CanMutate: lifecycle.AlwaysOwner, AcquireAppOperation: lifecycle.NoAppOperationFence,
+				Store: store, Manager: mgr, Proxy: prx,
+				RuntimeCfg: config.RuntimeConfig{Mode: "native"}, HealthCheck: noopHealthCheck,
+			}
+			reserveDirectSpawn(t, prx, slug, 0)
+			spawner.Spawn(slug, 0)
+			if snap, _ := prx.ElasticWorkersSnapshot(slug); len(snap.Workers) != 1 || snap.Workers[0].Status != "suspended" {
+				t.Fatalf("workers = %+v, want one suspended spare", snap.Workers)
+			}
+
+			// The recording runtime cannot start workers of an app with a producer
+			// schedule, so the schedule arrives once the spare is frozen.
+			schedule, err := store.CreateSchedule(db.CreateScheduleParams{
+				AppID: app.ID, Name: "refresh", CronExpr: "0 5 * * *", CommandJSON: `["producer"]`, Enabled: true,
+				TimeoutSeconds: 60, OverlapPolicy: "concurrent", MissedPolicy: "skip",
+				DeployTrigger: schedulespec.DeployTriggerFirstDeploy, OnSuccess: "none", OnFailure: policy, RollFallback: "defer",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			canonical, fingerprint, err := schedulespec.ProducerIdentity(`["producer"]`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refresh := func() int64 {
+				t.Helper()
+				id, err := store.InsertScheduleRun(db.InsertScheduleRunParams{
+					ScheduleID: schedule, DeploymentID: &dep.ID, Status: "running", Trigger: "schedule", StartedAt: time.Now(),
+					AppVersion: dep.Version, ContentDigest: "sha256:v1", OnFailure: policy,
+					ProducerFingerprint: fingerprint, ProducerCommandJSON: canonical, PublishesData: true,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			exitCode := 0
+			if _, err := store.CompleteScheduleRun(db.CompleteScheduleRunParams{
+				RunID: refresh(), Status: "succeeded", ExitCode: &exitCode, FinishedAt: time.Now(), DataWriteAttempted: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			refresh()
+			resumed := make(chan struct{})
+			prx.SetResumeFunc(func(slug string, slotID int) {
+				defer close(resumed)
+				spawner.Resume(slug, slotID)
+			})
+			ctx, leave := context.WithCancel(t.Context())
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				prx.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", "/app/"+slug+"/", nil))
+			}()
+			defer func() { leave(); <-served }()
+			select {
+			case <-resumed:
+			case <-time.After(15 * time.Second):
+				t.Fatal("the visit did not finish resuming the spare")
+			}
+			if got := mgr.HasRunning(slug); got != want {
+				t.Errorf("spare runs during the refresh = %v, want %v", got, want)
+			}
+		})
 	}
 }
 

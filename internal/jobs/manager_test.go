@@ -232,6 +232,12 @@ func (f *fakeStore) AppCompatibilityQuarantined(appID int64) (bool, error) {
 func (f *fakeStore) AppCompatibilityQuarantinedExceptRun(appID, runID int64) (bool, error) {
 	return f.quarantined, nil
 }
+func (f *fakeStore) ServingStartQuarantined(appID int64) (bool, error) {
+	return f.quarantined, nil
+}
+func (f *fakeStore) ScheduleRunAllowsStarts(runID int64) (bool, error) {
+	return false, nil
+}
 func (f *fakeStore) ScheduleProducerRepairRequired(scheduleID int64) (bool, error) {
 	return f.repairRequired, nil
 }

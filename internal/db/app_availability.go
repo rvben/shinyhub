@@ -95,7 +95,7 @@ const availabilityColumns = `slug, availability, operator_stopped, status,
      AND latest.status = 'succeeded' AND latest.serving_activation_id IS NULL
      ORDER BY latest.id DESC LIMIT 1), 0),
  CASE WHEN (` + appCompatibilityFailuresSQL + `) THEN 1 ELSE 0 END,
- CASE WHEN (` + appCompatibilityBlockersSQL + `) THEN 1 ELSE 0 END,
+ CASE WHEN (` + servingStartBlockersSQL + `) THEN 1 ELSE 0 END,
  ` + appDataRefreshSQL
 
 func scanAppAvailability(row scanner) (*AppAvailability, error) {

@@ -195,7 +195,7 @@ func (s *ElasticSpawner) spawnFenced(slug string, slotID int) {
 		s.releaseReservation(slug, slotID)
 		return
 	}
-	if quarantined, qerr := s.Store.AppCompatibilityQuarantined(app.ID); qerr != nil || quarantined {
+	if quarantined, qerr := s.Store.ServingStartQuarantined(app.ID); qerr != nil || quarantined {
 		if qerr != nil {
 			slog.Error("elastic spawn: compatibility quarantine unavailable", "slug", slug, "slotID", slotID, "err", qerr)
 		}
@@ -222,7 +222,7 @@ func (s *ElasticSpawner) spawnFenced(slug string, slotID int) {
 		s.releaseReservation(slug, slotID)
 		return
 	}
-	if quarantined, qerr := s.Store.AppCompatibilityQuarantined(app.ID); qerr != nil || quarantined {
+	if quarantined, qerr := s.Store.ServingStartQuarantined(app.ID); qerr != nil || quarantined {
 		s.releaseReservation(slug, slotID)
 		return
 	}
@@ -805,7 +805,7 @@ func (s *ElasticSpawner) resumeFenced(slug string, slotID int) {
 		s.Terminate(slug, slotID)
 		return
 	}
-	if quarantined, quarantineErr := s.Store.AppCompatibilityQuarantined(app.ID); quarantineErr != nil || quarantined {
+	if quarantined, quarantineErr := s.Store.ServingStartQuarantined(app.ID); quarantineErr != nil || quarantined {
 		slog.Warn("elastic warm spare: compatibility quarantine during resume", "slug", slug, "slotID", slotID, "err", quarantineErr)
 		s.Terminate(slug, slotID)
 		return

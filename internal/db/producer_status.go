@@ -11,8 +11,8 @@ import (
 )
 
 // Deployment barriers and failed writes invalidate existing consumers. A healthy
-// running publisher only fences new consumer boots, which must wait to load a
-// complete publication.
+// running publisher only fences new consumer boots, which must load a complete
+// publication: they wait for the run, unless runAllowsStartsSQL holds for it.
 const appCompatibilityFailuresSQL = `EXISTS (
  SELECT 1 FROM deployments failed WHERE failed.app_id = apps.id AND ` + deploymentRepairConditionSQL + `
 ) OR EXISTS (
@@ -21,15 +21,41 @@ const appCompatibilityFailuresSQL = `EXISTS (
 )`
 
 // All durable compatibility blockers must clear before consumers may return.
-const appCompatibilityBlockersSQL = appCompatibilityFailuresSQL + ` OR ` + dataRefreshBlocksStartSQL
-
-// dataRefreshBlocksStartSQL holds for an apps row whose consumers may not start
-// because a data-publishing run is running, which includes one still queued for
-// its turn to write.
-const dataRefreshBlocksStartSQL = `EXISTS (
+const appCompatibilityBlockersSQL = appCompatibilityFailuresSQL + ` OR EXISTS (
  SELECT 1 FROM schedule_runs r JOIN app_schedules sc ON sc.id = r.schedule_id
  WHERE sc.app_id = apps.id AND r.publishes_data = 1 AND r.status = 'running'
 )`
+
+// runAllowsStartsSQL holds for a schedule_runs row r of an apps row while whose
+// run the serving deployment may still start consumers. A consumer that starts
+// then loads what one started just before the run would have loaded, which takes
+// all of the following:
+//   - the schedule replaces its output atomically (on_failure = keep_serving), so
+//     a half-written publication is never visible;
+//   - the run was not started by a deployment, whose data belongs to new code;
+//   - the run executes the serving deployment, so its result fits that code;
+//   - the schedule has published before, so there is an earlier publication.
+//
+// It is a CASE because a NULL deployment on either side must read as "no".
+const runAllowsStartsSQL = `(CASE WHEN r.on_failure = 'keep_serving'
+ AND r.trigger <> 'deploy' AND r.deploy_obligation_id IS NULL
+ AND r.deployment_id = apps.active_deployment_id
+ AND EXISTS (SELECT 1 FROM schedule_producer_state published WHERE published.schedule_id = r.schedule_id)
+ THEN 1 ELSE 0 END = 1)`
+
+// dataRefreshBlocksStartSQL holds for an apps row whose serving deployment may
+// not start consumers because a data-publishing run is running, which includes
+// one still queued for its turn to write.
+const dataRefreshBlocksStartSQL = `EXISTS (
+ SELECT 1 FROM schedule_runs r JOIN app_schedules sc ON sc.id = r.schedule_id
+ WHERE sc.app_id = apps.id AND r.publishes_data = 1 AND r.status = 'running'
+ AND NOT ` + runAllowsStartsSQL + `
+)`
+
+// servingStartBlockersSQL is appCompatibilityBlockersSQL for starting another
+// consumer of the deployment that is already serving. Anything that changes the
+// app's code or settings uses the stricter predicate.
+const servingStartBlockersSQL = appCompatibilityFailuresSQL + ` OR ` + dataRefreshBlocksStartSQL
 
 // DataRefreshBlocksStart reports whether a running data refresh keeps the app
 // with slug from starting. An unknown slug is not waiting for anything.
@@ -44,6 +70,43 @@ func (s *Store) DataRefreshBlocksStart(slug string) (bool, error) {
 		return false, fmt.Errorf("check data refresh of app %q: %w", slug, err)
 	}
 	return blocked != 0, nil
+}
+
+// ServingStartQuarantined reports whether the deployment that is already serving
+// may not start another consumer: a wake, a replica restart or an elastic
+// worker. It differs from AppCompatibilityQuarantined only for a run whose
+// schedule keeps the previous publication intact until it succeeds. Like that
+// check, it also refuses while a pending deployment owns the app's settings.
+func (s *Store) ServingStartQuarantined(appID int64) (bool, error) {
+	defer s.timed("ServingStartQuarantined")()
+	var blocked int
+	err := s.db.QueryRow(`SELECT CASE WHEN `+servingStartBlockersSQL+` OR EXISTS (
+ SELECT 1 FROM deployments failed WHERE failed.app_id = apps.id AND `+deploymentActivationBlockSQL+`
+) THEN 1 ELSE 0 END FROM apps WHERE id = ?`, appID).Scan(&blocked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, fmt.Errorf("check app %d serving start quarantine: %w", appID, err)
+	}
+	return blocked != 0, nil
+}
+
+// ScheduleRunAllowsStarts reports whether the serving deployment may start
+// consumers while the run writes. The writer picks its publication lock from it.
+func (s *Store) ScheduleRunAllowsStarts(runID int64) (bool, error) {
+	defer s.timed("ScheduleRunAllowsStarts")()
+	var allowed int
+	err := s.db.QueryRow(`SELECT CASE WHEN `+runAllowsStartsSQL+` THEN 1 ELSE 0 END
+ FROM schedule_runs r JOIN app_schedules sc ON sc.id = r.schedule_id JOIN apps ON apps.id = sc.app_id
+ WHERE r.id = ?`, runID).Scan(&allowed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, fmt.Errorf("check consumer starts during run %d: %w", runID, err)
+	}
+	return allowed != 0, nil
 }
 
 type producerStatusChange struct {

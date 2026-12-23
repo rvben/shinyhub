@@ -128,7 +128,7 @@ Fields:
 | `min_roll_interval` | Optional damper such as `1h`. Successful runs still advance job history and the target data generation, but queued activation is coalesced and cannot run before this interval after the last completed successful roll. CLI flag: `--min-roll-interval`. |
 | `roll_fallback` | Behavior when the temporary surge cannot be admitted: `defer` (default) keeps serving the old generation and retries, while `restart` stops the old pool first and accepts an availability gap to activate fresh data. CLI flag: `--roll-fallback`. |
 | `max_defer_age` | Optional capacity-deferral deadline such as `6h`. At expiry the activation fails visibly instead of retrying forever. `0` (default) retries indefinitely with backoff capped at 15 minutes; repeated capacity deferrals emit warning logs and never authorize downtime. CLI flag: `--max-defer-age`. |
-| `on_failure` | What a failed cron or manual run of a data-publishing schedule means for the app. `quarantine` (default) stops the app until a run succeeds. `keep_serving` leaves the app serving the data of the last successful run. Requires `deploy_trigger != "never"` or `on_success = "roll"`. See [Keeping the app up when a refresh fails](#keeping-the-app-up-when-a-refresh-fails). CLI flag: `--on-failure`. |
+| `on_failure` | What a failed cron or manual run of a data-publishing schedule means for the app. `quarantine` (default) stops the app until a run succeeds. `keep_serving` leaves the app serving the data of the last successful run, and lets it start while such a run is still writing. Requires `deploy_trigger != "never"` or `on_success = "roll"`. See [Keeping the app up when a refresh fails](#keeping-the-app-up-when-a-refresh-fails). CLI flag: `--on-failure`. |
 
 > **Breaking upgrade:** `run_on_register` has been removed. Replace it with
 > `deploy_trigger = "bundle_change"` for a cache producer, or
@@ -249,6 +249,34 @@ keep the data of the last successful run. The failure stays visible:
 - The run itself is `failed` in the run history, with its log, and the
   schedule goes `stale` once it has missed its cron interval.
 
+The app can also start during such a run, including a `missed` catch-up run. A
+visitor who opens a hibernated app while the job is running gets the app instead
+of waiting for the job to end. It loads the data that is in place at that moment:
+the previous data, or the new data once the job has moved it into place. The same
+holds for a crashed replica that restarts and for workers started on demand. With
+`on_success = "roll"`, the roll after a successful run includes those consumers.
+The app still waits for the run when:
+
+- a deployment started the run;
+- the run belongs to another bundle than the one being served;
+- the schedule has not completed a successful run before, so there is no earlier
+  data to start on;
+- the app is waiting for a repair, or another data refresh is running that does
+  hold starts back.
+
+Deploys, restarts and adding replicas never start consumers during the run: they
+wait for it or are refused until it has ended. Settings saved while the app
+sleeps apply when it next starts, also when that is during a run. If a deploy
+fails and a run starts before the previous version is back, that version does
+return during the run, because it is the one the data belongs to.
+
+An app that starts during a run reads its data while the job may be replacing it.
+If it reads several files, let it look up the published location once, such as
+the target of a `current` link, and open every file there. Otherwise it can
+combine files from two publications. With `on_success = "roll"`, the roll after a
+successful run replaces that worker. With `on_success = "none"`, the worker
+keeps what it read until it restarts.
+
 The policy is a statement about how the job publishes, and ShinyHub does not
 verify it. Choose it only for a job that replaces its output atomically. It is
 limited in three ways:
@@ -279,7 +307,9 @@ A producer waiting for consumer startup or an earlier process to release a
 publication lock can still be canceled. Operator cancellation records
 `cancelled`; ownership retirement records `interrupted`, including deployment
 producers waiting for old consumers to exit. Cancellation before execution does
-not create write uncertainty. Once a producer may have written data, the
+not create write uncertainty. After the job's command has succeeded there is
+nothing left to cancel: the run waits for consumers that are still starting, and
+then succeeds, unless a forced server shutdown interrupts that wait. Once a producer may have written data, the
 quarantine and repair rules above still apply.
 
 Quarantine also applies while a designated producer is still writing, and after
@@ -287,9 +317,10 @@ an interrupted or failed deployment crossed its producer barrier. A later
 successful corrective deploy repairs the deployment barrier; schedule write
 uncertainty is tracked independently for each producer. One successful deploy
 therefore does not promise to clear every cause. During a healthy producer run,
-existing sessions can keep serving while new consumer starts are blocked. A
-visitor who opens a sleeping app during such a run gets a page that says it is
-waiting for a data refresh. The page keeps asking for as long as
+existing sessions can keep serving while new consumer starts are blocked, unless
+the run [lets the app start](#keeping-the-app-up-when-a-refresh-fails). A
+visitor who opens a sleeping app while starts are blocked gets a page that says
+it is waiting for a data refresh. The page keeps asking for as long as
 the run takes, and its first request after the run starts the app. A start that
 then takes longer than 60 seconds ends on a page with a retry button. If a
 failed write moves the app to `failed`, new HTTP requests and WebSocket upgrades
@@ -770,7 +801,9 @@ Semantics:
   content digest; the JSON surface also carries the producer-command
   fingerprint. Schedule status exposes the same authoritative last writer, so
   code/data compatibility is directly observable rather than inferred from
-  timestamps.
+  timestamps. A consumer that started during a run is listed with the publication
+  before that run, even if it already loaded the new file. A following roll
+  replaces it; without one it stays listed that way until it restarts.
 
 The server treats a successful process exit as an atomic publication signal;
 it cannot make arbitrary filesystem writes transactional. A producer used for

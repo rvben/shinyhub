@@ -12,6 +12,8 @@ type Store interface {
 	HasPendingDeployment(appID int64) (bool, error)
 	AppCompatibilityQuarantined(appID int64) (bool, error)
 	AppCompatibilityQuarantinedExceptRun(appID, runID int64) (bool, error)
+	ServingStartQuarantined(appID int64) (bool, error)
+	ScheduleRunAllowsStarts(runID int64) (bool, error)
 	ScheduleProducerRepairRequired(scheduleID int64) (bool, error)
 	ListAppEnvVars(appID int64) ([]db.AppEnvVar, error)
 	ListSharedDataSources(consumerAppID int64) ([]*db.SharedDataMount, error)

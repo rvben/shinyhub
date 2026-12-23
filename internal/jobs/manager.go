@@ -131,7 +131,12 @@ type Manager struct {
 	// publicationGates serialize every serving-data writer against consumer
 	// startup for the app. Writers hold the exclusive side through durable run
 	// completion; fresh consumers hold the shared side through replica upsert.
-	publicationGates   map[int64]*publicationGate
+	publicationGates map[int64]*publicationGate
+	// writerGates admit one serving-data writer per app at a time and are always
+	// taken before publicationGates. A writer that lets consumers start holds its
+	// publication gate shared, so only this gate keeps other writers, and every
+	// start that changes code or settings, out for the whole run.
+	writerGates        map[int64]*publicationGate
 	publicationLockDir string
 	active             map[int64]context.CancelFunc // in-flight run cancels, keyed by run ID
 	activeApps         map[int64]int64              // run ID -> app ID for app-scoped deletion drains
@@ -236,6 +241,7 @@ func NewManager(procMgr *process.Manager, tierOrder []string, defaultTier string
 		admissionLocks:     make(map[int64]*sync.Mutex),
 		producerGates:      make(map[int64]*sync.RWMutex),
 		publicationGates:   make(map[int64]*publicationGate),
+		writerGates:        make(map[int64]*publicationGate),
 		publicationLockDir: publicationLockDir,
 		active:             make(map[int64]context.CancelFunc),
 		activeApps:         make(map[int64]int64),
@@ -410,6 +416,7 @@ func (m *Manager) ForgetSchedule(scheduleID int64) {
 func (m *Manager) ForgetApp(appID int64) {
 	m.mu.Lock()
 	delete(m.publicationGates, appID)
+	delete(m.writerGates, appID)
 	m.mu.Unlock()
 }
 
@@ -1269,10 +1276,47 @@ func (m *Manager) publicationGateFor(appID int64) *publicationGate {
 	return gate
 }
 
+// writerGateFor must be called with m.mu held.
+func (m *Manager) writerGateFor(appID int64) *publicationGate {
+	gate := m.writerGates[appID]
+	if gate == nil {
+		gate = &publicationGate{}
+		m.writerGates[appID] = gate
+	}
+	return gate
+}
+
 // AcquireConsumerBootGate prevents a designated producer from publishing while
 // a fresh consumer starts, reads startup data, and persists the generation it
 // actually loaded. Callers must hold the returned release through UpsertReplica.
+// It waits for every running writer, including one that lets the serving
+// deployment start consumers.
 func (m *Manager) AcquireConsumerBootGate(appID int64) (func(), error) {
+	m.mu.Lock()
+	gate := m.writerGateFor(appID)
+	m.mu.Unlock()
+	gate.RLock()
+	releaseWriter, _, err := m.acquireWriterFileLockContext(context.Background(), appID, unix.LOCK_SH)
+	if err != nil {
+		gate.RUnlock()
+		return nil, err
+	}
+	releasePublication, err := m.acquirePublicationReader(appID)
+	if err != nil {
+		releaseWriter()
+		gate.RUnlock()
+		return nil, err
+	}
+	return func() {
+		releasePublication()
+		releaseWriter()
+		gate.RUnlock()
+	}, nil
+}
+
+// acquirePublicationReader holds off the moment a run's data becomes the app's
+// current publication, and every writer that does not let consumers start.
+func (m *Manager) acquirePublicationReader(appID int64) (func(), error) {
 	m.mu.Lock()
 	gate := m.publicationGateFor(appID)
 	m.mu.Unlock()
@@ -1288,6 +1332,28 @@ func (m *Manager) AcquireConsumerBootGate(appID int64) (func(), error) {
 	}, nil
 }
 
+// AcquireServingConsumerBootGate is AcquireCompatibleConsumerBootGate for
+// starting another consumer of the deployment that is already serving. It does
+// not wait for a run that keeps the previous publication intact until it
+// succeeds. The held gate still delays that run's completion until the consumer
+// has registered the generation it loaded.
+func (m *Manager) AcquireServingConsumerBootGate(appID int64) (func(), error) {
+	release, err := m.acquirePublicationReader(appID)
+	if err != nil {
+		return nil, err
+	}
+	quarantined, err := m.store.ServingStartQuarantined(appID)
+	if err != nil {
+		release()
+		return nil, fmt.Errorf("check compatibility under consumer publication fence: %w", err)
+	}
+	if quarantined {
+		release()
+		return nil, ErrAppCompatibilityQuarantined
+	}
+	return release, nil
+}
+
 // ErrConsumerBootBusy means publication ownership is held or queued elsewhere.
 var ErrConsumerBootBusy = errors.New("data publication is in progress")
 
@@ -1296,12 +1362,36 @@ var ErrConsumerBootBusy = errors.New("data publication is in progress")
 // check compatibility only after acquiring both publication fences.
 func (m *Manager) TryAcquireCompatibleConsumerBootGate(appID int64) (func(), error) {
 	m.mu.Lock()
-	gate := m.publicationGateFor(appID)
+	writerGate, gate := m.writerGateFor(appID), m.publicationGateFor(appID)
 	m.mu.Unlock()
+	releaseWriter, err := tryReadFence(writerGate, m.lockPath(appID, "writers"))
+	if err != nil {
+		return nil, err
+	}
+	releasePublication, err := tryReadFence(gate, m.lockPath(appID, "publication"))
+	if err != nil {
+		releaseWriter()
+		return nil, err
+	}
+	release := func() { releasePublication(); releaseWriter() }
+	quarantined, err := m.store.AppCompatibilityQuarantined(appID)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	if quarantined {
+		release()
+		return nil, ErrAppCompatibilityQuarantined
+	}
+	return release, nil
+}
+
+// tryReadFence takes the shared side of a gate and its lock file without
+// waiting. ErrConsumerBootBusy means a writer holds or awaits either.
+func tryReadFence(gate *publicationGate, path string) (func(), error) {
 	if !gate.TryRLock() {
 		return nil, ErrConsumerBootBusy
 	}
-	path := filepath.Join(m.publicationLockDir, fmt.Sprintf("app-%d.publication.lock", appID))
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o640)
 	if err != nil {
 		gate.RUnlock()
@@ -1315,17 +1405,7 @@ func (m *Manager) TryAcquireCompatibleConsumerBootGate(appID int64) (func(), err
 		}
 		return nil, err
 	}
-	release := func() { _ = f.Close(); gate.RUnlock() }
-	quarantined, err := m.store.AppCompatibilityQuarantined(appID)
-	if err != nil {
-		release()
-		return nil, err
-	}
-	if quarantined {
-		release()
-		return nil, ErrAppCompatibilityQuarantined
-	}
-	return release, nil
+	return func() { _ = f.Close(); gate.RUnlock() }, nil
 }
 
 // AcquireCompatibleConsumerBootGate atomically couples publication exclusion
@@ -1349,22 +1429,95 @@ func (m *Manager) AcquireCompatibleConsumerBootGate(appID int64) (func(), error)
 	return release, nil
 }
 
-func (m *Manager) acquirePublicationWriter(ctx context.Context, appID int64) (func(), *os.File, error) {
+// publicationWriter is a run's hold on the app's serving data. files are the
+// lock descriptors the run's process tree inherits.
+type publicationWriter struct {
+	files  []*os.File
+	shared bool // the serving deployment may start consumers during the run
+
+	gate            *publicationGate
+	publicationFile *os.File
+	unlockGate      func() // releases gate in the mode it is held; nil when not held
+	releaseFiles    func()
+	releaseWriter   func()
+}
+
+// release is idempotent only through its single deferred call in execute.
+func (w *publicationWriter) release() {
+	w.releaseFiles()
+	if w.unlockGate != nil {
+		w.unlockGate()
+	}
+	w.releaseWriter()
+}
+
+// acquirePublicationWriter makes the run the app's only data writer. Whether
+// the publication itself is locked shared or exclusive is decided once the run
+// is the only writer, because an earlier writer's result can change the answer.
+func (m *Manager) acquirePublicationWriter(ctx context.Context, appID, runID int64) (*publicationWriter, error) {
 	m.mu.Lock()
-	gate := m.publicationGateFor(appID)
+	writerGate, gate := m.writerGateFor(appID), m.publicationGateFor(appID)
 	m.mu.Unlock()
-	if err := gate.lockContext(ctx); err != nil {
-		return nil, nil, err
+	if err := writerGate.lockContext(ctx); err != nil {
+		return nil, err
 	}
-	releaseFile, file, err := m.acquirePublicationFileLockContext(ctx, appID, unix.LOCK_EX)
+	releaseWriterFile, writerFile, err := m.acquireWriterFileLockContext(ctx, appID, unix.LOCK_EX)
 	if err != nil {
-		gate.Unlock()
-		return nil, nil, err
+		writerGate.Unlock()
+		return nil, err
 	}
-	return func() {
-		releaseFile()
-		gate.Unlock()
-	}, file, nil
+	w := &publicationWriter{gate: gate, releaseWriter: func() { releaseWriterFile(); writerGate.Unlock() }}
+	w.shared, err = m.store.ScheduleRunAllowsStarts(runID)
+	if err != nil {
+		slog.Warn("schedule run: cannot tell whether the app may start meanwhile; holding starts back", "run", runID, "err", err)
+		w.shared = false
+	}
+	mode := unix.LOCK_EX
+	if w.shared {
+		mode = unix.LOCK_SH
+		gate.RLock()
+		w.unlockGate = gate.RUnlock
+	} else {
+		if err := gate.lockContext(ctx); err != nil {
+			w.releaseWriter()
+			return nil, err
+		}
+		w.unlockGate = gate.Unlock
+	}
+	w.releaseFiles, w.publicationFile, err = m.acquirePublicationFileLockContext(ctx, appID, mode)
+	if err != nil {
+		w.unlockGate()
+		w.releaseWriter()
+		return nil, err
+	}
+	w.files = []*os.File{writerFile, w.publicationFile}
+	return w, nil
+}
+
+// awaitStartingConsumers makes a shared publication lock exclusive. A consumer
+// that starts during the run records the app's current publication as the one it
+// loaded, so that publication may not change until the consumer has registered.
+// Otherwise a consumer of the previous data would count as up to date and the
+// roll that follows would pass it over.
+//
+// Neither step is atomic: another reader can get in between. That is safe,
+// because the caller keeps the writer gate, so the reader can only be one more
+// start of the serving deployment, and this waits for it as well.
+func (w *publicationWriter) awaitStartingConsumers(ctx context.Context) error {
+	if !w.shared {
+		return nil
+	}
+	w.gate.RUnlock()
+	w.unlockGate = nil
+	if err := w.gate.lockContext(ctx); err != nil {
+		return err
+	}
+	w.unlockGate = w.gate.Unlock
+	if err := flockContext(ctx, w.publicationFile, unix.LOCK_EX); err != nil {
+		return err
+	}
+	w.shared = false
+	return nil
 }
 
 func (m *Manager) acquireJobExecution(ctx context.Context, appID int64) (func(), *os.File, error) {
@@ -1416,48 +1569,51 @@ func (m *Manager) AcquirePublicationRecoveryFences(ctx context.Context, appIDs [
 			unique = append(unique, id)
 		}
 	}
-	releases := make([]func(), 0, len(unique))
+	releases := make([]func(), 0, 3*len(unique))
+	releaseAll := func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			releases[i]()
+		}
+	}
 	for _, appID := range unique {
 		releaseExecution, _, err := m.acquireJobExecutionFileLockContext(ctx, appID, unix.LOCK_EX)
 		if err != nil {
-			for i := len(releases) - 1; i >= 0; i-- {
-				releases[i]()
-			}
+			releaseAll()
 			return nil, err
 		}
+		releases = append(releases, releaseExecution)
 		m.mu.Lock()
-		gate := m.publicationGateFor(appID)
+		writerGate, gate := m.writerGateFor(appID), m.publicationGateFor(appID)
 		m.mu.Unlock()
-		if err := gate.lockContext(ctx); err != nil {
-			releaseExecution()
-			for i := len(releases) - 1; i >= 0; i-- {
-				releases[i]()
-			}
+		if err := writerGate.lockContext(ctx); err != nil {
+			releaseAll()
 			return nil, err
 		}
-		releaseFile, _, err := m.acquirePublicationFileLockContext(ctx, appID, unix.LOCK_EX)
+		releases = append(releases, writerGate.Unlock)
+		releaseWriterFile, _, err := m.acquireWriterFileLockContext(ctx, appID, unix.LOCK_EX)
 		if err != nil {
-			gate.Unlock()
-			releaseExecution()
-			for i := len(releases) - 1; i >= 0; i-- {
-				releases[i]()
-			}
+			releaseAll()
 			return nil, err
 		}
-		releases = append(releases, func() {
-			releaseFile()
-			gate.Unlock()
-			releaseExecution()
-		})
+		if err := gate.lockContext(ctx); err != nil {
+			releaseWriterFile()
+			releaseAll()
+			return nil, err
+		}
+		releases = append(releases, gate.Unlock)
+		releasePublicationFile, _, err := m.acquirePublicationFileLockContext(ctx, appID, unix.LOCK_EX)
+		// Holding the publication file exclusively keeps out every writer and
+		// consumer, so the writer file is only needed to get there. Startup holds
+		// these fences for all apps at once, which makes each descriptor count.
+		releaseWriterFile()
+		if err != nil {
+			releaseAll()
+			return nil, err
+		}
+		releases = append(releases, releasePublicationFile)
 	}
 	var once sync.Once
-	return func() {
-		once.Do(func() {
-			for i := len(releases) - 1; i >= 0; i-- {
-				releases[i]()
-			}
-		})
-	}, nil
+	return func() { once.Do(releaseAll) }, nil
 }
 
 // acquirePublicationFileLock extends the in-process RW fence across ZDT/HA
@@ -1469,18 +1625,42 @@ func (m *Manager) acquirePublicationFileLock(appID int64, mode int) (func(), *os
 }
 
 func (m *Manager) acquirePublicationFileLockContext(ctx context.Context, appID int64, mode int) (func(), *os.File, error) {
-	path := filepath.Join(m.publicationLockDir, fmt.Sprintf("app-%d.publication.lock", appID))
-	return acquireFileLockContext(ctx, path, mode, fmt.Sprintf("app %d publication", appID))
+	return acquireFileLockContext(ctx, m.lockPath(appID, "publication"), mode, fmt.Sprintf("app %d publication", appID))
+}
+
+func (m *Manager) acquireWriterFileLockContext(ctx context.Context, appID int64, mode int) (func(), *os.File, error) {
+	return acquireFileLockContext(ctx, m.lockPath(appID, "writers"), mode, fmt.Sprintf("app %d publication writer", appID))
+}
+
+func (m *Manager) lockPath(appID int64, kind string) string {
+	return filepath.Join(m.publicationLockDir, fmt.Sprintf("app-%d.%s.lock", appID, kind))
 }
 
 func (m *Manager) acquireJobExecutionFileLockContext(ctx context.Context, appID int64, mode int) (func(), *os.File, error) {
-	path := filepath.Join(m.publicationLockDir, fmt.Sprintf("app-%d.jobs.lock", appID))
-	return acquireFileLockContext(ctx, path, mode, fmt.Sprintf("app %d schedule execution", appID))
+	return acquireFileLockContext(ctx, m.lockPath(appID, "jobs"), mode, fmt.Sprintf("app %d schedule execution", appID))
 }
 
 func (m *Manager) acquireConsumerLifetimeFileLockContext(ctx context.Context, appID int64, mode int) (func(), *os.File, error) {
-	path := filepath.Join(m.publicationLockDir, fmt.Sprintf("app-%d.consumers.lock", appID))
-	return acquireFileLockContext(ctx, path, mode, fmt.Sprintf("app %d consumer lifetime", appID))
+	return acquireFileLockContext(ctx, m.lockPath(appID, "consumers"), mode, fmt.Sprintf("app %d consumer lifetime", appID))
+}
+
+// flockContext polls so that a wait can be cancelled. On a descriptor that
+// already holds the lock it converts it, which can give up the held lock first.
+func flockContext(ctx context.Context, f *os.File, mode int) error {
+	for {
+		err := unix.Flock(int(f.Fd()), mode|unix.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func acquireFileLockContext(ctx context.Context, path string, mode int, label string) (func(), *os.File, error) {
@@ -1488,21 +1668,9 @@ func acquireFileLockContext(ctx context.Context, path string, mode int, label st
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %s lock: %w", label, err)
 	}
-	for {
-		err = unix.Flock(int(f.Fd()), mode|unix.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
-			_ = f.Close()
-			return nil, nil, fmt.Errorf("acquire %s lock: %w", label, err)
-		}
-		select {
-		case <-ctx.Done():
-			_ = f.Close()
-			return nil, nil, fmt.Errorf("acquire %s lock: %w", label, ctx.Err())
-		case <-time.After(50 * time.Millisecond):
-		}
+	if err := flockContext(ctx, f, mode); err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("acquire %s lock: %w", label, err)
 	}
 	var once sync.Once
 	return func() {
@@ -1791,9 +1959,10 @@ func (m *Manager) execute(ctx context.Context, sched *db.Schedule, app *db.App, 
 		m.finishRun(sched, runID, "superseded", nil, false)
 		return
 	}
-	var publicationLifetimeFile, candidateConsumerFenceFile *os.File
+	var writer *publicationWriter
+	var candidateConsumerFenceFile *os.File
 	if schedulePublishesData(sched, trigger) {
-		releasePublication, lifetimeFile, err := m.acquirePublicationWriter(ctx, app.ID)
+		writer, err = m.acquirePublicationWriter(ctx, app.ID, runID)
 		if err != nil {
 			slog.Error("schedule run: acquire publication fence", "schedule", sched.ID, "run", runID, "err", err)
 			status := "failed"
@@ -1803,8 +1972,7 @@ func (m *Manager) execute(ctx context.Context, sched *db.Schedule, app *db.App, 
 			m.finishRun(sched, runID, status, nil, false)
 			return
 		}
-		defer releasePublication()
-		publicationLifetimeFile = lifetimeFile
+		defer writer.release()
 		if candidate {
 			releaseConsumers, consumerFile, err := m.acquireConsumerLifetimeFileLockContext(ctx, app.ID, unix.LOCK_EX)
 			if err != nil {
@@ -1960,8 +2128,8 @@ func (m *Manager) execute(ctx context.Context, sched *db.Schedule, app *db.App, 
 		// physical producer tree exits; a successor cannot boot a consumer over a
 		// still-writing orphan. Other runtimes use their durable recovery fence.
 		params.LifetimeFiles = append(params.LifetimeFiles, executionLifetimeFile)
-		if publicationLifetimeFile != nil {
-			params.LifetimeFiles = append(params.LifetimeFiles, publicationLifetimeFile)
+		if writer != nil {
+			params.LifetimeFiles = append(params.LifetimeFiles, writer.files...)
 		}
 		if candidateConsumerFenceFile != nil {
 			params.LifetimeFiles = append(params.LifetimeFiles, candidateConsumerFenceFile)
@@ -2055,6 +2223,22 @@ func (m *Manager) execute(ctx context.Context, sched *db.Schedule, app *db.App, 
 	default:
 		// Exited 0 on its own.
 		exitCode = intPtr(info.Code)
+	}
+
+	// Only a successful run changes the publication consumers register against.
+	if status == "succeeded" && writer != nil {
+		if err := writer.awaitStartingConsumers(m.terminalCtx); err != nil {
+			if m.terminalCtx.Err() != nil {
+				// The row stays running for the next owner to settle, which
+				// records an interrupted run instead of a wrong generation.
+				slog.Error("schedule run: completion abandoned at shutdown while consumers were starting", "schedule", sched.ID, "run", runID)
+				m.endRunSpan(runID, "interrupted", nil, err)
+				return
+			}
+			slog.Error("schedule run: wait for starting consumers", "schedule", sched.ID, "run", runID, "err", err)
+			fmt.Fprintf(logFile, "shinyhub: the refreshed data could not be published: %v\n", err)
+			status, exitCode = "failed", nil
+		}
 	}
 
 	m.finishRun(sched, runID, status, exitCode, schedulePublishesData(sched, trigger))

@@ -380,7 +380,7 @@ func newScheduleAddCmd() *cobra.Command {
 	addCmd.Flags().DurationVar(&flags.minRollInterval, "min-roll-interval", 0, "Minimum interval between successful replica rolls (for example 1h)")
 	addCmd.Flags().StringVar(&flags.rollFallback, "roll-fallback", "defer", "When a roll surge does not fit: defer|restart")
 	addCmd.Flags().DurationVar(&flags.maxDeferAge, "max-defer-age", 0, "Fail a capacity-deferred activation after this age (0 retries indefinitely)")
-	addCmd.Flags().StringVar(&flags.onFailure, "on-failure", "quarantine", "When a data-publishing run fails: quarantine (stop the app until a run succeeds) | keep_serving (the producer publishes atomically; keep serving the earlier data)")
+	addCmd.Flags().StringVar(&flags.onFailure, "on-failure", "quarantine", "When a data-publishing run fails: quarantine (stop the app until a run succeeds) | keep_serving (the producer publishes atomically; keep serving the earlier data, also to an app that starts during a run)")
 	_ = addCmd.MarkFlagRequired("name")
 	_ = addCmd.MarkFlagRequired("cron")
 

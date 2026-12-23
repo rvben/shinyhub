@@ -2171,7 +2171,9 @@ func (s *Server) restorePreviousPool(r *http.Request, slug string, app *db.App, 
 	if prev.Prepared {
 		preparation = deploy.PrepareSkip
 	}
-	releaseConsumerBoot, gateErr := s.acquireConsumerBootGate(app.ID)
+	// The previous deployment is still the serving one, so a run that leaves its
+	// data intact and took the fence after the failed attempt need not end first.
+	releaseConsumerBoot, gateErr := s.acquireServingBootGate(app.ID)
 	if gateErr != nil {
 		slog.Error("restore: acquire publication fence", "slug", slug, "err", gateErr)
 		_ = s.updateDeployStatus(r, db.UpdateAppStatusParams{Slug: slug, Status: "degraded",

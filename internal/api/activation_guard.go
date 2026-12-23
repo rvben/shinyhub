@@ -87,6 +87,31 @@ func (s *Server) acquireConsumerBootGate(appID int64) (func(), error) {
 	return s.jobs.AcquireCompatibleConsumerBootGate(appID)
 }
 
+// acquireServingBootGate is acquireConsumerBootGate for starting another replica
+// of the deployment that is already serving, which a run that keeps the previous
+// data intact does not hold back.
+func (s *Server) acquireServingBootGate(appID int64) (func(), error) {
+	if s.jobs == nil {
+		return s.acquireConsumerBootGate(appID)
+	}
+	return s.jobs.AcquireServingConsumerBootGate(appID)
+}
+
+// guardServingStart is guardCompatibilityQuarantine for the same starts.
+func (s *Server) guardServingStart(appID int64, operation string) error {
+	blocked, err := s.store.ServingStartQuarantined(appID)
+	if err != nil {
+		return fmt.Errorf("%s: check compatibility quarantine: %w", operation, err)
+	}
+	if !blocked {
+		return nil
+	}
+	if err := s.guardCompatibilityQuarantine(appID, operation); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s: %w", operation, errCompatibilityQuarantined)
+}
+
 // Background activation must yield to admitted writers instead of stalling the
 // single coordinator while a producer owns the publication fence.
 func (s *Server) tryAcquireActivationBootGate(appID int64) (func(), error) {

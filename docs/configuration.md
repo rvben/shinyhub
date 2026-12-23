@@ -499,9 +499,12 @@ pre-migration snapshot or backup; see [downgrades](#downgrades-exit-7).
 
 Compatibility failures take precedence over stale routes and lifecycle status.
 An active, healthy data publisher blocks new activations but does not invalidate
-an existing consumer route. A failed deployment attempt does not itself make a
-still-serving previous release unavailable. Retiring generations and draining
-replicas do not count as capacity for new sessions.
+an existing consumer route. A run with `on_failure = "keep_serving"` usually does
+not block them either, see
+[scheduled jobs](schedules.md#keeping-the-app-up-when-a-refresh-fails). A failed
+deployment attempt does not itself make a still-serving previous release
+unavailable. Retiring generations and draining replicas do not count as capacity
+for new sessions.
 
 `HEAD` returns the same status and headers without a body. Other methods return
 405 for enabled, syntactically valid monitoring paths. Responses include

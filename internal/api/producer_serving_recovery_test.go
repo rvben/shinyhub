@@ -94,7 +94,7 @@ func TestProducerRecovery_ServesAfterRepair(t *testing.T) {
 						return deploy.RunReplica(p, index)
 					}
 					watcher := lifecycle.NewStandalone(lifecycle.Config{RestartMaxAttempts: 5, DefaultWorkerIsolation: isolation}, mgr, srv.proxy, store, boot)
-					watcher.SetConsumerBootGate(jm.AcquireCompatibleConsumerBootGate)
+					watcher.SetConsumerBootGate(jm.AcquireServingConsumerBootGate)
 					watcher.SetTryAppOperation(srv.TryAcquireAppOperation)
 					srv.proxy.SetWakeTrigger(watcher.WakeTrigger)
 					srv.proxy.SetWakeHoldTimeout(2 * time.Second)
@@ -110,7 +110,7 @@ func TestProducerRecovery_ServesAfterRepair(t *testing.T) {
 					srv.proxy.SetPoolMode(slug, config.WorkerIsolationMode(isolation), 4, 4)
 					spawner := &lifecycle.ElasticSpawner{CanMutate: lifecycle.AlwaysOwner, Store: store, Manager: mgr, Proxy: srv.proxy,
 						HealthCheck:             func(string, time.Duration, http.RoundTripper) error { return nil },
-						AcquireConsumerBootGate: jm.AcquireCompatibleConsumerBootGate,
+						AcquireConsumerBootGate: jm.AcquireServingConsumerBootGate,
 						AcquireAppOperation:     srv.AcquireAppOperation}
 					srv.proxy.SetSpawnFunc(spawner.Spawn)
 					srv.proxy.SetTerminateFunc(spawner.Terminate)

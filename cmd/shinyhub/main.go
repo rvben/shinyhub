@@ -1952,8 +1952,8 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 		return fmt.Errorf("init jobs manager: %w", err)
 	}
 	mgr.SetConsumerLifetimeResolver(jobsMgr.AcquireConsumerLifetime)
-	watcher.SetConsumerBootGate(jobsMgr.AcquireCompatibleConsumerBootGate)
-	elasticSpawner.AcquireConsumerBootGate = jobsMgr.AcquireCompatibleConsumerBootGate
+	watcher.SetConsumerBootGate(jobsMgr.AcquireServingConsumerBootGate)
+	elasticSpawner.AcquireConsumerBootGate = jobsMgr.AcquireServingConsumerBootGate
 	// Cap scheduled jobs by the same per-replica memory/CPU ceiling as the app, so
 	// a heavy refresh-data run cannot exceed the app's resource budget on a shared
 	// native host.

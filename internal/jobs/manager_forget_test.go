@@ -75,9 +75,12 @@ func TestManager_ForgetSchedule_SafeWithAConcurrentHolder(t *testing.T) {
 }
 
 // TestManager_ForgetApp_RemovesOnlyThatAppsPublicationGate mirrors the
-// schedule-scoped test for the app-keyed publicationGates map.
+// schedule-scoped test for the app-keyed publicationGates and writerGates maps.
 func TestManager_ForgetApp_RemovesOnlyThatAppsPublicationGate(t *testing.T) {
-	m := &Manager{publicationGates: map[int64]*publicationGate{10: {}, 20: {}}}
+	m := &Manager{
+		publicationGates: map[int64]*publicationGate{10: {}, 20: {}},
+		writerGates:      map[int64]*publicationGate{10: {}, 20: {}},
+	}
 
 	m.ForgetApp(10)
 
@@ -86,5 +89,11 @@ func TestManager_ForgetApp_RemovesOnlyThatAppsPublicationGate(t *testing.T) {
 	}
 	if _, ok := m.publicationGates[20]; !ok {
 		t.Error("publicationGates[20] removed by ForgetApp(10); must only affect its own ID")
+	}
+	if _, ok := m.writerGates[10]; ok {
+		t.Error("writerGates[10] still present after ForgetApp(10)")
+	}
+	if _, ok := m.writerGates[20]; !ok {
+		t.Error("writerGates[20] removed by ForgetApp(10); must only affect its own ID")
 	}
 }

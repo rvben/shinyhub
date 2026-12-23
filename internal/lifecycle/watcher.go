@@ -392,7 +392,7 @@ type appStore interface {
 	// serving runtime or routing state for the app. Callers hold the shared app
 	// lifecycle lease before consulting it, closing check-then-act races.
 	ScheduleActivationInFlight(appID int64) (bool, error)
-	AppCompatibilityQuarantined(appID int64) (bool, error)
+	ServingStartQuarantined(appID int64) (bool, error)
 }
 
 // elasticTerminator is the subset of *lifecycle.ElasticSpawner used by the
@@ -1399,7 +1399,7 @@ func (w *Watcher) RestoreWarm(ctx context.Context) {
 			release()
 			continue
 		}
-		if quarantined, qerr := w.store.AppCompatibilityQuarantined(app.ID); qerr != nil || quarantined {
+		if quarantined, qerr := w.store.ServingStartQuarantined(app.ID); qerr != nil || quarantined {
 			if qerr != nil {
 				slog.Error("warm restore: compatibility quarantine unavailable", "slug", app.Slug, "err", qerr)
 			}
@@ -2337,7 +2337,7 @@ func (w *Watcher) restartSlotLocked(app *db.App, index int, fromLost bool) {
 		opErr = err
 		return
 	}
-	if quarantined, qerr := w.store.AppCompatibilityQuarantined(app.ID); qerr != nil || quarantined {
+	if quarantined, qerr := w.store.ServingStartQuarantined(app.ID); qerr != nil || quarantined {
 		opErr = qerr
 		if qerr != nil {
 			slog.Error("watcher: compatibility quarantine unavailable; restart denied", "slug", app.Slug, "err", qerr)
@@ -2350,7 +2350,7 @@ func (w *Watcher) restartSlotLocked(app *db.App, index int, fromLost bool) {
 		return
 	}
 	defer releaseConsumerBoot()
-	if quarantined, qerr := w.store.AppCompatibilityQuarantined(app.ID); qerr != nil || quarantined {
+	if quarantined, qerr := w.store.ServingStartQuarantined(app.ID); qerr != nil || quarantined {
 		opErr = qerr
 		return
 	}
@@ -2496,7 +2496,7 @@ func (w *Watcher) reconcileAppStatus(app *db.App, reps []*db.Replica) {
 		// Producer quarantine removes the whole pool. Elastic apps have no
 		// durable slots for replica healing, so restore demand-driven routing
 		// once compatibility is repaired, including on single-node hosts.
-		if blocked, err := w.store.AppCompatibilityQuarantined(app.ID); err != nil || blocked {
+		if blocked, err := w.store.ServingStartQuarantined(app.ID); err != nil || blocked {
 			return
 		}
 		if pools, ok := w.prx.(interface {
@@ -3297,7 +3297,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 			finalized = true
 			return
 		}
-		if quarantined, qerr := w.store.AppCompatibilityQuarantined(app.ID); qerr != nil || quarantined {
+		if quarantined, qerr := w.store.ServingStartQuarantined(app.ID); qerr != nil || quarantined {
 			opErr = qerr
 			return
 		}
@@ -3307,7 +3307,7 @@ func (w *Watcher) driveWakingApp(parent context.Context, slug, trigger string) <
 			return
 		}
 		defer releaseConsumerBoot()
-		if quarantined, qerr := w.store.AppCompatibilityQuarantined(app.ID); qerr != nil || quarantined {
+		if quarantined, qerr := w.store.ServingStartQuarantined(app.ID); qerr != nil || quarantined {
 			opErr = qerr
 			return
 		}

@@ -35,23 +35,86 @@ func TestPublicationTryReadYieldsToActiveAndQueuedWriters(t *testing.T) {
 }
 
 func TestTryCompatibleBootGateHonorsCrossProcessWriter(t *testing.T) {
-	m := &Manager{publicationGates: map[int64]*publicationGate{}, publicationLockDir: t.TempDir()}
-	release, _, err := m.acquirePublicationFileLock(1, unix.LOCK_EX) // independent file description
+	// A writer that lets the serving deployment start holds only the writer lock
+	// exclusively, so the strict gate must honor either file on its own.
+	for _, kind := range []string{"publication", "writers"} {
+		t.Run(kind, func(t *testing.T) {
+			m := &Manager{
+				publicationGates: map[int64]*publicationGate{}, writerGates: map[int64]*publicationGate{},
+				publicationLockDir: t.TempDir(),
+			}
+			// An independent file description stands in for another process.
+			release, _, err := acquireFileLockContext(context.Background(), m.lockPath(1, kind), unix.LOCK_EX, kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			_, err = m.TryAcquireCompatibleConsumerBootGate(1)
+			release()
+			if !errors.Is(err, ErrConsumerBootBusy) || time.Since(start) > time.Second {
+				t.Fatalf("busy gate: %v", err)
+			}
+			// Prove the rejected try released every local read side and file.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			releaseAll, err := m.AcquirePublicationRecoveryFences(ctx, []int64{1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			releaseAll()
+		})
+	}
+}
+
+// Startup holds these fences for every app at once, so an app may cost no more
+// descriptors than it needs. The writer lock is only the way in: the publication
+// lock alone keeps out writers and consumers, of this process and of others.
+func TestRecoveryFencesHoldTwoFilesPerApp(t *testing.T) {
+	dir := t.TempDir()
+	newManager := func() *Manager {
+		return &Manager{
+			publicationGates: map[int64]*publicationGate{}, writerGates: map[int64]*publicationGate{},
+			publicationLockDir: dir,
+		}
+	}
+	m, other := newManager(), newManager()
+	release, err := m.AcquirePublicationRecoveryFences(context.Background(), []int64{1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	_, err = m.TryAcquireCompatibleConsumerBootGate(1)
+	held := func(kind string) bool {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // one attempt, no waiting
+		free, _, err := acquireFileLockContext(ctx, m.lockPath(1, kind), unix.LOCK_EX, kind)
+		if err == nil {
+			free()
+			return false
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		return true
+	}
+	for kind, want := range map[string]bool{"jobs": true, "publication": true, "writers": false} {
+		if got := held(kind); got != want {
+			t.Errorf("%s lock held = %v, want %v", kind, got, want)
+		}
+	}
+	for name, manager := range map[string]*Manager{"same process": m, "other process": other} {
+		if _, err := manager.TryAcquireCompatibleConsumerBootGate(1); !errors.Is(err, ErrConsumerBootBusy) {
+			t.Errorf("%s: consumer start during recovery: %v, want busy", name, err)
+		}
+	}
 	release()
-	if !errors.Is(err, ErrConsumerBootBusy) || time.Since(start) > time.Second {
-		t.Fatalf("busy gate: %v", err)
+	for _, kind := range []string{"jobs", "publication", "writers"} {
+		if held(kind) {
+			t.Errorf("%s lock is still held after release", kind)
+		}
 	}
-	// Prove the rejected try released both the local read side and its file.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	writer, _, err := m.acquirePublicationWriter(ctx, 1)
+	again, err := m.AcquirePublicationRecoveryFences(context.Background(), []int64{1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer()
+	again()
 }

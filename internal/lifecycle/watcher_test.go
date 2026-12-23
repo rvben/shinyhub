@@ -572,7 +572,7 @@ func (f *fakeStore) FinishAppLogRunWithExit(runID, _ string, _ time.Time, _ bool
 	return nil
 }
 
-func (f *fakeStore) AppCompatibilityQuarantined(_ int64) (bool, error) {
+func (f *fakeStore) ServingStartQuarantined(_ int64) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.quarantined, nil

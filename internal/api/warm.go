@@ -190,7 +190,7 @@ func (s *Server) bootWarmVictims(
 	limit int,
 ) (restored int, firstErr error) {
 	slug := app.Slug
-	releaseConsumerBoot, gateErr := s.acquireConsumerBootGate(app.ID)
+	releaseConsumerBoot, gateErr := s.acquireServingBootGate(app.ID)
 	if gateErr != nil {
 		return 0, fmt.Errorf("%s: acquire startup-data compatibility fence: %w", callerName, gateErr)
 	}
@@ -351,7 +351,7 @@ func (s *Server) expandWarmLocked(slug string, floorFor *db.App, retrying int) (
 	if app.WorkerIsolation != "multiplex" {
 		return false, nil
 	}
-	if err := s.guardCompatibilityQuarantine(app.ID, "warm expand "+slug); err != nil {
+	if err := s.guardServingStart(app.ID, "warm expand "+slug); err != nil {
 		return false, err
 	}
 	// Honour a concurrent stop/delete that won the lock first: do not resurrect
