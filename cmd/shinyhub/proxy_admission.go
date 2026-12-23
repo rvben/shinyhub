@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -140,7 +141,15 @@ type routingLookups struct {
 // appRoutingLookups builds the proxy's per-request lookups. The status lookup
 // reports "deploying" from a pending deployment row, and asks deployInFlight
 // (a map read) so a stale pending row cannot mask a stopped or crashed app.
+//
+// A failed app must not serve, even while a replica of it is still running. When
+// its row cannot be read, the status lookup therefore repeats the last answer it
+// got if that was "failed", without a reason. Any other app stays unknown and
+// keeps serving.
 func appRoutingLookups(routes appRoutingSource, deployInFlight func(slug string) bool) routingLookups {
+	// slug -> *byte, for apps last read as failed. The pointer identifies the read
+	// that stored it, so a read that began earlier cannot erase a newer failure.
+	var failed sync.Map
 	return routingLookups{
 		access: func(slug string) string {
 			a, err := routes.GetAppRoutingBySlug(slug)
@@ -157,11 +166,30 @@ func appRoutingLookups(routes appRoutingSource, deployInFlight func(slug string)
 			return a.Name
 		},
 		status: func(slug string) (string, string) {
+			known, wasFailed := failed.Load(slug)
+			forget := func() {
+				if wasFailed {
+					failed.CompareAndDelete(slug, known)
+				}
+			}
 			a, err := routes.GetAppRoutingBySlug(slug)
-			if err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				forget()
 				return "", ""
 			}
-			return a.MissStatus(deployInFlight(slug))
+			if err != nil {
+				if _, ok := failed.Load(slug); ok {
+					return "failed", ""
+				}
+				return "", ""
+			}
+			status, reason := a.MissStatus(deployInFlight(slug))
+			if status == "failed" {
+				failed.Store(slug, new(byte))
+			} else {
+				forget()
+			}
+			return status, reason
 		},
 	}
 }

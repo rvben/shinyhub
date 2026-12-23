@@ -103,3 +103,89 @@ func TestProxyAdmissionInstallsTheRoutingLookups(t *testing.T) {
 		}
 	}
 }
+
+// A failed app is refused even while a replica still runs, so a database error
+// may not turn it back into an unknown app that serves. The same error leaves
+// every other app unknown, which keeps it serving.
+func TestAppRoutingStatusKeepsAFailedAppFailedWhileItCannotBeRead(t *testing.T) {
+	failed := db.AppRouting{Name: "Sales", Status: "failed", LastError: "producer failed"}
+	running := db.AppRouting{Name: "Sales", Status: "running"}
+	routes := &fakeRoutes{apps: map[string]db.AppRouting{"sales": failed, "ops": running}}
+	l := appRoutingLookups(routes, func(string) bool { return false })
+	read := func(slug string, err error) string {
+		t.Helper()
+		routes.err = err
+		status, _ := l.status(slug)
+		return status
+	}
+	locked := errors.New("database is locked")
+
+	if got := read("sales", nil); got != "failed" {
+		t.Fatalf("status = %q, want failed", got)
+	}
+	if got := read("ops", nil); got != "running" {
+		t.Fatalf("status = %q, want running", got)
+	}
+	for range 2 {
+		if got := read("sales", locked); got != "failed" {
+			t.Errorf("failed app while the database is locked: status = %q, want failed", got)
+		}
+	}
+	if got := read("ops", locked); got != "" {
+		t.Errorf("running app while the database is locked: status = %q, want unknown", got)
+	}
+	routes.apps["sales"] = running
+	if got := read("sales", nil); got != "running" {
+		t.Errorf("repaired app: status = %q, want running", got)
+	}
+	if got := read("sales", locked); got != "" {
+		t.Errorf("repaired app while the database is locked: status = %q, want unknown", got)
+	}
+	routes.apps["sales"] = failed
+	read("sales", nil)
+	read("sales", db.ErrNotFound)
+	if got := read("sales", locked); got != "" {
+		t.Errorf("deleted app while the database is locked: status = %q, want unknown", got)
+	}
+}
+
+// interleavedRoutes runs a callback between reading a row and returning it.
+type interleavedRoutes struct {
+	fakeRoutes
+	afterRead func()
+}
+
+func (r *interleavedRoutes) GetAppRoutingBySlug(slug string) (*db.AppRouting, error) {
+	app, err := r.fakeRoutes.GetAppRoutingBySlug(slug)
+	if f := r.afterRead; f != nil {
+		r.afterRead = nil
+		f()
+	}
+	return app, err
+}
+
+// Requests read the status concurrently. One that read "running" just before the
+// app failed may finish last, and must not undo what a later read found.
+func TestAppRoutingStatusEarlierReadDoesNotForgetAFailure(t *testing.T) {
+	for _, before := range []string{"running", "failed"} {
+		t.Run("previously "+before, func(t *testing.T) {
+			routes := &interleavedRoutes{fakeRoutes: fakeRoutes{apps: map[string]db.AppRouting{"sales": {Status: before}}}}
+			l := appRoutingLookups(routes, func(string) bool { return false })
+			l.status("sales")
+			routes.apps["sales"] = db.AppRouting{Status: "running"}
+			routes.afterRead = func() {
+				routes.apps["sales"] = db.AppRouting{Status: "failed"}
+				if status, _ := l.status("sales"); status != "failed" {
+					t.Fatalf("status = %q, want failed", status)
+				}
+			}
+			if status, _ := l.status("sales"); status != "running" {
+				t.Fatalf("earlier read: status = %q, want running", status)
+			}
+			routes.err = errors.New("database is locked")
+			if status, _ := l.status("sales"); status != "failed" {
+				t.Errorf("status while the database is locked = %q, want failed", status)
+			}
+		})
+	}
+}
