@@ -708,7 +708,10 @@ Semantics:
   one-time bootstrap. `bundle_change` is satisfied only when the authoritative
   last writer matches both the current content digest and the canonical
   producer command. Historical successes are not a cache: after another
-  producer writes, a rollback must produce again.
+  producer writes, a rollback must produce again. This also holds when a
+  `keep_serving` run of another bundle or command was stopped before its command
+  ended (interrupted, cancelled, timed out or killed): it may have moved its
+  output into place first, so the record no longer proves what the data is.
 - **Pre-start convergence.** A deploy or rollback prepares the candidate
   environment, confirms every previous consumer has physically stopped, runs every unsatisfied producer
   synchronously against the exact candidate bundle, and only then starts the

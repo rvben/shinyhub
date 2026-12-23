@@ -27,6 +27,9 @@ type ScheduleProducerState struct {
 	PublicationGeneration int64     `json:"publication_generation"`
 	DataWriteSequence     int64     `json:"data_write_sequence"`
 	PublishedAt           time.Time `json:"published_at"`
+	// InDoubt is set when a stopped run of another bundle or command may have
+	// replaced this publication, so it no longer proves what the data is.
+	InDoubt bool `json:"-"`
 }
 
 type ScheduleDeployObligation struct {
@@ -213,7 +216,7 @@ func reconcileScheduleObligationTx(ctx context.Context, tx writeTx, schedule *Sc
 	case schedulespec.DeployTriggerFirstDeploy:
 		satisfied = stateErr == nil && state.PublicationGeneration > 0
 	case schedulespec.DeployTriggerBundleChange:
-		satisfied = stateErr == nil && (state.ContentDigest == digest || strings.HasPrefix(fingerprint, "inputs:")) && state.ProducerFingerprint == fingerprint
+		satisfied = stateErr == nil && !state.InDoubt && (state.ContentDigest == digest || strings.HasPrefix(fingerprint, "inputs:")) && state.ProducerFingerprint == fingerprint
 	default:
 		return nil, fmt.Errorf("invalid deploy trigger %q", schedule.DeployTrigger)
 	}
@@ -283,11 +286,11 @@ func producerStateTx(ctx context.Context, tx writeTx, scheduleID int64) (*Schedu
 	err := tx.QueryRowContext(ctx, `
 		SELECT schedule_id, content_digest, producer_fingerprint, producer_command_json,
 		       deployment_id, app_version, schedule_run_id, publication_generation,
-		       data_write_sequence, published_at
+		       data_write_sequence, published_at, in_doubt <> 0
 		FROM schedule_producer_state WHERE schedule_id = ?`, scheduleID).Scan(
 		&p.ScheduleID, &p.ContentDigest, &p.ProducerFingerprint, &p.ProducerCommandJSON,
 		&deploymentID, &p.AppVersion, &runID, &p.PublicationGeneration,
-		&p.DataWriteSequence, &p.PublishedAt)
+		&p.DataWriteSequence, &p.PublishedAt, &p.InDoubt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -303,6 +306,27 @@ func producerStateTx(ctx context.Context, tx writeTx, scheduleID int64) (*Schedu
 		p.ScheduleRunID = &v
 	}
 	return &p, nil
+}
+
+// markPublicationInDoubtTx records that a stopped run may have replaced the
+// publication recorded for its schedule. A run that keeps the app serving
+// records a publication only when it succeeds, but one that was cut off may
+// already have moved its output into place. The app can keep running on that,
+// yet the record no longer proves which bundle and command the data came from.
+// A run of the recorded bundle and command leaves the proof intact. The next
+// recorded publication clears the mark.
+func markPublicationInDoubtTx(ctx context.Context, tx writeTx, runID int64) error {
+	_, err := tx.ExecContext(ctx, `
+		UPDATE schedule_producer_state SET in_doubt = 1
+		WHERE EXISTS (
+		  SELECT 1 FROM schedule_runs r
+		  WHERE r.id = ? AND r.schedule_id = schedule_producer_state.schedule_id
+		    AND r.publishes_data = 1 AND r.on_failure = 'keep_serving'
+		    AND NOT (r.producer_fingerprint = schedule_producer_state.producer_fingerprint
+		      AND (r.content_digest = schedule_producer_state.content_digest
+		        OR r.producer_fingerprint LIKE 'inputs:%'))
+		)`, runID)
+	return err
 }
 
 func scheduleProducerRepairRequiredTx(ctx context.Context, tx writeTx, scheduleID int64) (bool, error) {
@@ -337,11 +361,11 @@ func (s *Store) GetScheduleProducerState(scheduleID int64) (*ScheduleProducerSta
 	err := s.db.QueryRow(`
 		SELECT schedule_id, content_digest, producer_fingerprint, producer_command_json,
 		       deployment_id, app_version, schedule_run_id, publication_generation,
-		       data_write_sequence, published_at
+		       data_write_sequence, published_at, in_doubt <> 0
 		FROM schedule_producer_state WHERE schedule_id = ?`, scheduleID).Scan(
 		&p.ScheduleID, &p.ContentDigest, &p.ProducerFingerprint, &p.ProducerCommandJSON,
 		&deploymentID, &p.AppVersion, &runID, &p.PublicationGeneration,
-		&p.DataWriteSequence, &p.PublishedAt)
+		&p.DataWriteSequence, &p.PublishedAt, &p.InDoubt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -458,7 +482,7 @@ func (s *Store) claimNextDeployObligation(appID, deploymentID int64, scoped bool
 		    OR
 		    (sc.deploy_trigger = 'bundle_change' AND NOT EXISTS (
 		      SELECT 1 FROM schedule_producer_state ps
-		      WHERE ps.schedule_id = sc.id
+		      WHERE ps.schedule_id = sc.id AND ps.in_doubt = 0
 		        AND (ps.content_digest = o.content_digest OR o.producer_fingerprint LIKE 'inputs:%')
 		        AND ps.producer_fingerprint = o.producer_fingerprint
 		    ))

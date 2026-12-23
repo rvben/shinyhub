@@ -233,6 +233,13 @@ func (s *Store) CompleteScheduleRun(p CompleteScheduleRunParams) (*ScheduleRunCo
 			return nil, fmt.Errorf("complete schedule run: record data uncertainty: %w", err)
 		}
 	}
+	// A command that ended with its own exit code and no success has published
+	// nothing under keep_serving. Without one it was cut off at an unknown point.
+	if p.Status != "succeeded" && p.DataWriteAttempted && p.ExitCode == nil {
+		if err := markPublicationInDoubtTx(ctx, tx, p.RunID); err != nil {
+			return nil, fmt.Errorf("complete schedule run: put publication in doubt: %w", err)
+		}
+	}
 	if p.Status == "succeeded" && publishesData != 0 && sourceDigest != "" && producerFingerprint != "" {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO schedule_producer_state
@@ -249,7 +256,8 @@ func (s *Store) CompleteScheduleRun(p CompleteScheduleRunParams) (*ScheduleRunCo
 				schedule_run_id = excluded.schedule_run_id,
 				publication_generation = schedule_producer_state.publication_generation + 1,
 				data_write_sequence = excluded.data_write_sequence,
-				published_at = excluded.published_at`,
+				published_at = excluded.published_at,
+				in_doubt = 0`,
 			scheduleID, sourceDigest, producerFingerprint, producerCommandJSON,
 			sourceDeploymentID, sourceVersion, p.RunID, dataWriteSequence, p.FinishedAt,
 		); err != nil {

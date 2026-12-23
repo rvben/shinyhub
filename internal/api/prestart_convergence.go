@@ -304,7 +304,7 @@ func (s *Server) populateUnsatisfiedProducers(plan *prestartSchedulePlan, candid
 		case schedulespec.DeployTriggerFirstDeploy:
 			satisfied = stateErr == nil && state.PublicationGeneration > 0
 		case schedulespec.DeployTriggerBundleChange:
-			satisfied = stateErr == nil && (state.ContentDigest == digest || strings.HasPrefix(fingerprint, "inputs:")) && state.ProducerFingerprint == fingerprint
+			satisfied = stateErr == nil && !state.InDoubt && (state.ContentDigest == digest || strings.HasPrefix(fingerprint, "inputs:")) && state.ProducerFingerprint == fingerprint
 		}
 		if stateErr != nil && !errors.Is(stateErr, db.ErrNotFound) {
 			return stateErr

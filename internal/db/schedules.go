@@ -636,7 +636,8 @@ func (s *Store) GetScheduleRun(runID int64) (*ScheduleRun, error) {
 // physical write sequence, because a crashed owner cannot prove whether that
 // process reached its mutable-data command before disappearing. A run admitted
 // with on_failure=keep_serving is exempt: its producer publishes atomically, so
-// a process that died mid-run left the earlier publication in place.
+// a process that died mid-run left one complete publication in place, although
+// not necessarily the recorded one (see markPublicationInDoubtTx).
 //
 // It returns one transition per run it terminalized, with each run's
 // schedule_run_interrupted audit event committed in the same transaction, so
@@ -728,6 +729,9 @@ func (s *Store) MarkRunningSchedulesInterrupted() ([]ScheduleRunTransition, erro
 					`+uncertaintyKeepUnavoidableSQL, t.ScheduleID, sequence, t.RunID, t.RunID); err != nil {
 				return nil, fmt.Errorf("mark interrupted: record writer %d uncertainty: %w", t.RunID, err)
 			}
+		}
+		if err := markPublicationInDoubtTx(ctx, tx, t.RunID); err != nil {
+			return nil, fmt.Errorf("mark interrupted: put publication of run %d in doubt: %w", t.RunID, err)
 		}
 		audit, err := s.insertScheduleRunAuditTx(ctx, tx, t)
 		if err != nil {
@@ -1603,7 +1607,7 @@ func (s *Store) scheduleFreshness(where string, args ...any) ([]ScheduleFreshnes
 		    ) THEN 1
 		    WHEN sc.deploy_trigger = 'bundle_change' AND EXISTS (
 		      SELECT 1 FROM schedule_producer_state ps
-		      WHERE ps.schedule_id=sc.id AND ((sc.inputs_json IN ('','[]','null') AND ps.content_digest=(
+		      WHERE ps.schedule_id=sc.id AND ps.in_doubt=0 AND ((sc.inputs_json IN ('','[]','null') AND ps.content_digest=(
               SELECT content_digest FROM deployments WHERE app_id=sc.app_id AND status='succeeded' ORDER BY id DESC LIMIT 1
             )) OR EXISTS (
               SELECT 1 FROM schedule_deploy_obligations scoped

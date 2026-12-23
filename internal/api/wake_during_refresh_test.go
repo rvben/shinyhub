@@ -430,3 +430,43 @@ func TestRestoreAfterFailedDeployDuringRefresh(t *testing.T) {
 		})
 	}
 }
+
+// Rolling back to a published bundle skips its producer only while the recorded
+// publication is known to be the data on disk. A run of another bundle that was
+// stopped from outside may have replaced it.
+func TestPrestartPlanRepeatsAProducerWhosePublicationIsInDoubt(t *testing.T) {
+	f := newRefreshingHibernatedApp(t, "multiplex", schedulespec.OnFailureKeepServing)
+	trigger := schedulespec.DeployTriggerBundleChange
+	if err := f.store.UpdateSchedule(f.schedule, db.UpdateScheduleParams{DeployTrigger: &trigger}); err != nil {
+		t.Fatal(err)
+	}
+	producers := func() int {
+		t.Helper()
+		plan, err := f.srv.planPrestartSchedules(f.app, nil, "sha256:v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(plan.producers)
+	}
+	if got := producers(); got != 0 {
+		t.Fatalf("producers to run for the published bundle = %d, want none", got)
+	}
+	state, err := f.store.GetScheduleProducerState(f.schedule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.InsertScheduleRun(db.InsertScheduleRunParams{
+		ScheduleID: f.schedule, Status: "running", Trigger: "manual", StartedAt: time.Now().UTC(),
+		OnSuccess: "none", RollFallback: "defer", OnFailure: schedulespec.OnFailureKeepServing,
+		ContentDigest: "sha256:v2", ProducerFingerprint: state.ProducerFingerprint,
+		ProducerCommandJSON: state.ProducerCommandJSON, PublishesData: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.MarkRunningSchedulesInterrupted(); err != nil {
+		t.Fatal(err)
+	}
+	if got := producers(); got != 1 {
+		t.Errorf("producers to run after an interrupted run of another bundle = %d, want 1", got)
+	}
+}

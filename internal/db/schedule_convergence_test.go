@@ -679,3 +679,100 @@ func TestScheduleConvergence_MissingDigestMattersOnlyToDeployTriggeredSchedules(
 		t.Fatalf("reconcile: %v", err)
 	}
 }
+
+// A keep_serving run that is cut off may have moved its output into place before
+// it could be recorded. The recorded publication then no longer proves that the
+// data fits the bundle it names, so a return to that bundle has to run the
+// producer again.
+func TestDeployObligation_StoppedRunOfAnotherBundlePutsPublicationInDoubt(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		exitCode     *int
+		otherBundle  bool
+		wantDoubt    bool
+	}{
+		{"interrupted run of another bundle", "interrupted", nil, true, true},
+		{"timed out run of another bundle", "timed_out", nil, true, true},
+		{"cancelled run of another bundle", "cancelled", nil, true, true},
+		{"killed run of another bundle", "failed", nil, true, true},
+		// The policy states that a job that ends by itself unsuccessfully has
+		// published nothing.
+		{"failed run of another bundle", "failed", intPtr(1), true, false},
+		{"interrupted run of the same bundle", "interrupted", nil, false, false},
+		{"timed out run of the same bundle", "timed_out", nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOnFailureFixture(t, "stopped-run", schedulespec.OnFailureKeepServing)
+			f.finish(t, f.run(t, "schedule"), "succeeded")
+			setEnabled := func(enabled bool) {
+				t.Helper()
+				if err := f.store.UpdateSchedule(f.schedule, db.UpdateScheduleParams{Enabled: &enabled}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A disabled schedule owes the new bundle nothing, but can be run by hand.
+			setEnabled(false)
+			if tc.otherBundle {
+				f.dep = promoteConvergenceDeployment(t, f.store, f.appID, "v2", "sha256:v2")
+			}
+			run := f.run(t, "manual")
+			if tc.status == "interrupted" {
+				if _, err := f.store.MarkRunningSchedulesInterrupted(); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := f.store.CompleteScheduleRun(db.CompleteScheduleRunParams{
+				// A clock that was set back must not hide the run.
+				RunID: run, Status: tc.status, ExitCode: tc.exitCode, FinishedAt: time.Now().UTC().Add(-time.Hour),
+				DataWriteAttempted: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// A later failure publishes nothing, and once history is pruned to it
+			// the run that was cut off is no longer on record.
+			later := f.run(t, "manual")
+			if _, err := f.store.CompleteScheduleRun(db.CompleteScheduleRunParams{
+				RunID: later, Status: "failed", ExitCode: intPtr(1), FinishedAt: time.Now().UTC(), DataWriteAttempted: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.PruneScheduleRuns(f.schedule, 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.GetScheduleRun(run); !errors.Is(err, db.ErrNotFound) {
+				t.Fatalf("stopped run after pruning: %v, want it gone", err)
+			}
+			setEnabled(true)
+			back := promoteConvergenceDeployment(t, f.store, f.appID, "v1-again", "sha256:v1")
+			check := func(doubt bool) {
+				t.Helper()
+				status, claim := "satisfied", error(db.ErrNotFound)
+				if doubt {
+					status, claim = "pending", nil
+				}
+				got, err := f.store.ReconcileDeployObligationsForDeployment(f.appID, back.ID)
+				if err != nil || len(got) != 1 || got[0].Status != status {
+					t.Errorf("obligations = %+v, %v; want one %s", got, err, status)
+				}
+				state, err := f.store.GetScheduleProducerState(f.schedule)
+				if err != nil || state.InDoubt != doubt {
+					t.Errorf("producer state = %+v, %v; want in doubt = %v", state, err, doubt)
+				}
+				rows, err := f.store.ScheduleFreshnessByApp(f.appID)
+				if err != nil || len(rows) != 1 || rows[0].DeployTriggerSatisfied == doubt {
+					t.Errorf("freshness = %+v, %v; want deploy trigger satisfied = %v", rows, err, !doubt)
+				}
+				if _, err := f.store.ClaimNextDeployObligationFor(f.appID, back.ID); !errors.Is(err, claim) {
+					t.Errorf("claim the obligation: %v, want %v", err, claim)
+				}
+			}
+			check(tc.wantDoubt)
+			if quarantined, err := f.store.AppCompatibilityQuarantined(f.appID); err != nil || quarantined {
+				t.Errorf("quarantined = %v, %v; the policy keeps the app serving", quarantined, err)
+			}
+			// A new publication is proof again.
+			f.dep = back
+			f.finish(t, f.run(t, "manual"), "succeeded")
+			check(false)
+		})
+	}
+}
