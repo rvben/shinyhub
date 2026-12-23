@@ -705,3 +705,28 @@ func TestOnFailure_RestartInterruptionOrdersAfterSameSecondFinish(t *testing.T) 
 	}
 	t.Fatal("no attempt finished both runs within one second")
 }
+
+// DataRefreshBlocksStart answers one question for the wait page: is a running
+// data refresh what keeps this app from starting. Another app's refresh, a
+// finished one and an unknown slug are all "no", not errors.
+func TestDataRefreshBlocksStart(t *testing.T) {
+	f := newOnFailureFixture(t, "refresh-blocks", schedulespec.OnFailureQuarantine)
+	newScheduleAppFixture(t, f.store, "refresh-bystander")
+	check := func(when, slug string, want bool) {
+		t.Helper()
+		got, err := f.store.DataRefreshBlocksStart(slug)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if got != want {
+			t.Errorf("%s: DataRefreshBlocksStart(%q) = %v, want %v", when, slug, got, want)
+		}
+	}
+	check("before any run", f.slug, false)
+	runID := f.run(t, "schedule")
+	check("while the run is running", f.slug, true)
+	check("while another app's run is running", "refresh-bystander", false)
+	check("unknown app", "refresh-nobody", false)
+	f.finish(t, runID, "succeeded")
+	check("after the run", f.slug, false)
+}

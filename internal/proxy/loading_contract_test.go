@@ -68,7 +68,8 @@ func TestWaitPagesExposeEveryIDTheirScriptsUse(t *testing.T) {
 		page   string
 	}{
 		{"loading", loadingScript, loadingPage},
-		{"deploying", deployingScript, deployingPage},
+		{"deploying", uncappedWaitScript, deployingPage},
+		{"refreshing", uncappedWaitScript, refreshingPage},
 		{"waiting", waitingScript, waitingPage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,10 +80,10 @@ func TestWaitPagesExposeEveryIDTheirScriptsUse(t *testing.T) {
 						tc.name, m[1], attr)
 				}
 			}
-			// deployingScript touches no elements, so an empty match set is
-			// legitimate there and only there. Anywhere else it means the
+			// uncappedWaitScript touches no elements, so an empty match set is
+			// legitimate for its pages and only there. Anywhere else it means the
 			// pattern stopped matching and every assertion above was skipped.
-			if len(matches) == 0 && tc.name != "deploying" {
+			if len(matches) == 0 && tc.script != uncappedWaitScript {
 				t.Fatalf("%s script matched no getElementById calls; elementIDPattern no longer matches the script and this test proves nothing", tc.name)
 			}
 		})

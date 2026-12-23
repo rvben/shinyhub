@@ -260,9 +260,10 @@ user session. Failed boots still appear as crashed or degraded apps, and an
 upstream failure after readiness remains a `proxy_upstream_error` warning.
 
 `proxy_access` records the actual downstream status. When ShinyHub serves a
-starting, deploying, stopped, or crashed page instead of app content, it also
-records `fallback: true` and `fallback_reason`. Browser starting pages can
-return 200; an unreachable previously ready upstream is identified by
+starting, deploying, data refresh, stopped, or crashed page instead of app
+content, it also records `fallback: true` and `fallback_reason`.
+`fallback_reason: "data-refresh"` marks an app that cannot start until a running
+data refresh ends. Browser starting pages can return 200; an unreachable previously ready upstream is identified by
 `fallback_reason: "upstream-error"` rather than appearing as an unqualified
 success.
 

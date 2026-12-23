@@ -123,11 +123,25 @@ func waitPage(title, msg, script string) string {
   <button id="shinyhub-retry" style="display:none">Try again</button>
 </div>
 <script>
-` + script + `
+` + tabStoreScript + "\n" + script + `
 </script>
 </body>
 </html>`
 }
+
+// tabStoreScript gives every wait script its tabStore: the tab's sessionStorage,
+// or a store that remembers nothing when reading or writing it throws, because the
+// browser denies it or its quota is used up. The retry is what gets the visitor to the app, so it must not depend
+// on storage. Without a remembered deadline a page keeps asking and never gives up.
+const tabStoreScript = `var tabStore = (function(){
+  try {
+    sessionStorage.setItem('shinyhub-probe', '1');
+    sessionStorage.removeItem('shinyhub-probe');
+    return sessionStorage;
+  } catch (e) {
+    return { getItem: function(){ return null; }, setItem: function(){}, removeItem: function(){} };
+  }
+})();`
 
 // loadingScript polls the app by reloading the page and gives up after ~60 s
 // with a manual retry button.
@@ -155,28 +169,29 @@ const loadingScript = `(function(){
   var INTERVAL_MS = 3000;
   var MIN_DELAY_MS = 250;
   var key = 'shinyhub-retry:' + window.location.pathname;
+  tabStore.removeItem('shinyhub-capacity:' + window.location.pathname);
   var nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {};
-  if (nav.type !== 'reload') { sessionStorage.removeItem(key); }
+  if (nav.type !== 'reload') { tabStore.removeItem(key); }
   var box = document.getElementById('shinyhub-box');
   var title = document.getElementById('shinyhub-title');
   var msg = document.getElementById('shinyhub-msg');
   var retry = document.getElementById('shinyhub-retry');
   retry.addEventListener('click', function(){ window.location.reload(); });
-  var deadline = parseInt(sessionStorage.getItem(key) || '0', 10);
+  var deadline = parseInt(tabStore.getItem(key) || '0', 10);
   if (!deadline) {
     deadline = Date.now() + BUDGET_MS;
-    sessionStorage.setItem(key, String(deadline));
+    tabStore.setItem(key, String(deadline));
   }
   if (Date.now() >= deadline) {
     // Terminal: this branch schedules no reload, so the deadline has done its
     // job and clearing it is what makes the NEXT start in this tab a real
     // wait. An expired deadline left behind would make a later load give up
     // on arrival, reporting a 60-second wait that never happened.
-    sessionStorage.removeItem(key);
+    tabStore.removeItem(key);
     box.classList.add('error');
     title.textContent = 'App did not start';
-    msg.textContent = 'Gave up after ' + (BUDGET_MS / 1000) +
-      ' seconds. The app may have failed to deploy or is missing its bundle.';
+    msg.textContent = 'The app was not ready after ' + (BUDGET_MS / 1000) +
+      ' seconds. It may still be starting. Try again, and contact the app owner if this keeps happening.';
     retry.style.display = 'inline-block';
     return;
   }
@@ -188,16 +203,16 @@ const loadingScript = `(function(){
   setTimeout(function(){ window.location.reload(); }, delay);
 })();`
 
-// deployingScript reloads every 3 s with no give-up cap. While a deployment
-// is in flight the server keeps serving the deploying page, and the pending
-// deployment row resolves on every handler path (promote, fail, or startup
-// reconciliation), so the refresh loop is bounded by the deploy itself, not
-// by a client-side count. It also clears the loading page's give-up deadline
-// so the post-deploy boot phase gets a fresh ~60 s window instead of
-// inheriting a deadline that ran while the deploy was building.
-const deployingScript = `(function(){
-  var key = 'shinyhub-retry:' + window.location.pathname;
-  sessionStorage.removeItem(key);
+// uncappedWaitScript reloads every 3 s with no give-up cap. It belongs to the
+// pages whose wait the server bounds: a pending deployment row resolves on
+// every handler path (promote, fail, or startup reconciliation), and a running
+// data refresh ends with its job, its timeout, or startup reconciliation. A
+// client-side count would report a failure while the wait is still legitimate.
+// It also clears the give-up deadlines of the starting and capacity pages, so a
+// wait that follows gets a fresh ~60 s window instead of one that ran out here.
+const uncappedWaitScript = `(function(){
+  tabStore.removeItem('shinyhub-retry:' + window.location.pathname);
+  tabStore.removeItem('shinyhub-capacity:' + window.location.pathname);
   setTimeout(function(){ window.location.reload(); }, 3000);
 })();`
 
@@ -210,10 +225,19 @@ var loadingPage = waitPage("Starting app…",
 // deployingPage is served on a miss while a deployment (deploy or rollback)
 // is in flight for the slug: the deploy tears the pool down before the new
 // pool boots. The copy is version-neutral because rollbacks take this path
-// too. See deployingScript for why it never gives up on its own.
+// too. See uncappedWaitScript for why it never gives up on its own.
 var deployingPage = waitPage("Deploying app…",
 	"A deployment is in progress. This can take a few minutes. This page will refresh automatically.",
-	deployingScript)
+	uncappedWaitScript)
+
+// refreshingPage is served on a miss while a running data refresh keeps the app
+// from starting. A refresh takes as long as its job takes, so this page never
+// gives up, and each of its reloads fires the wake again: the first one after
+// the refresh ends is what starts the app. It names no schedule, because app
+// visitors see it.
+var refreshingPage = waitPage("Waiting for a data refresh…",
+	"The app opens here once its data has been refreshed. This page will refresh automatically.",
+	uncappedWaitScript)
 
 // waitingScript is the render-capacity counterpart of loadingScript. Two
 // things differ, each for its own reason.
@@ -239,25 +263,25 @@ const waitingScript = `(function(){
   var INTERVAL_MS = 1500;
   var JITTER_MS = 500;
   var key = 'shinyhub-capacity:' + window.location.pathname;
-  sessionStorage.removeItem('shinyhub-retry:' + window.location.pathname);
+  tabStore.removeItem('shinyhub-retry:' + window.location.pathname);
   var nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {};
-  if (nav.type !== 'reload') { sessionStorage.removeItem(key); }
+  if (nav.type !== 'reload') { tabStore.removeItem(key); }
   var box = document.getElementById('shinyhub-box');
   var title = document.getElementById('shinyhub-title');
   var msg = document.getElementById('shinyhub-msg');
   var retry = document.getElementById('shinyhub-retry');
   retry.addEventListener('click', function(){ window.location.reload(); });
-  var deadline = parseInt(sessionStorage.getItem(key) || '0', 10);
+  var deadline = parseInt(tabStore.getItem(key) || '0', 10);
   if (!deadline) {
     deadline = Date.now() + BUDGET_MS;
-    sessionStorage.setItem(key, String(deadline));
+    tabStore.setItem(key, String(deadline));
   }
   if (Date.now() >= deadline) {
     // Terminal: this branch schedules no reload, so the budget has done its
     // job and clearing it is what makes the NEXT wait in this tab a real
     // wait. An expired deadline left behind would make a later gated load
     // give up on arrival, reporting a 60-second wait that never happened.
-    sessionStorage.removeItem(key);
+    tabStore.removeItem(key);
     box.classList.add('error');
     title.textContent = 'Still at capacity';
     msg.textContent = 'No render capacity freed up in ' + (BUDGET_MS / 1000) +
@@ -301,12 +325,17 @@ const MsgPoolSaturated = "Service temporarily at capacity, please retry."
 const LoadingPageSentinel = "Starting app"
 
 // DeployingPageSentinel is the deployingPage counterpart of
-// LoadingPageSentinel: always present in the deploying wait page and in
-// neither of the other miss pages.
+// LoadingPageSentinel: always present in the deploying wait page and in none
+// of the other wait pages.
 const DeployingPageSentinel = "Deploying app"
 
+// RefreshingPageSentinel is the refreshingPage counterpart of
+// LoadingPageSentinel: always present in the data-refresh wait page and in none
+// of the other wait pages.
+const RefreshingPageSentinel = "Waiting for a data refresh"
+
 // WaitingPageSentinel is the waitingPage counterpart of LoadingPageSentinel:
-// always present in the render-capacity wait page and in neither of the other
+// always present in the render-capacity wait page and in none of the other
 // wait pages. Tests assert on it to tell "busy" apart from "starting", which
 // the two pages otherwise render near-identically.
 const WaitingPageSentinel = "Waiting for capacity"
@@ -486,6 +515,10 @@ type Proxy struct {
 	// app serves a clear status page instead of the endlessly-retrying loading
 	// page. nil => always serve the loading page (the prior behaviour).
 	appStatusFn func(slug string) (status, reason string)
+	// dataRefreshFn reports whether a running data refresh keeps the app from
+	// starting. It is asked only on a miss, never for a request that routes.
+	// nil => a miss is always reported as an app that is starting.
+	dataRefreshFn func(slug string) bool
 	// appNameFn reports the friendly display name used by the injected app
 	// switcher. It is resolved only for top-level HTML pages while app nav is on.
 	appNameFn       func(slug string) string
@@ -1545,6 +1578,26 @@ func (p *Proxy) SetAppStatusLookup(fn func(slug string) (status, reason string))
 	p.mu.Unlock()
 }
 
+// SetDataRefreshLookup registers a callback that reports whether a running data
+// refresh keeps an app from starting. A visitor who finds no live backend then
+// gets a page that says so and waits as long as the refresh does, instead of
+// the starting page, which gives up after a minute. The callback runs outside
+// the route lock, once per miss.
+func (p *Proxy) SetDataRefreshLookup(fn func(slug string) bool) {
+	p.mu.Lock()
+	p.dataRefreshFn = fn
+	p.mu.Unlock()
+}
+
+// waitsForDataRefresh reports whether a running data refresh is what keeps slug
+// from starting.
+func (p *Proxy) waitsForDataRefresh(slug string) bool {
+	p.mu.RLock()
+	fn := p.dataRefreshFn
+	p.mu.RUnlock()
+	return fn != nil && fn(slug)
+}
+
 // SetVersionSwitchLookup supplies the immutable served bundle's reload policy.
 func (p *Proxy) SetVersionSwitchLookup(fn func(string, int64) string) {
 	p.mu.Lock()
@@ -1598,11 +1651,11 @@ func (p *Proxy) getAppStatusLookup() func(string) (string, string) {
 	return fn
 }
 
-// writeWaitPage writes one of the three auto-refreshing wait pages (loading,
-// deploying, waiting-for-capacity).
+// writeWaitPage writes one of the auto-refreshing wait pages (loading,
+// deploying, data refresh, waiting-for-capacity).
 //
 // Cache-Control: no-store is not hygiene here, it is required for correctness.
-// Two of these are served with 200, which RFC 9111 lists as heuristically
+// All but the capacity page are served with 200, which RFC 9111 lists as heuristically
 // cacheable, so a response carrying no freshness information at all may be
 // stored and replayed by any shared cache or by the browser's back/forward
 // cache. The body is a page whose entire purpose is to stop being true: a
@@ -1633,7 +1686,9 @@ func (p *Proxy) deferStartingCapacity(w http.ResponseWriter, r *http.Request, sl
 // crashed or stopped app gets a clear, static status page so the user sees why
 // it is unavailable; an app with a deployment in flight gets the deploying
 // wait page (auto-refresh, no give-up, no wake); anything else fires the wake
-// trigger and gets the auto-retrying loading page (the normal cold-start path).
+// trigger and gets an auto-retrying page: the data-refresh page while a refresh
+// keeps the app from starting, otherwise the loading page (the normal
+// cold-start path).
 func (p *Proxy) serveMissPage(w http.ResponseWriter, r *http.Request, slug string, trigger func(context.Context, string)) {
 	// A platform probe asked the app a question; a page of the platform's is
 	// not the app's answer, and the probe never asks for capacity.
@@ -1698,6 +1753,13 @@ func (p *Proxy) serveMissPage(w http.ResponseWriter, r *http.Request, slug strin
 	if sr, ok := w.(*statusRecorder); !ok || sr.proxyErr == nil {
 		p.recordReject(w, slug, ReasonReplicaStarting, registered)
 	}
+	page := loadingPage
+	if p.waitsForDataRefresh(slug) {
+		page = refreshingPage
+		if sr, ok := w.(*statusRecorder); ok && sr.proxyErr == nil {
+			sr.fallbackReason = "data-refresh"
+		}
+	}
 	w.Header().Set("Retry-After", "1")
 	// Do not hand an HTML shell to an upgrade, mutation, or subresource. Keep
 	// legacy GET clients with no negotiation headers on the browser wait path.
@@ -1706,7 +1768,7 @@ func (p *Proxy) serveMissPage(w http.ResponseWriter, r *http.Request, slug strin
 		http.Error(w, "App is temporarily unavailable; retry shortly.", http.StatusServiceUnavailable)
 		return
 	}
-	writeWaitPage(w, http.StatusOK, p.decorateAppPage(loadingPage, slug, r))
+	writeWaitPage(w, http.StatusOK, p.decorateAppPage(page, slug, r))
 }
 
 // SetSlugExists registers a synchronous predicate that the proxy uses to
@@ -2244,7 +2306,7 @@ func (p *Proxy) newReplicaBackend(pool *backendPool, slug string, index int, tar
 	// and this forwarded request. Trigger a wake and serve the loading page
 	// (HTTP 200) so the client retries while the replica is (re)started, instead
 	// of a dead-end 502. The loading page self-limits to ~60 s of retries
-	// (loadingPageMaxRetries on the client), so a genuinely broken backend ends
+	// (the loading page's time budget on the client), so a genuinely broken backend ends
 	// in the bounded "try again" page rather than looping. This recovery is
 	// unconditional: it applies to single-node and clustered deployments alike
 	// (the wake trigger is wired on every instance), since the dead-replica race

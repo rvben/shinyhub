@@ -110,6 +110,10 @@ func configureProxyAdmission(cfg *config.Config, store *db.Store, srv *api.Serve
 	prx.SetAppStatusLookup(routing.status)
 	prx.SetAppNameLookup(routing.name)
 
+	// Tell a visitor whose app cannot start until its data refresh ends that
+	// this is the wait, rather than counting it down as a failed start.
+	prx.SetDataRefreshLookup(dataRefreshLookup(store))
+
 	prx.SetVersionSwitchLookup(versionSwitchPolicyLookup(store))
 
 	// Hold a request for a not-yet-routable app while its wake completes, so a
@@ -159,6 +163,20 @@ func appRoutingLookups(routes appRoutingSource, deployInFlight func(slug string)
 			}
 			return a.MissStatus(deployInFlight(slug))
 		},
+	}
+}
+
+// dataRefreshLookup reports whether a running data refresh keeps an app from
+// starting. When the store cannot answer, the visitor gets the starting page,
+// which makes no claim about why the app is not up yet.
+func dataRefreshLookup(store *db.Store) func(slug string) bool {
+	return func(slug string) bool {
+		blocked, err := store.DataRefreshBlocksStart(slug)
+		if err != nil {
+			slog.Warn("wait page: data refresh state unavailable", "slug", slug, "err", err)
+			return false
+		}
+		return blocked
 	}
 }
 

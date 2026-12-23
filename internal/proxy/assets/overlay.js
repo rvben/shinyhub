@@ -2,8 +2,8 @@
  * Status overlay: explains a mid-session disconnect that the app itself cannot
  * explain.
  *
- * The wait pages (loadingPage, deployingPage) tell a visitor why the app is not
- * there when they arrive. Nothing told them why it left while they were using
+ * The wait pages (loadingPage, deployingPage, refreshingPage) tell a visitor why
+ * the app is not there when they arrive. Nothing told them why it left while they were using
  * it: Shiny's own grey overlay reports the socket dropped, which is true and
  * useless, because the app process is the one thing that cannot know whether it
  * was hibernated, redeployed, or simply died. ShinyHub knows. This asks it.

@@ -69,6 +69,17 @@ var missPageSurfaces = []struct {
 		refreshes: true,
 	},
 	{
+		name: "waiting for a data refresh",
+		setup: func(_ *testing.T, p *Proxy) {
+			p.SetSlugExists(func(string) (bool, error) { return true, nil })
+			p.SetDataRefreshLookup(func(string) bool { return true })
+			p.SetWakeHoldTimeout(10 * time.Millisecond)
+		},
+		target:    "/app/demo/",
+		sentine:   RefreshingPageSentinel,
+		refreshes: true,
+	},
+	{
 		name: "at capacity",
 		setup: func(t *testing.T, p *Proxy) {
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -21,10 +21,30 @@ const appCompatibilityFailuresSQL = `EXISTS (
 )`
 
 // All durable compatibility blockers must clear before consumers may return.
-const appCompatibilityBlockersSQL = appCompatibilityFailuresSQL + ` OR EXISTS (
+const appCompatibilityBlockersSQL = appCompatibilityFailuresSQL + ` OR ` + dataRefreshBlocksStartSQL
+
+// dataRefreshBlocksStartSQL holds for an apps row whose consumers may not start
+// because a data-publishing run is running, which includes one still queued for
+// its turn to write.
+const dataRefreshBlocksStartSQL = `EXISTS (
  SELECT 1 FROM schedule_runs r JOIN app_schedules sc ON sc.id = r.schedule_id
  WHERE sc.app_id = apps.id AND r.publishes_data = 1 AND r.status = 'running'
 )`
+
+// DataRefreshBlocksStart reports whether a running data refresh keeps the app
+// with slug from starting. An unknown slug is not waiting for anything.
+func (s *Store) DataRefreshBlocksStart(slug string) (bool, error) {
+	defer s.timed("DataRefreshBlocksStart")()
+	var blocked int
+	err := s.db.QueryRow(`SELECT CASE WHEN `+dataRefreshBlocksStartSQL+` THEN 1 ELSE 0 END FROM apps WHERE slug = ?`, slug).Scan(&blocked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check data refresh of app %q: %w", slug, err)
+	}
+	return blocked != 0, nil
+}
 
 type producerStatusChange struct {
 	slug, from, to, reason string

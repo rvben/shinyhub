@@ -128,7 +128,7 @@ func TestServeMissPage_DeployingServesDeployAwareWaitPage(t *testing.T) {
 	if !strings.Contains(body, proxy.DeployingPageSentinel) {
 		t.Error("deploying page missing its sentinel copy")
 	}
-	if !strings.Contains(body, "sessionStorage.removeItem") {
+	if !strings.Contains(body, "tabStore.removeItem") {
 		t.Error("deploying page must clear the give-up deadline")
 	}
 	if !strings.Contains(body, "window.location.reload") {
@@ -228,5 +228,99 @@ func TestServeMissPage_FailedShowsUnavailable(t *testing.T) {
 	}
 	if !entry.Fallback || entry.FallbackReason != "app-failed" || entry.Status != http.StatusServiceUnavailable {
 		t.Fatalf("failed app access log: %+v", entry)
+	}
+}
+
+// refreshBlockedProxy serves one app with no live backend whose start waits for
+// a running data refresh.
+func refreshBlockedProxy(status string) *proxy.Proxy {
+	p := proxy.New()
+	p.SetPoolSize("report", 1)
+	p.SetWakeHoldTimeout(time.Millisecond)
+	p.SetAppStatusLookup(func(string) (string, string) { return status, "" })
+	p.SetDataRefreshLookup(func(slug string) bool { return slug == "report" })
+	return p
+}
+
+// The visitor must learn what the wait is for, and the page must outlast it:
+// no give-up state, and a reload that asks for the app again.
+func TestServeMissPage_DataRefreshServesItsOwnWaitPage(t *testing.T) {
+	p := refreshBlockedProxy("hibernated")
+	woken := make(chan string, 1)
+	p.SetWakeTrigger(func(_ context.Context, slug string) {
+		select {
+		case woken <- slug:
+		default:
+		}
+	})
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/report/", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, needle := range []string{proxy.RefreshingPageSentinel, "window.location.reload", "tabStore.removeItem"} {
+		if !strings.Contains(body, needle) {
+			t.Errorf("data refresh page missing %q", needle)
+		}
+	}
+	for _, other := range []string{proxy.LoadingPageSentinel, proxy.DeployingPageSentinel, proxy.WaitingPageSentinel, "BUDGET_MS", "App did not start"} {
+		if strings.Contains(body, other) {
+			t.Errorf("data refresh page contains %q", other)
+		}
+	}
+	// Each reload must ask for the app again: the first one after the refresh
+	// ends is what starts it.
+	select {
+	case slug := <-woken:
+		if slug != "report" {
+			t.Errorf("woke %q, want report", slug)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("a visit during a data refresh did not ask for the app to start")
+	}
+}
+
+// Only an app that would otherwise be starting is waiting for its data. Every
+// other state has its own cause, and the refresh must not hide it.
+func TestServeMissPage_DataRefreshYieldsToOtherCauses(t *testing.T) {
+	for status, want := range map[string]string{
+		"crashed":   "This app crashed",
+		"stopped":   "This app is stopped",
+		"failed":    "An operator must repair the app",
+		"deploying": proxy.DeployingPageSentinel,
+	} {
+		t.Run(status, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			refreshBlockedProxy(status).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/report/", nil))
+			body := rec.Body.String()
+			if !strings.Contains(body, want) {
+				t.Errorf("page for a %s app missing %q", status, want)
+			}
+			if strings.Contains(body, proxy.RefreshingPageSentinel) {
+				t.Errorf("page for a %s app claims it waits for a data refresh", status)
+			}
+		})
+	}
+}
+
+// A request that is not a page load gets the retryable 503 every other cold
+// start gives it, never this page.
+func TestServeMissPage_DataRefreshKeeps503ForNonPageRequests(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/app/report/data.json", nil)
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	rec := httptest.NewRecorder()
+	refreshBlockedProxy("hibernated").ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("503 carries no Retry-After")
+	}
+	if strings.Contains(rec.Body.String(), proxy.RefreshingPageSentinel) {
+		t.Error("a non-page request was answered with the data refresh page")
 	}
 }

@@ -96,6 +96,7 @@ func TestProxyAdmissionInstallsTheRoutingLookups(t *testing.T) {
 		"prx.SetAppAccessLookup(routing.access)",
 		"prx.SetAppStatusLookup(routing.status)",
 		"prx.SetAppNameLookup(routing.name)",
+		"prx.SetDataRefreshLookup(dataRefreshLookup(store))",
 	} {
 		if n := sourceCount(t, "proxy_admission.go", needle); n != 1 {
 			t.Errorf("proxy_admission.go contains %q %d times, want exactly once", needle, n)

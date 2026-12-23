@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 
-// The proxy's wait pages (starting / deploying / at-capacity) are HTML built in
+// The proxy's wait pages (starting / deploying / data refresh / at-capacity) are HTML built in
 // Go, with their behaviour in an inline <script> that no Go test executes. That
 // script is where the user-visible waiting contract lives: how long the page
 // keeps retrying, when it gives up, and whether the next wait in the same tab
@@ -19,19 +19,21 @@ const PROXY_GO = new URL('../../proxy/proxy.go', import.meta.url);
 // extractScript pulls a `const <name> = ` + "`...`" raw string constant out of
 // the Go source. It throws rather than returning empty on a miss, because a
 // silently-empty script would make every test below pass vacuously.
-function extractScript(name) {
+function extractScript(name, marker = 'tabStore.') {
   const src = readFileSync(PROXY_GO, 'utf8');
   const m = new RegExp('const ' + name + ' = `([^`]*)`').exec(src);
   if (!m) throw new Error(`could not extract ${name} from ${PROXY_GO.pathname}`);
   const body = m[1];
-  if (!body.includes('sessionStorage')) {
+  if (!body.includes(marker)) {
     throw new Error(`extracted ${name} does not look like a wait script: ${body.slice(0, 80)}`);
   }
   return body;
 }
 
+const tabStoreScript = extractScript('tabStoreScript', 'sessionStorage');
 const loadingScript = extractScript('loadingScript');
 const waitingScript = extractScript('waitingScript');
+const uncappedWaitScript = extractScript('uncappedWaitScript');
 
 // The wait-page shell, mirroring waitPage() in proxy.go. The ids are the
 // contract between the HTML and the script; TestWaitPages_ExposeEveryIdTheir
@@ -54,10 +56,17 @@ const SHELL = `<!DOCTYPE html><html><body>
 // parameters rather than patched onto the window, so time, jitter, the reload
 // and the scheduled timer are all controllable while the DOM, sessionStorage
 // and everything else stay genuinely real.
-function run(script, { path = '/app/demo/', navType = 'navigate', now = 1_000_000, random = 0, storage = null, requestStart, perfNow } = {}) {
+function run(script, { path = '/app/demo/', navType = 'navigate', now = 1_000_000, random = 0, storage = null, storageDenied = false, storageFull = false, requestStart, perfNow } = {}) {
   const dom = new JSDOM(SHELL, { runScripts: 'outside-only', url: 'http://host' + path });
   const w = dom.window;
   if (storage) for (const [k, v] of storage) w.sessionStorage.setItem(k, v);
+  if (storageDenied) {
+    Object.defineProperty(w, 'sessionStorage', { get() { throw new w.DOMException('denied', 'SecurityError'); } });
+  }
+
+  if (storageFull) {
+    w.Storage.prototype.setItem = () => { throw new w.DOMException('full', 'QuotaExceededError'); };
+  }
 
   const reloads = [];
   const timers = [];
@@ -72,7 +81,7 @@ function run(script, { path = '/app/demo/', navType = 'navigate', now = 1_000_00
     },
   };
   w.eval(
-    '(function(window, setTimeout, Date, Math, performance){' + script + '})(' +
+    '(function(window, setTimeout, Date, Math, performance){' + tabStoreScript + '\n' + script + '})(' +
     '__harness.win, __harness.setTimeout, __harness.Date, __harness.Math, __harness.performance)'
   );
 
@@ -216,6 +225,9 @@ test('starting page: it gives up once the budget is spent and does not poison th
   assert.equal(done.gaveUp, true);
   assert.equal(done.title, 'App did not start');
   assert.match(done.message, /60 seconds/);
+  // The page only knows that time ran out. Naming a cause sends the visitor
+  // after a failure that may not have happened.
+  assert.doesNotMatch(done.message, /deploy|bundle/);
   assert.equal(done.retryVisible, true, 'give-up must offer a manual retry');
   assert.equal(done.timers.length, 0, 'give-up is terminal');
   assert.equal(done.storage().has(RETRY_KEY), false, 'give-up must not leave its spent deadline behind');
@@ -223,3 +235,57 @@ test('starting page: it gives up once the budget is spent and does not poison th
   const again = run(loadingScript, { navType: 'reload', now: 9_000_000, storage: done.storage() });
   assert.equal(again.gaveUp, false, 'a later start must wait again, not give up on arrival');
 });
+
+test('deploying and data refresh pages: they keep asking for as long as the wait lasts', () => {
+  // A data refresh takes as long as its job. An hour in, the page must still be
+  // waiting on its own, because its reload is what starts the app afterwards.
+  let storage = run(uncappedWaitScript).storage();
+  for (const now of [1_060_001, 1_600_000, 4_600_000]) {
+    const r = run(uncappedWaitScript, { navType: 'reload', now, storage });
+    assert.equal(r.gaveUp, false);
+    assert.deepEqual(r.timers.map((t) => t.ms), [3000], 'it must schedule exactly one reload');
+    storage = r.storage();
+  }
+});
+
+test('deploying and data refresh pages: the start that follows gets its full budget', () => {
+  // The tab may have begun on the starting page, so a deadline can predate the
+  // wait. Left behind, it would make the starting page give up on arrival.
+  const started = run(loadingScript);
+  const waited = run(uncappedWaitScript, { navType: 'reload', now: 1_003_000, storage: started.storage() });
+  assert.equal(waited.storage().has(RETRY_KEY), false);
+  const starting = run(loadingScript, { navType: 'reload', now: 4_600_000, storage: waited.storage() });
+  assert.equal(starting.gaveUp, false);
+  assert.equal(starting.storage().get(RETRY_KEY), String(4_600_000 + 60_000));
+});
+
+test('deploying and data refresh pages: a capacity wait that follows gets its full budget', () => {
+  // Capacity pressure, then a long refresh, then pressure again: the second
+  // capacity wait has only just begun.
+  const gated = run(waitingScript);
+  const waited = run(uncappedWaitScript, { navType: 'reload', now: 1_003_000, storage: gated.storage() });
+  const again = run(waitingScript, { navType: 'reload', now: 4_600_000, storage: waited.storage() });
+  assert.equal(again.gaveUp, false, 'a deadline from before the refresh must not end this wait');
+  assert.equal(again.timers.length, 1);
+});
+
+test('starting page: a capacity wait that follows gets its full budget', () => {
+  const gated = run(waitingScript);
+  const starting = run(loadingScript, { navType: 'reload', now: 1_003_000, storage: gated.storage() });
+  const again = run(waitingScript, { navType: 'reload', now: 1_061_000, storage: starting.storage() });
+  assert.equal(again.gaveUp, false, 'a deadline from before the start must not end this wait');
+});
+
+for (const [name, script] of Object.entries({ loadingScript, waitingScript, uncappedWaitScript })) {
+  test(`${name}: it still retries when the browser denies storage or has none left`, () => {
+    // Blocked site data makes the sessionStorage getter itself throw, and a
+    // full quota makes only writes throw. The
+    // retry is what starts the app, so it cannot depend on storage.
+    for (const broken of [{ storageDenied: true }, { storageFull: true }]) {
+      const r = run(script, broken);
+      assert.equal(r.timers.length, 1, `it must schedule exactly one reload with ${JSON.stringify(broken)}`);
+      r.timers[0].fn();
+      assert.equal(r.reloads.length, 1);
+    }
+  });
+}
