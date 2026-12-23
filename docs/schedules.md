@@ -769,7 +769,8 @@ Semantics:
   schedules and schedules retained when absent from a later manifest. Pending
   admission and interrupted server work repair automatically. A producer
   command that runs and fails is left failed for inspection; retry an enabled
-  producer with `shinyhub schedule retry-convergence APP SCHEDULE`. A disabled
+  producer with `shinyhub schedule retry-convergence APP SCHEDULE`. The retry
+  uses the timeout and rollout settings the schedule has at that moment. A disabled
   producer must be enabled first or repaired deliberately with a manual run.
 - **Exact execution provenance.** Admission snapshots `deployment_id`,
   `app_version`, and `content_digest`. Queued work executes that immutable

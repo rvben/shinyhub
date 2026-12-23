@@ -388,6 +388,37 @@ func TestScheduleConvergence_FailureRequiresExplicitRetry(t *testing.T) {
 	}
 }
 
+// An obligation can be dispatched long after it was recorded: after an explicit
+// retry, or because another publication made it owed again. The run then follows
+// the limits the schedule has now, so a raised timeout helps a run that hit it.
+func TestScheduleConvergence_DispatchUsesTheCurrentLimits(t *testing.T) {
+	store := newScheduleStore(t)
+	appID := newScheduleAppFixture(t, store, "current-limits")
+	dep := promoteConvergenceDeployment(t, store, appID, "v1", "sha256:v1")
+	schedule := createConvergenceSchedule(t, store, appID, `["producer"]`, schedulespec.DeployTriggerBundleChange)
+	if _, err := store.ReconcileDeployObligationsForDeployment(appID, dep.ID); err != nil {
+		t.Fatal(err)
+	}
+	timeout, onSuccess, interval, fallback, deferAge := 600, "roll", 120, "restart", 900
+	if err := store.UpdateSchedule(schedule, db.UpdateScheduleParams{
+		TimeoutSeconds: &timeout, OnSuccess: &onSuccess, MinRollIntervalSeconds: &interval,
+		RollFallback: &fallback, MaxDeferAgeSeconds: &deferAge,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.ClaimNextDeployObligationFor(appID, dep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TimeoutSeconds != timeout || got.OnSuccess != onSuccess || got.MinRollIntervalSeconds != interval ||
+		got.RollFallback != fallback || got.MaxDeferAgeSeconds != deferAge {
+		t.Errorf("claimed obligation = %+v, want the schedule's current limits", got)
+	}
+	if got.Status != "dispatching" || got.Attempts != 1 {
+		t.Errorf("claimed obligation: status %s after %d attempts, want dispatching after 1", got.Status, got.Attempts)
+	}
+}
+
 func TestScheduleConvergence_RecoveryRepairsAdmissionWithoutRun(t *testing.T) {
 	store := newScheduleStore(t)
 	appID := newScheduleAppFixture(t, store, "admission-recovery")

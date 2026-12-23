@@ -499,23 +499,29 @@ func (s *Store) claimNextDeployObligation(appID, deploymentID int64, scoped bool
 		}
 		return nil, err
 	}
-	res, err := tx.ExecContext(ctx, `
+	// An obligation can wait for a long time, or be owed again after it was met,
+	// while its schedule is edited. The command is part of its identity, but the
+	// run takes the limits and rollout settings that hold when it is dispatched.
+	id := o.ID
+	o, err = scanDeployObligation(tx.QueryRowContext(ctx, `
 		UPDATE schedule_deploy_obligations
 		SET status = 'dispatching', attempts = attempts + 1,
-		    updated_at = CURRENT_TIMESTAMP, last_error = '', next_attempt_at = NULL
-		WHERE id = ? AND status = 'pending'`, o.ID)
+		    updated_at = CURRENT_TIMESTAMP, last_error = '', next_attempt_at = NULL,
+		    (timeout_seconds, on_success, min_roll_interval_seconds, roll_fallback, max_defer_age_seconds) = (
+		      SELECT sc.timeout_seconds, sc.on_success, sc.min_roll_interval_seconds, sc.roll_fallback, sc.max_defer_age_seconds
+		      FROM app_schedules sc WHERE sc.id = schedule_deploy_obligations.schedule_id)
+		WHERE id = ? AND status = 'pending'
+		RETURNING `+deployObligationColumns, id))
+	if errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("claim obligation %d lost race", id)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return nil, fmt.Errorf("claim obligation %d lost race", o.ID)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	committed = true
-	o.Status = "dispatching"
-	o.Attempts++
 	return o, nil
 }
 
