@@ -1008,14 +1008,16 @@ func (m *Manager) runRequired(sched *db.Schedule, app *db.App, deployment *db.De
 		defer gate.Unlock()
 		// BeginDeployment is recorded before its producer gates are acquired.
 		// Recheck after exclusive admission so a newly pending deployment cannot
-		// make this immutable old-bundle writer run inside a deploy barrier.
+		// make this immutable old-bundle writer run inside a deploy barrier. The
+		// producer did not run, so the run counts as interrupted: this bundle is
+		// still owed one if the deployment that got in between does not replace it.
 		if pending, err := m.store.HasPendingDeployment(app.ID); err != nil || pending {
-			m.finishRun(sched, runID, "failed", nil, false)
+			m.finishRun(sched, runID, "interrupted", nil, false)
 			return
 		}
 		current, err := m.store.GetServingDeployment(app.ID)
 		if err != nil || !sameServingBundle(current, deployment) {
-			m.finishRun(sched, runID, "failed", nil, false)
+			m.finishRun(sched, runID, "interrupted", nil, false)
 			return
 		}
 		if ctx.Err() != nil {
