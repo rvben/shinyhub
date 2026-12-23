@@ -279,6 +279,16 @@ func isPageLoad(r *http.Request) bool {
 	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
 }
 
+// isFrameNavigation reports whether r loads a page into a frame of another page.
+func isFrameNavigation(r *http.Request) bool {
+	if r.Method != http.MethodGet || isWSUpgrade(r) {
+		return false
+	}
+	dest, mode := r.Header.Get("Sec-Fetch-Dest"), r.Header.Get("Sec-Fetch-Mode")
+	return (strings.EqualFold(dest, "iframe") || strings.EqualFold(dest, "frame")) &&
+		(mode == "" || strings.EqualFold(mode, "navigate"))
+}
+
 // renderGateBlocks reports whether slug is out of render capacity at this
 // instant, for a request that is a top-level page load.
 //

@@ -84,14 +84,15 @@ func TestPlatformProbe_GetsNoPlatformPage(t *testing.T) {
 	p.SetPoolSize("demo", 1)
 	p.SetAppStatusLookup(func(string) (string, string) { return "deploying", "" })
 
+	// Control: a visitor's page load does get the platform's page.
 	page := httptest.NewRecorder()
-	p.serveMissPage(page, httptest.NewRequest("POST", "/app/demo/mcp", nil), "demo", nil)
+	p.serveMissPage(page, httptest.NewRequest("GET", "/app/demo/", nil), "demo", nil)
 	if page.Code != http.StatusOK || page.Header().Get("X-Shinyhub-Reject") != "" {
 		t.Fatalf("control: a visitor got %d, reject %q; want the deploying page", page.Code, page.Header().Get("X-Shinyhub-Reject"))
 	}
 
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/app/demo/mcp", nil)
+	r := httptest.NewRequest("GET", "/app/demo/", nil)
 	p.serveMissPage(rec, r.WithContext(WithPlatformProbe(r.Context())), "demo", nil)
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("X-Shinyhub-Reject") != string(ReasonAppNotReady) {
 		t.Fatalf("probe = %d, reject %q; want a refusal the platform owns", rec.Code, rec.Header().Get("X-Shinyhub-Reject"))

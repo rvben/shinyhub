@@ -1739,7 +1739,7 @@ func (p *Proxy) serveMissPage(w http.ResponseWriter, r *http.Request, slug strin
 			// wake trigger itself: on the miss path holdForWake already fired
 			// it, and on the upstream-error path dead-replica recovery belongs
 			// to the watchdog.
-			writeWaitPage(w, http.StatusOK, p.decorateAppPage(deployingPage, slug, r))
+			p.answerWait(w, r, slug, deployingPage)
 			return
 		}
 	}
@@ -1760,11 +1760,20 @@ func (p *Proxy) serveMissPage(w http.ResponseWriter, r *http.Request, slug strin
 			sr.fallbackReason = "data-refresh"
 		}
 	}
+	p.answerWait(w, r, slug, page)
+}
+
+// answerWait answers a request for an app that is on its way up: a page load
+// gets the wait page, anything else a plain 503 it can retry.
+//
+// An app embedded in another site loads its page into a frame. That is a
+// navigation too, and without the page it would never retry by itself.
+func (p *Proxy) answerWait(w http.ResponseWriter, r *http.Request, slug, page string) {
 	w.Header().Set("Retry-After", "1")
 	// Do not hand an HTML shell to an upgrade, mutation, or subresource. Keep
 	// legacy GET clients with no negotiation headers on the browser wait path.
 	if r.Method != http.MethodGet && r.Method != http.MethodHead || isWSUpgrade(r) ||
-		(r.Header.Get("Sec-Fetch-Dest") != "" || r.Header.Get("Accept") != "") && !isPageLoad(r) {
+		(r.Header.Get("Sec-Fetch-Dest") != "" || r.Header.Get("Accept") != "") && !isPageLoad(r) && !isFrameNavigation(r) {
 		http.Error(w, "App is temporarily unavailable; retry shortly.", http.StatusServiceUnavailable)
 		return
 	}

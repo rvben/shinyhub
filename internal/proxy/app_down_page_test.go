@@ -142,6 +142,52 @@ func TestServeMissPage_DeployingServesDeployAwareWaitPage(t *testing.T) {
 	}
 }
 
+// Only a page load can use a wait page. An upgrade, a mutation or a subresource
+// would take a 200 with HTML in it for the app's own answer.
+func TestServeMissPage_WaitPagesAnswerOnlyPageLoads(t *testing.T) {
+	for _, status := range []string{"deploying", "hibernated"} {
+		p := proxy.New()
+		p.SetPoolSize("ship", 1)
+		p.SetAppStatusLookup(func(string) (string, string) { return status, "" })
+		for _, tc := range []struct {
+			name, method string
+			headers      map[string]string
+			page         bool
+		}{
+			{"legacy client", http.MethodGet, nil, true},
+			{"legacy head", http.MethodHead, nil, true},
+			{"navigation", http.MethodGet, map[string]string{"Sec-Fetch-Dest": "document", "Accept": "text/html"}, true},
+			{"embedded page", http.MethodGet, map[string]string{"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate", "Accept": "text/html"}, true},
+			{"websocket", http.MethodGet, map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"}, false},
+			{"mutation", http.MethodPost, nil, false},
+			{"script", http.MethodGet, map[string]string{"Sec-Fetch-Dest": "script", "Accept": "*/*"}, false},
+			{"api call", http.MethodGet, map[string]string{"Accept": "application/json"}, false},
+		} {
+			t.Run(status+"/"+tc.name, func(t *testing.T) {
+				req := httptest.NewRequest(tc.method, "/app/ship/data", nil)
+				for name, value := range tc.headers {
+					req.Header.Set(name, value)
+				}
+				rec := httptest.NewRecorder()
+				p.ServeHTTP(rec, req)
+				want := http.StatusServiceUnavailable
+				if tc.page {
+					want = http.StatusOK
+				}
+				if rec.Code != want {
+					t.Errorf("status = %d, want %d", rec.Code, want)
+				}
+				if isPage := strings.Contains(rec.Body.String(), "<html"); isPage != tc.page {
+					t.Errorf("answered a page = %v, want %v: %.120q", isPage, tc.page, rec.Body.String())
+				}
+				if got := rec.Header().Get("Retry-After"); got != "1" {
+					t.Errorf("Retry-After = %q, want 1", got)
+				}
+			})
+		}
+	}
+}
+
 // While a deployment is in flight the clustered on-miss sync must not fire:
 // it could re-register stale replica rows for the pool the deploy just tore
 // down (the background syncer still converges afterwards).
