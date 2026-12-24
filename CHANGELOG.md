@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.27.5](https://github.com/rvben/shinyhub/compare/v0.27.4...v0.27.5) - 2026-12-24
+
+### Fixed
+
+- **worker**: report a vanished worker host in seconds instead of minutes ([b670ac0](https://github.com/rvben/shinyhub/commit/b670ac01e1ba9bc577f9fc1d7e633cc51fb87fe4))
+
 ## [0.27.4](https://github.com/rvben/shinyhub/compare/v0.27.3...v0.27.4) - 2026-12-24
 
 ### Added
