@@ -20,7 +20,7 @@ type WorkerGetter interface {
 //
 // For remote_docker replicas it builds a worker mTLS transport from the DB
 // worker row (fetching via GetWorker) and caches it by worker_id so the same
-// *http.Transport is reused across calls - mTLS transports are instance-
+// transport is reused across calls - mTLS transports are instance-
 // independent (shared CA pool + rotating client cert) and safe to reuse.
 //
 // For all other providers (fargate, native, docker) it returns nil, directing
@@ -57,7 +57,7 @@ func NewReplicaTransportBuilder(dialer AgentDialer, store WorkerGetter) *Replica
 // The cache is unbounded and never invalidated because the cached transport
 // remains correct for the lifetime of a worker entry:
 //   - The client certificate rotates automatically via the dialer's
-//     GetClientCertificate callback, so a cached *http.Transport always presents
+//     GetClientCertificate callback, so a cached transport always presents
 //     a fresh cert on the next handshake without needing to be rebuilt.
 //   - The ServerName is derived from the worker's stable node ID, which never
 //     changes for a given worker row.

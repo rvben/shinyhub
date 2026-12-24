@@ -2,7 +2,6 @@ package worker
 
 import (
 	"crypto/tls"
-	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -87,14 +86,14 @@ func TestReplicaTransportBuilder_Equivalence(t *testing.T) {
 		t.Fatalf("dialer.Transport (reference): %v", err)
 	}
 
-	// Both transports must be *http.Transport with matching TLS fields.
-	gotT, ok := got.(*http.Transport)
+	// Both transports must be *deadPeerTransport with matching TLS fields.
+	gotT, ok := got.(*deadPeerTransport)
 	if !ok {
-		t.Fatalf("got transport type = %T, want *http.Transport", got)
+		t.Fatalf("got transport type = %T, want *deadPeerTransport", got)
 	}
-	wantT, ok := want.(*http.Transport)
+	wantT, ok := want.(*deadPeerTransport)
 	if !ok {
-		t.Fatalf("want transport type = %T, want *http.Transport", want)
+		t.Fatalf("want transport type = %T, want *deadPeerTransport", want)
 	}
 
 	gotCfg := gotT.TLSClientConfig
@@ -176,9 +175,9 @@ func TestReplicaTransportBuilder_NoRegistry(t *testing.T) {
 	}
 
 	// Confirm the transport targets the right worker.
-	ht, ok := tr.(*http.Transport)
+	ht, ok := tr.(*deadPeerTransport)
 	if !ok {
-		t.Fatalf("transport type = %T, want *http.Transport", tr)
+		t.Fatalf("transport type = %T, want *deadPeerTransport", tr)
 	}
 	wantSN := "node-b" + nodeIDSANSuffix
 	if ht.TLSClientConfig.ServerName != wantSN {

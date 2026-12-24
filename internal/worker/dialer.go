@@ -131,7 +131,7 @@ type transportKey struct {
 // lookup.
 type cachedTransport struct {
 	key      transportKey
-	tr       *http.Transport
+	tr       *deadPeerTransport
 	lastUsed time.Time
 }
 
@@ -172,7 +172,7 @@ func (d *mtlsDialer) transport(w db.Worker) *http.Transport {
 		// Bound dials and the response-header wait so an unreachable or hung
 		// remote worker cannot pin a forwarding goroutine indefinitely.
 		DialContext: (&net.Dialer{
-			Timeout:   10 * time.Second,
+			Timeout:   workerDialTimeout,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -182,7 +182,7 @@ func (d *mtlsDialer) transport(w db.Worker) *http.Transport {
 	}
 }
 
-// transportFor returns the cached *http.Transport for w, building and caching
+// transportFor returns the cached transport for w, building and caching
 // one on a cache miss. It is safe to share the returned transport across every
 // call for the same worker identity: its connection pool and TLS session cache
 // are only useful if kept alive between calls, and the client certificate
@@ -193,7 +193,7 @@ func (d *mtlsDialer) transport(w db.Worker) *http.Transport {
 // A cache miss also evicts every other entry unused for transportCacheIdleTTL,
 // so the cache tracks the workers currently being dialed rather than every
 // worker ever seen.
-func (d *mtlsDialer) transportFor(w db.Worker) *http.Transport {
+func (d *mtlsDialer) transportFor(w db.Worker) *deadPeerTransport {
 	key := transportKey{nodeID: w.NodeID, addr: w.AdvertiseAddr, ca: d.caPool}
 	now := d.now()
 
@@ -204,7 +204,7 @@ func (d *mtlsDialer) transportFor(w db.Worker) *http.Transport {
 		d.mu.Unlock()
 		return entry.tr
 	}
-	var retired []*http.Transport
+	var retired []*deadPeerTransport
 	if stale, ok := d.cache[w.NodeID]; ok {
 		retired = append(retired, stale.tr)
 	}
@@ -214,7 +214,7 @@ func (d *mtlsDialer) transportFor(w db.Worker) *http.Transport {
 			delete(d.cache, id)
 		}
 	}
-	tr := d.transport(w)
+	tr := &deadPeerTransport{d.transport(w)}
 	d.cache[w.NodeID] = cachedTransport{key: key, tr: tr, lastUsed: now}
 	d.mu.Unlock()
 
@@ -252,7 +252,7 @@ func (d *mtlsDialer) Transport(w db.Worker) (http.RoundTripper, error) {
 	if w.Revoked() {
 		return nil, fmt.Errorf("worker %q is revoked", w.NodeID)
 	}
-	return d.transport(w), nil
+	return &deadPeerTransport{d.transport(w)}, nil
 }
 
 var _ AgentDialer = (*mtlsDialer)(nil)

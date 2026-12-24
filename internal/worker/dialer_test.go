@@ -2,7 +2,6 @@ package worker
 
 import (
 	"crypto/tls"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -27,9 +26,9 @@ func TestMTLSDialer_BuildsServerNameAndBaseURL(t *testing.T) {
 	if base != "https://10.0.0.5:8443" {
 		t.Errorf("base = %q, want https://10.0.0.5:8443", base)
 	}
-	tr, ok := client.Transport.(*http.Transport)
+	tr, ok := client.Transport.(*deadPeerTransport)
 	if !ok {
-		t.Fatalf("transport type = %T, want *http.Transport", client.Transport)
+		t.Fatalf("transport type = %T, want *deadPeerTransport", client.Transport)
 	}
 	if sn := tr.TLSClientConfig.ServerName; sn != "node-a.node.shinyhub.internal" {
 		t.Errorf("ServerName = %q, want node-a.node.shinyhub.internal", sn)
