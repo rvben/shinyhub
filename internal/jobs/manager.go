@@ -1518,6 +1518,12 @@ func (w *publicationWriter) awaitStartingConsumers(ctx context.Context) error {
 	if err := flockContext(ctx, w.publicationFile, unix.LOCK_EX); err != nil {
 		return err
 	}
+	// The last consumer can let go just after ctx ends, before either wait has
+	// noticed. The caller has given up by then, so holding the lock is no longer
+	// enough to publish.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	w.shared = false
 	return nil
 }

@@ -66,6 +66,57 @@ func TestTryCompatibleBootGateHonorsCrossProcessWriter(t *testing.T) {
 	}
 }
 
+// timerFirstContext ends the moment a wait asks for its Done channel, and lets
+// that wait's next poll come before the cancellation is noticed.
+type timerFirstContext struct {
+	context.Context
+	end func()
+}
+
+func (c timerFirstContext) Done() <-chan struct{} {
+	c.end()
+	return nil
+}
+
+// Shutdown abandons a completed run that still waits for a starting consumer.
+// If that consumer lets go right afterwards, the wait can win the lock, and the
+// run would publish although shutdown has already reported it as abandoned.
+func TestAwaitStartingConsumersRejectsALockWonAfterTheWaitEnded(t *testing.T) {
+	m := &Manager{
+		publicationGates: map[int64]*publicationGate{}, writerGates: map[int64]*publicationGate{},
+		publicationLockDir: t.TempDir(),
+	}
+	gate := m.publicationGateFor(1)
+	gate.RLock()
+	releaseFiles, file, err := m.acquirePublicationFileLockContext(context.Background(), 1, unix.LOCK_SH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &publicationWriter{
+		shared: true, gate: gate, publicationFile: file,
+		unlockGate: gate.RUnlock, releaseFiles: releaseFiles, releaseWriter: func() {},
+	}
+	// An independent file description stands in for a consumer in another process.
+	releaseConsumer, _, err := m.acquirePublicationFileLockContext(context.Background(), 1, unix.LOCK_SH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err = w.awaitStartingConsumers(timerFirstContext{Context: parent, end: func() { cancel(); releaseConsumer() }})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("wait that ended before the lock was won = %v, want %v", err, context.Canceled)
+	}
+	w.release()
+	ctx, cancelFences := context.WithTimeout(context.Background(), time.Second)
+	defer cancelFences()
+	releaseAll, err := m.AcquirePublicationRecoveryFences(ctx, []int64{1})
+	if err != nil {
+		t.Fatalf("abandoned wait kept a fence: %v", err)
+	}
+	releaseAll()
+}
+
 // Startup holds these fences for every app at once, so an app may cost no more
 // descriptors than it needs. The writer lock is only the way in: the publication
 // lock alone keeps out writers and consumers, of this process and of others.
