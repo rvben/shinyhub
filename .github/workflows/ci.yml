@@ -376,7 +376,7 @@ jobs:
         with:
           root-dependencies: "true"
       - name: Real-backend and responsive browser acceptance
-        run: npm run test:acceptance
+        run: make test-acceptance
       - name: Backup, restore, and upgrade acceptance
         if: ${{ !cancelled() }}
         run: make test-recovery

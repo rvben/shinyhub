@@ -124,26 +124,19 @@ jobs:
           cache-dependency-path: deploy/cloudflare-demo/package-lock.json
 
       - name: Install and validate the demo Worker
-        working-directory: deploy/cloudflare-demo
-        run: |
-          npm ci
-          npm run check
+        run: make check-worker
 
       - name: Test the demo configuration
         run: go test ./deploy/cloudflare-demo
 
       - name: Test application startup readiness and error alerts
-        working-directory: deploy/cloudflare-demo
-        run: python3 -m unittest test_startup_readiness.py test_worker_errors_alert.py
+        run: make test-worker-python
 
       - name: Test the demo Worker
         run: make test-worker
 
       - name: Test WebSocket forwarding in the Workers runtime
-        working-directory: deploy/cloudflare-demo
-        env:
-          WRANGLER_SEND_METRICS: "false"
-        run: npm run test:runtime
+        run: make test-worker-runtime
 
       - uses: ./.github/actions/setup-playwright
         with:
