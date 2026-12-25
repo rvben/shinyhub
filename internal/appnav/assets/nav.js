@@ -318,8 +318,8 @@
    * ------------------------------------------------------------------- */
 
   // The palette, radii and type below are ShinyHub's dark control-surface
-  // tokens from DESIGN.md, declared once here as custom properties and
-  // referenced by name from every rule.
+  // tokens, the same values as the dashboard's, declared once here as custom
+  // properties and referenced by name from every rule.
   //
   // They are literals rather than references to the dashboard's stylesheet
   // because there is no stylesheet to reference: this runs inside an

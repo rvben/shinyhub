@@ -100,7 +100,7 @@ summary:focus-visible {
      button), so a row of mixed inputs lines up regardless of each control's
      own border and padding. */
   --control-h:   2.375rem;
-  /* Type scale (DESIGN.md typography roles). Font size only: family, weight,
+  /* Type scale, one size per typography role. Font size only: family, weight,
      line-height, and letter-spacing still come from each role's own rule,
      since they vary by context in a way one variable per role would not
      capture. */
