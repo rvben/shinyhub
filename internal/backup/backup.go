@@ -577,47 +577,24 @@ func restore(cfg *config.Config, archivePath string, force bool) (movedAside []s
 			return nil, fmt.Errorf("snapshot current db before restore: %w", dumpErr)
 		}
 		movedAside = append(movedAside, rollback)
-	} else {
-		// Move current DB file aside. Sidecars (-wal/-shm) are relocated too so a
-		// stale WAL cannot graft onto the restored single-file snapshot. Keep
-		// them beside the preserved DB under its basename, so SQLite can recover
-		// committed frames left by a crashed server when opening that rollback.
-		rollbackDB := dbPath + ".pre-restore-" + ts
-		aside, mErr := preserve(dbPath, ts)
-		if mErr != nil {
-			return movedAside, mErr
-		}
-		if aside != "" {
-			rollbackDB = aside
-			movedAside = append(movedAside, aside)
-		}
-		for _, suffix := range []string{"-wal", "-shm"} {
-			aside, mErr := preserveTo(dbPath+suffix, rollbackDB+suffix)
-			if mErr != nil {
-				return movedAside, mErr
-			}
-			if aside != "" {
-				movedAside = append(movedAside, aside)
-			}
-		}
 	}
-
-	// App source and per-app data are filesystem state regardless of DB backend.
-	for _, p := range []string{cfg.Storage.AppsDir, cfg.Storage.AppDataDir} {
-		aside, mErr := preserve(p, ts)
-		if mErr != nil {
-			return movedAside, mErr
+	// The rollback copy of a SQLite database is the file itself, which moves aside
+	// together with the storage trees.
+	aside, mErr := moveStateAside(cfg, dbPath, ts)
+	if mErr != nil {
+		// Nothing has been written yet, so what did move goes back: a server
+		// started on a missing database would begin an empty one.
+		left, backErr := putBack(aside)
+		for _, m := range left {
+			movedAside = append(movedAside, m.to)
 		}
-		if aside != "" {
-			if cfg.Runtime.Native.BrokerSocket != "" {
-				// Preserved storage is a controller-only rollback copy, outside
-				// the broker's registered roots. Keep it private after restore.
-				if err := os.Chmod(aside, 0700); err != nil {
-					return movedAside, fmt.Errorf("protect preserved storage %s: %w", aside, err)
-				}
-			}
-			movedAside = append(movedAside, aside)
+		if backErr != nil {
+			return movedAside, fmt.Errorf("%w; nothing was restored, and part of the current state could not be put back, so keep the server stopped and move it back by hand: %w", mErr, backErr)
 		}
+		return movedAside, fmt.Errorf("%w; nothing was restored and the current state is back in place", mErr)
+	}
+	for _, m := range aside {
+		movedAside = append(movedAside, m.to)
 	}
 
 	// For SQLite the DB entry is written straight to its final path; for Postgres
@@ -713,22 +690,83 @@ func serverProbeAddr(cfg *config.Config) (addr string, ok bool) {
 	return net.JoinHostPort(host, strconv.Itoa(cfg.Server.Port)), true
 }
 
-// preserve renames p to "p.pre-restore-<ts>" and returns the new path, or ""
-// when p does not exist (nothing to keep). It never deletes.
-func preserve(p, ts string) (string, error) {
-	return preserveTo(p, p+".pre-restore-"+ts)
+// movedPath is one piece of the current state that restore renamed. mode is set
+// when the permissions of what moved were tightened too, and holds the old ones.
+type movedPath struct {
+	from, to string
+	mode     *os.FileMode
 }
 
-// preserveTo moves a state file to a chosen rollback path. SQLite sidecars use
-// this to retain their association with the preserved database's basename.
-func preserveTo(p, aside string) (string, error) {
-	if _, statErr := os.Lstat(p); statErr != nil {
-		return "", nil
+// moveStateAside renames the SQLite database (dbPath, empty for Postgres) and
+// the app and app-data trees to a ".pre-restore-<ts>" name beside each of them.
+// It never deletes. A path that does not exist is skipped. On an error it
+// returns what it had renamed by then.
+func moveStateAside(cfg *config.Config, dbPath, ts string) (moved []movedPath, err error) {
+	move := func(from, to string) error {
+		if _, err := os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("preserve %s: %w", from, err)
+		}
+		if err := os.Rename(from, to); err != nil {
+			return fmt.Errorf("preserve %s: %w (it is renamed within %s, so the account needs write access there and it cannot be a mount point itself)",
+				from, err, filepath.Dir(from))
+		}
+		moved = append(moved, movedPath{from: from, to: to})
+		return nil
 	}
-	if mvErr := os.Rename(p, aside); mvErr != nil {
-		return "", fmt.Errorf("preserve %s: %w", p, mvErr)
+
+	suffix := ".pre-restore-" + ts
+	if dbPath != "" {
+		// The sidecars move too, so a stale WAL cannot graft onto the restored
+		// single-file snapshot. They keep the preserved database's name in front,
+		// so SQLite can recover committed frames a crashed server left behind when
+		// that rollback copy is opened.
+		for _, sidecar := range []string{"", "-wal", "-shm"} {
+			if err := move(dbPath+sidecar, dbPath+suffix+sidecar); err != nil {
+				return moved, err
+			}
+		}
 	}
-	return aside, nil
+	// App source and per-app data are filesystem state regardless of DB backend.
+	for _, tree := range []string{cfg.Storage.AppsDir, cfg.Storage.AppDataDir} {
+		before := len(moved)
+		if err := move(tree, tree+suffix); err != nil {
+			return moved, err
+		}
+		if len(moved) > before && cfg.Runtime.Native.BrokerSocket != "" {
+			// Preserved storage is a controller-only rollback copy, outside
+			// the broker's registered roots. Keep it private after restore.
+			info, err := os.Stat(tree + suffix)
+			if err != nil {
+				return moved, fmt.Errorf("protect preserved storage %s: %w", tree+suffix, err)
+			}
+			if err := os.Chmod(tree+suffix, 0700); err != nil {
+				return moved, fmt.Errorf("protect preserved storage %s: %w", tree+suffix, err)
+			}
+			mode := info.Mode()
+			moved[len(moved)-1].mode = &mode
+		}
+	}
+	return moved, nil
+}
+
+// putBack undoes moveStateAside, last rename first, and returns what is still
+// under its preserved name when that fails.
+func putBack(moved []movedPath) (left []movedPath, err error) {
+	for _, m := range slices.Backward(moved) {
+		if backErr := os.Rename(m.to, m.from); backErr != nil {
+			left = append(left, m)
+			err = errors.Join(err, backErr)
+			continue
+		}
+		if m.mode != nil {
+			if backErr := os.Chmod(m.from, *m.mode); backErr != nil {
+				err = errors.Join(err, backErr)
+			}
+		}
+	}
+	return left, err
 }
 
 // extract unpacks the archive: the DB entry (db.sqlite or db.dump, whichever

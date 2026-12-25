@@ -1,12 +1,14 @@
 package backup_test
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/backup"
+	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/dbtest"
 )
@@ -98,5 +100,66 @@ func TestRestoreRejectsMissingActiveBundleWithoutMovingState(t *testing.T) {
 	}
 	if _, err := os.Stat(dst.Database.DSN); err != nil {
 		t.Fatalf("original database moved: %v", err)
+	}
+}
+
+// A restore that cannot move part of the current state aside, as when a storage
+// directory is a mount point, leaves all of it where the server looks for it.
+func TestRestoreThatCannotMoveStateAsidePutsItBack(t *testing.T) {
+	dbtest.SkipIfPostgres(t)
+	if os.Geteuid() == 0 {
+		t.Skip("root can rename inside a directory without write permission")
+	}
+	src := mkCfg(t)
+	seed(t, src)
+	archive := filepath.Join(t.TempDir(), "snap.tar.gz")
+	if err := backup.Create(src, "v1", archive); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, stuck := range map[string]func(cfg *config.Config) *string{
+		"apps":     func(cfg *config.Config) *string { return &cfg.Storage.AppsDir },
+		"app data": func(cfg *config.Config) *string { return &cfg.Storage.AppDataDir },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dst := mkCfg(t)
+			dst.Runtime.Native.BrokerSocket = "/run/shinyhub-broker/control.sock"
+			parent := filepath.Join(t.TempDir(), "volume")
+			tree := stuck(dst)
+			*tree = filepath.Join(parent, "tree")
+			seed(t, dst)
+			wal := dst.Database.DSN + "-wal"
+			if err := os.WriteFile(wal, []byte("frames"), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			current := map[string]fs.FileMode{dst.Database.DSN: 0, wal: 0, dst.Storage.AppsDir: 0, dst.Storage.AppDataDir: 0}
+			for path := range current {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				current[path] = info.Mode()
+			}
+			if err := os.Chmod(parent, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+
+			moved, err := backup.Restore(dst, archive)
+			if err == nil || !strings.Contains(err.Error(), *tree) || !strings.Contains(err.Error(), "back in place") {
+				t.Errorf("error = %v, want one that names %s and says the state is back in place", err, *tree)
+			}
+			if len(moved) != 0 {
+				t.Errorf("reported as moved aside: %v", moved)
+			}
+			for path, mode := range current {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Errorf("current state is gone: %v", err)
+				} else if info.Mode() != mode {
+					t.Errorf("%s is %v, was %v", path, info.Mode(), mode)
+				}
+			}
+		})
 	}
 }

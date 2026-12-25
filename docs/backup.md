@@ -31,7 +31,9 @@ the same database and storage paths the running service uses:
 - Restore renames the current data aside and creates the new copy next to
   it, so the account needs write access to the parent directory of
   `storage.apps_dir`, of `storage.app_data_dir` and, for SQLite, of the
-  database file. Check that before you need a restore.
+  database file. The two directories cannot be mount points themselves,
+  because a mount point cannot be renamed: mount the volume one level up.
+  Check that before you need a restore.
 
 Backup rejects a missing or empty SQLite file. It cannot tell whether an
 existing database belongs to the intended server. Check the configured
@@ -186,11 +188,14 @@ trees are moved aside with a `.pre-restore-<timestamp>` suffix; the
 database's `-wal` and `-shm` files follow it and keep their ending, as in
 `shinyhub.db.pre-restore-<timestamp>-wal`. For Postgres the current database
 is first dumped to `pre-restore-<timestamp>.dump` beside the archive, and the
-restore needs both `pg_dump` and `pg_restore` on `PATH`. If a restore fails
-partway, keep the server stopped. An original path can then hold the previous
-data, nothing, or partly restored data. The command reports the paths it
-moved; identify every copy before recovering or retrying. Remove
-the copies once the restored server is confirmed good.
+restore needs both `pg_dump` and `pg_restore` on `PATH`.
+
+If the current state cannot be moved aside, nothing is restored, and what had
+moved is put back; the error says so. If a restore fails after that, keep the
+server stopped. An original path can then hold the previous data, nothing, or
+partly restored data. The command reports the paths it moved; identify every
+copy before recovering or retrying. Remove the copies once the restored server
+is confirmed good.
 
 Rehearse a restore before you need one, because an archive is only proven by
 restoring it. Rehearse on an isolated host or VM, never beside production:

@@ -62,15 +62,8 @@ func TestRestoreRetryAfterPermissionFailureRetainsRollback(t *testing.T) {
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("expected failure preserving the app tree: moved=%v err=%v", moved, err)
 	}
-	var rollback string
-	for _, path := range moved {
-		if strings.HasPrefix(path, dst.Database.DSN+".pre-restore-") && !strings.HasSuffix(path, "-wal") && !strings.HasSuffix(path, "-shm") {
-			rollback = path
-			break
-		}
-	}
-	if rollback == "" {
-		t.Fatal("failure omitted the already preserved database")
+	if _, err := os.Stat(dst.Database.DSN); err != nil {
+		t.Fatalf("the failed restore left no database for the server to open: %v", err)
 	}
 	for path, want := range oldFiles {
 		got, err := os.ReadFile(path)
@@ -81,8 +74,19 @@ func TestRestoreRetryAfterPermissionFailureRetainsRollback(t *testing.T) {
 	if err := os.Chmod(parent, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := backup.Restore(dst, archive); err != nil {
+	moved, err = backup.Restore(dst, archive)
+	if err != nil {
 		t.Fatalf("retry after repairing permissions: %v", err)
+	}
+	var rollback string
+	for _, path := range moved {
+		if strings.HasPrefix(path, dst.Database.DSN+".pre-restore-") && !strings.HasSuffix(path, "-wal") && !strings.HasSuffix(path, "-shm") {
+			rollback = path
+			break
+		}
+	}
+	if rollback == "" {
+		t.Fatalf("the retry did not report the preserved database: %v", moved)
 	}
 	for path, wantName := range map[string]string{rollback: "before restore", dst.Database.DSN: ""} {
 		store, err := db.Open(path)
