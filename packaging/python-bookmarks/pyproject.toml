@@ -30,8 +30,8 @@ Repository = "https://github.com/rvben/shinyhub"
 Issues     = "https://github.com/rvben/shinyhub/issues"
 
 [project.optional-dependencies]
-test = ["pytest>=9.1.1", "pytest-asyncio>=1.4"]
-fuzz = ["hypothesis==6.168.5", "pytest>=9.1.1", "pytest-asyncio>=1.4"]
+test = ["pytest>=9.2.0", "pytest-asyncio>=1.5"]
+fuzz = ["hypothesis==6.168.5", "pytest>=9.2.0", "pytest-asyncio>=1.5"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/shinyhub_bookmarks"]
