@@ -126,6 +126,10 @@ type Server struct {
 	// disabled; the endpoints then report an empty fleet and 404 on revoke.
 	workerReg *worker.Registry
 
+	// workerCutter ends the connections to a revoked worker. Nil when worker
+	// hosting is disabled.
+	workerCutter worker.WorkerCutter
+
 	// secretsCleaner removes an app's retained external provider resources on
 	// delete. The field name is legacy. Nil when no managed cleanup is needed.
 	// Set via SetSecretsCleaner.
@@ -448,6 +452,11 @@ func (s *Server) SetNodeForTier(fn func(tier string) string) { s.nodeForTier = f
 // nil when worker hosting is disabled. Must be called before the server begins
 // handling requests.
 func (s *Server) SetWorkerRegistry(reg *worker.Registry) { s.workerReg = reg }
+
+// SetWorkerCutter injects the owner of the connections to workers, so a
+// revocation can end them. Like SetWorkerRegistry it is wired at startup and
+// stays nil when worker hosting is disabled.
+func (s *Server) SetWorkerCutter(cutter worker.WorkerCutter) { s.workerCutter = cutter }
 
 // tiersForApp returns the tiers an app's replicas run on: the keys of its
 // placement, or the default tier when no explicit placement is set.

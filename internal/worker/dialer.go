@@ -104,6 +104,8 @@ type mtlsDialer struct {
 	mu    sync.Mutex
 	cache map[string]cachedTransport // keyed by worker node id; one live entry per worker
 	now   func() time.Time
+
+	conns *workerConns
 }
 
 // transportCacheIdleTTL is how long a cached worker transport may go unused
@@ -145,7 +147,7 @@ func NewMTLSDialer(mintClient func() (tls.Certificate, error), caPool *x509.Cert
 	if err != nil {
 		return nil, err
 	}
-	return &mtlsDialer{clientCert: rc, caPool: caPool, cache: make(map[string]cachedTransport), now: time.Now}, nil
+	return &mtlsDialer{clientCert: rc, caPool: caPool, cache: make(map[string]cachedTransport), now: time.Now, conns: newWorkerConns()}, nil
 }
 
 func (d *mtlsDialer) tlsConfig(w db.Worker) *tls.Config {
@@ -171,10 +173,10 @@ func (d *mtlsDialer) transport(w db.Worker) *http.Transport {
 		ForceAttemptHTTP2: false,
 		// Bound dials and the response-header wait so an unreachable or hung
 		// remote worker cannot pin a forwarding goroutine indefinitely.
-		DialContext: (&net.Dialer{
+		DialContext: d.conns.dialer(w.NodeID, (&net.Dialer{
 			Timeout:   workerDialTimeout,
 			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		}).DialContext),
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: workerResponseHeaderTimeout,
 		IdleConnTimeout:       90 * time.Second,
@@ -214,7 +216,7 @@ func (d *mtlsDialer) transportFor(w db.Worker) *deadPeerTransport {
 			delete(d.cache, id)
 		}
 	}
-	tr := &deadPeerTransport{d.transport(w)}
+	tr := &deadPeerTransport{Transport: d.transport(w), node: w.NodeID}
 	d.cache[w.NodeID] = cachedTransport{key: key, tr: tr, lastUsed: now}
 	d.mu.Unlock()
 
@@ -252,7 +254,15 @@ func (d *mtlsDialer) Transport(w db.Worker) (http.RoundTripper, error) {
 	if w.Revoked() {
 		return nil, fmt.Errorf("worker %q is revoked", w.NodeID)
 	}
-	return &deadPeerTransport{d.transport(w)}, nil
+	return &deadPeerTransport{Transport: d.transport(w), node: w.NodeID}, nil
 }
 
-var _ AgentDialer = (*mtlsDialer)(nil)
+// CutWorker closes every connection to the worker and refuses new ones for
+// good, in the transports already handed out as well. A node id is never reused:
+// a worker that enrolls again gets another one.
+func (d *mtlsDialer) CutWorker(nodeID string) int { return d.conns.cut(nodeID) }
+
+var (
+	_ AgentDialer  = (*mtlsDialer)(nil)
+	_ WorkerCutter = (*mtlsDialer)(nil)
+)

@@ -345,6 +345,7 @@ type replicaBackend struct {
 	index        int
 	ownerAppID   int64  // immutable app row that owned this backend at registration
 	targetURL    string // the URL passed to RegisterReplica; used for introspection
+	workerNode   string // the remote worker that hosts it; empty for a local backend
 	deploymentID int64  // stamped into sticky cookies; mismatch causes re-pick on redeploy
 	rp           *httputil.ReverseProxy
 	activeConns  atomic.Int64
@@ -2387,7 +2388,7 @@ func (p *Proxy) newReplicaBackend(pool *backendPool, slug string, index int, tar
 		appRelativeURL(req.URL, slugCopy, target)
 		req.Host = target.Host
 	}
-	return &replicaBackend{index: index, ownerAppID: ownerAppID, targetURL: targetURL, deploymentID: deploymentID, rp: rp}
+	return &replicaBackend{index: index, ownerAppID: ownerAppID, targetURL: targetURL, workerNode: workerNodeOf(base), deploymentID: deploymentID, rp: rp}
 }
 
 // StagePool keeps a freshly deregistered app off the request path while its
@@ -2889,6 +2890,7 @@ func (p *Proxy) registerElasticWorker(slug string, slotID int, targetURL string,
 		existing.rp = rp
 		existing.ownerAppID = ownerAppID
 		existing.targetURL = targetURL
+		existing.workerNode = workerNodeOf(base)
 		existing.deploymentID = deploymentID
 		existing.status = readyStatus
 	} else {
@@ -2900,6 +2902,7 @@ func (p *Proxy) registerElasticWorker(slug string, slotID int, targetURL string,
 			ownerAppID:   ownerAppID,
 			status:       readyStatus,
 			targetURL:    targetURL,
+			workerNode:   workerNodeOf(base),
 			deploymentID: deploymentID,
 			rp:           rp,
 		}

@@ -119,6 +119,28 @@ Verify:
   routing. With no live replicas the app's URL serves the loading page instead
   of the app until a redeploy re-places it on a live worker.
 
+## Revoke a worker
+
+Revoking a worker (`POST /api/workers/<node-id>/revoke`, or **Workers** in the
+dashboard) ends its traffic and refuses its certificate. Another hub instance, or
+a hub process that is draining after a reload, follows within a few seconds. The
+exception is a process that keeps sessions alive with `reload_sessions: preserve`:
+sessions it already had on that worker last until they close or reach
+`max_retired_lifetime`; restart the hub to end them at once. Revoking does not take back
+the join token. A machine that still has a valid token can enroll again as a new
+worker, once its certificate has expired (within the hour) or as soon as its
+data directory is removed.
+
+To keep a machine out:
+
+1. Replace the token in `join_token_file` (one token per line, every line is
+   accepted) and restart the hub. The hub reads the file at startup, so a removed
+   token stays valid until that restart.
+2. Revoke the worker.
+3. Give the new token to the workers that stay. They keep working on the
+   certificate they have, but need a valid token to enroll again after being
+   offline for longer than that certificate lasts.
+
 ## Notes
 
 - Worker data under `--data-dir` is node-local and is not replicated.
@@ -147,8 +169,8 @@ and versions. A tier is the deployment target used to place app replicas.
   traffic, so check both directions if apps remain unreachable.
 - **Joining:** registration succeeded, but the hub has not received a heartbeat.
   Check the worker log and its connection to the worker API listener.
-- **Revoked:** the hub refuses this worker's credentials. Repeatedly restarting
-  it will not restore access; arrange a fresh join with the hub administrator.
+- **Revoked:** the hub refuses this worker's certificate. That alone does not
+  keep the machine out; see [Revoke a worker](#revoke-a-worker).
 - **Clock ahead:** check time synchronization on both hosts before comparing
   heartbeat ages or investigating certificate validity.
 

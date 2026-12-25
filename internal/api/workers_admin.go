@@ -109,6 +109,17 @@ func (s *Server) handleRevokeWorker(w http.ResponseWriter, r *http.Request) {
 		evictionFailed = true
 		slog.Error("revoke worker: evict replicas", "node", nodeID, "err", err)
 	}
+	// The rows above cover fixed replicas only: an elastic worker has none, and
+	// removing a route leaves the responses and sessions already running on it.
+	// The node is no longer trusted, so end those too. The connections go first,
+	// so that nothing can be started over a route found just before it goes.
+	routes, connections := 0, 0
+	if s.workerCutter != nil {
+		connections = s.workerCutter.CutWorker(nodeID)
+	}
+	if s.proxy != nil {
+		routes = s.proxy.DropWorkerBackends(nodeID)
+	}
 	s.logAuditEvent(r, db.AuditEventParams{
 		UserID:       callerID(r),
 		Action:       "revoke_worker",
@@ -118,8 +129,10 @@ func (s *Server) handleRevokeWorker(w http.ResponseWriter, r *http.Request) {
 		// to find: the certificate is rejected while replicas may still be
 		// serving, and the failure otherwise exists only in the server log.
 		Detail: db.AuditDetail(map[string]any{
-			"replicas_hosted": hosted,
-			"eviction_failed": evictionFailed,
+			"replicas_hosted":    hosted,
+			"eviction_failed":    evictionFailed,
+			"routes_dropped":     routes,
+			"connections_closed": connections,
 		}),
 		IPAddress: s.ClientIP(r),
 	})

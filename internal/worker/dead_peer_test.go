@@ -37,7 +37,7 @@ func TestDeadPeerTransport_RepeatsOnlyOnANewConnection(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	transport := &deadPeerTransport{&http.Transport{MaxIdleConnsPerHost: pooled}}
+	transport := &deadPeerTransport{Transport: &http.Transport{MaxIdleConnsPerHost: pooled}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 	get := func() error {

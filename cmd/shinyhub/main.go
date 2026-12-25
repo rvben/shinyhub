@@ -1557,6 +1557,9 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 			return ""
 		})
 		srv.SetWorkerRegistry(workerReg)
+		if cutter, ok := dialer.(worker.WorkerCutter); ok {
+			srv.SetWorkerCutter(cutter)
+		}
 	}
 
 	// Server self-telemetry: when enabled, instrument the API router and serve
@@ -2165,6 +2168,17 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 	if !recheckAppSessions {
 		slog.Warn("general session recheck disabled; app entitlements still checked every 30s")
 	}
+	// A revocation is written by one instance, and only that one ends the
+	// worker's traffic at once. Every other process that serves visitors (an HA
+	// standby, a service that is draining after a reload) has connections of its
+	// own to the worker, and a replica that was starting on it may publish its
+	// route after the fact. Like the session recheck, this runs in each of them.
+	var revocationService *rungroup.Service
+	if cutter, ok := dialer.(worker.WorkerCutter); ok {
+		revocationService = services.Go("worker revocation sweep", serviceStoreStopBudget, func(rctx context.Context) {
+			runWorkerRevocationSweep(rctx, store, cutter, prx)
+		})
+	}
 	httpHandler, err := buildHTTPHandler(httpHandlerDeps{
 		cfg:            cfg,
 		store:          store,
@@ -2520,6 +2534,9 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 			if upg.(*upgrade.RepeatableUpgrader).SuccessorRelayAware() {
 				srv.Close()
 				stopBeforeStoreCloses(recheckService, slog.Default())
+				if revocationService != nil {
+					stopBeforeStoreCloses(revocationService, slog.Default())
+				}
 				client := newRelayClient(relayDir, cfg.Auth.Secret)
 				if usageRecorder != nil {
 					usageRecorder.RelayPersistence(client)
@@ -2588,6 +2605,9 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 	// Retiring proxies still enforce access revocations until their final
 	// connection closes. Join the sweep before its store is closed below.
 	stopBeforeStoreCloses(recheckService, slog.Default())
+	if revocationService != nil {
+		stopBeforeStoreCloses(revocationService, slog.Default())
+	}
 	// The tracer closes after every span producer (lifecycle watcher, job
 	// runs, proxied requests and upgraded sessions) has stopped, so spans
 	// ended during shutdown are exported. The flush gets its own bounded

@@ -31,6 +31,9 @@ func (p *Proxy) NewReadinessTransport(base http.RoundTripper, check func(context
 	return &readinessTransport{base: base, check: check, hold: time.Duration(p.wakeHoldNanos.Load())}
 }
 
+// WorkerNodeID names the remote worker behind the gate, if any.
+func (t *readinessTransport) WorkerNodeID() string { return workerNodeOf(t.base) }
+
 func (t *readinessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !t.ready.Load() {
 		ctx := req.Context()

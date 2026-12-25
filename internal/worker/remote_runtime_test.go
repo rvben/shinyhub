@@ -242,9 +242,10 @@ func (d *transportProbeDialer) Transport(w db.Worker) (http.RoundTripper, error)
 }
 
 // TestRemoteRuntime_ReplicaTransportForWorker asserts that the per-worker
-// transport resolves to the named worker's mTLS transport, and fails closed
-// (nil) for a worker that is unknown, down, or on a different tier - so a route
-// is never built with the wrong worker's transport.
+// transport resolves to the named worker's mTLS transport, and refuses every
+// request for a worker that is unknown, down, or on a different tier - so a
+// route is never built with the wrong worker's transport, nor with the proxy's
+// default one, which nil would select.
 func TestRemoteRuntime_ReplicaTransportForWorker(t *testing.T) {
 	trA := roundTripStub("a")
 	trB := roundTripStub("b")
@@ -265,14 +266,23 @@ func TestRemoteRuntime_ReplicaTransportForWorker(t *testing.T) {
 	if got := rt.ReplicaTransportForWorker("node-a"); got != trA {
 		t.Errorf("ReplicaTransportForWorker(node-a) = %v, want node-a's transport", got)
 	}
-	if got := rt.ReplicaTransportForWorker("node-down"); got != nil {
-		t.Errorf("ReplicaTransportForWorker(node-down) = %v, want nil (down)", got)
-	}
-	if got := rt.ReplicaTransportForWorker("node-other"); got != nil {
-		t.Errorf("ReplicaTransportForWorker(node-other) = %v, want nil (other tier)", got)
-	}
-	if got := rt.ReplicaTransportForWorker("node-missing"); got != nil {
-		t.Errorf("ReplicaTransportForWorker(node-missing) = %v, want nil (unknown)", got)
+	for _, node := range []string{"node-down", "node-other", "node-missing"} {
+		got := rt.ReplicaTransportForWorker(node)
+		if got == nil {
+			t.Errorf("ReplicaTransportForWorker(%s) = nil, which selects the default transport", node)
+			continue
+		}
+		if named, ok := got.(interface{ WorkerNodeID() string }); !ok || named.WorkerNodeID() != node {
+			t.Errorf("the transport for %s does not name its worker", node)
+		}
+		req, err := http.NewRequest(http.MethodGet, "http://192.0.2.1/", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp, err := got.RoundTrip(req); err == nil {
+			resp.Body.Close()
+			t.Errorf("the transport for %s carries a request, want it refused", node)
+		}
 	}
 }
 

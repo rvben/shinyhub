@@ -711,6 +711,10 @@ func (p *Proxy) ReleaseReservation(slug string, slotID int) {
 func (p *Proxy) DeregisterElasticWorker(slug string, slotID int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.deregisterElasticWorkerLocked(slug, slotID)
+}
+
+func (p *Proxy) deregisterElasticWorkerLocked(slug string, slotID int) {
 	if cancel := p.cancelElasticLifetime; cancel != nil {
 		cancel(slug, slotID)
 	}

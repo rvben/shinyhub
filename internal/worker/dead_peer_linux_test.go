@@ -21,7 +21,7 @@ import (
 
 func userTimeout(t *testing.T, c net.Conn) time.Duration {
 	t.Helper()
-	raw, err := c.(*tls.Conn).NetConn().(syscall.Conn).SyscallConn()
+	raw, err := socketOf(c).(syscall.Conn).SyscallConn()
 	if err != nil {
 		t.Fatal(err)
 	}

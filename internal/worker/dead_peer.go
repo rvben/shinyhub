@@ -31,7 +31,12 @@ const deadPeerMaxBody = 32 << 10
 // no bound.
 type deadPeerTransport struct {
 	*http.Transport
+	node string
 }
+
+// WorkerNodeID names the worker this transport leads to, so the proxy can tell
+// which routes are its.
+func (t *deadPeerTransport) WorkerNodeID() string { return t.node }
 
 func (t *deadPeerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	hasBody := req.Body != nil && req.Body != http.NoBody
@@ -71,10 +76,7 @@ func (t *deadPeerTransport) RoundTrip(req *http.Request) (*http.Response, error)
 // d, or lifts that bound when d is zero. A failure is logged and otherwise
 // ignored: the response-header timeout still bounds the request.
 func setDeadPeerTimeout(c net.Conn, d time.Duration) {
-	if tc, ok := c.(interface{ NetConn() net.Conn }); ok {
-		c = tc.NetConn()
-	}
-	sc, ok := c.(syscall.Conn)
+	sc, ok := socketOf(c).(syscall.Conn)
 	if !ok {
 		return
 	}
@@ -84,5 +86,17 @@ func setDeadPeerTimeout(c net.Conn, d time.Duration) {
 	}
 	if err != nil {
 		slog.Debug("worker connection: dead-peer timeout not set", "err", err)
+	}
+}
+
+// socketOf returns the socket under c. A TLS connection wraps the tracked one,
+// which wraps the socket.
+func socketOf(c net.Conn) net.Conn {
+	for {
+		outer, ok := c.(interface{ NetConn() net.Conn })
+		if !ok {
+			return c
+		}
+		c = outer.NetConn()
 	}
 }

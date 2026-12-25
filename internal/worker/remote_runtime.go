@@ -186,14 +186,28 @@ func (r *remoteRuntime) HostProvidesAppData() bool { return false }
 func (r *remoteRuntime) ReplicaTransportForWorker(nodeID string) http.RoundTripper {
 	w, ok := r.lookup.Worker(nodeID)
 	if !ok || w.Status != "up" || w.Tier != r.tier {
-		return nil
+		return unavailableWorker{nodeID}
 	}
 	tr, err := r.dialer.Transport(w)
 	if err != nil {
-		return nil
+		return unavailableWorker{nodeID}
 	}
 	return tr
 }
+
+// unavailableWorker is the transport to a worker that may not be dialed. It
+// refuses every request. A nil transport would mean the proxy's default one,
+// which knows nothing of the worker's identity or of its revocation.
+type unavailableWorker struct{ node string }
+
+func (t unavailableWorker) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, fmt.Errorf("worker %q is not available", t.node)
+}
+
+func (t unavailableWorker) WorkerNodeID() string { return t.node }
 
 func toStartRequest(p process.StartParams) api.ReplicaStartRequest {
 	slugs := make([]string, 0, len(p.SharedMounts))
