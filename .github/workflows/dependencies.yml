@@ -22,7 +22,7 @@ jobs:
       # The tracing tests require 3.14+gil. Install the regular build explicitly:
       # uv can discover it with +gil but cannot download that variant request.
       prepare-command: >-
-        python3 -m pip install uv &&
+        python3 -m pip install uv==0.14.0 &&
         uv python install 3.14
       # make test is test-go, test-js and test-worker, so a target added there is
       # validated here without editing this list. The demo Worker is a separate

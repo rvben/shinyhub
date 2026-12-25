@@ -40,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           uv build --no-sources .
-          uv run --isolated --no-project --with 'twine>=7' twine check dist/*
+          uv run --isolated --no-project --with 'twine==7.0.0' twine check dist/*
 
       - name: Verify wheel and source distribution
         working-directory: packaging/python-agent
