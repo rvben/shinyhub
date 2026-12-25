@@ -12,9 +12,11 @@ import (
 	"github.com/rvben/shinyhub/internal/proxy"
 )
 
-// A request for a crashed app (no live backend) gets a clear status page with the
-// failure reason and a dashboard link - not the endlessly-retrying loading page.
-func TestServeMissPage_CrashedShowsReason(t *testing.T) {
+// A request for a crashed app (no live backend) gets a clear status page with a
+// dashboard link - not the endlessly-retrying loading page. The recorded reason
+// ends with the app's log tail, which only managers may read, so the page that
+// every visitor of the app can open does not repeat it.
+func TestServeMissPage_CrashedKeepsDiagnosticPrivate(t *testing.T) {
 	p := proxy.New()
 	p.SetPoolSize("broke", 1) // sized but no registered backend -> a miss
 	p.SetAppStatusLookup(func(slug string) (string, string) {
@@ -35,8 +37,8 @@ func TestServeMissPage_CrashedShowsReason(t *testing.T) {
 	if !strings.Contains(body, "This app crashed") {
 		t.Error("crash page missing the heading")
 	}
-	if !strings.Contains(body, "ModuleNotFoundError") {
-		t.Error("crash page missing the failure reason")
+	if strings.Contains(body, "ModuleNotFoundError") {
+		t.Error("crash page shows the app's log output to visitors")
 	}
 	if strings.Contains(body, `id="shinyhub-box"`) {
 		t.Error("crashed app served the auto-retrying loading spinner instead of the crash page")

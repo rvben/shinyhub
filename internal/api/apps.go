@@ -209,13 +209,10 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		writeListPage(w, apps, total, limit, offset, nil)
 		return
 	}
-	managedSlugs := map[string]struct{}{}
-	if !u.IsServiceAccount() && !isPrivilegedAppOperator(u) {
-		managedSlugs, err = s.store.ManagedAppSlugsForUser(u.ID)
-		if err != nil {
-			writeInternal(w, r, "internal server error", err)
-			return
-		}
+	canManage, err := s.appManagementLookup(u)
+	if err != nil {
+		writeInternal(w, r, "internal server error", err)
+		return
 	}
 	// One project lookup for the whole page: decorate() is a map read, so the
 	// per-app cost stays constant however many apps the page carries.
@@ -255,13 +252,7 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		repair := repairByApp[a.ID]
 		a.DeploymentRepairRequired = &repair
 		s.decorateAppWithIsolation(a, isolation[a.ID])
-		if u.IsServiceAccount() {
-			a.CanManage = canManageApp(u, a)
-		} else if isPrivilegedAppOperator(u) {
-			a.CanManage = true
-		} else {
-			_, a.CanManage = managedSlugs[a.Slug]
-		}
+		a.CanManage = canManage(a)
 		a.ManagedEntitlementPolicy = a.CanManage && policyByApp[a.ID]
 		s.decorateAvailability(a)
 		a.ResizeRetrySeq = s.resizeRetrySeq(a, replicasByApp[a.ID], isolation[a.ID])
@@ -273,6 +264,7 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		if s.manager != nil || len(replicas) > 0 || pool.Known {
 			s.decorateAppObservation(a, replicas, pool)
 		}
+		hideDiagnosticsFromReader(a, nil)
 		a.ProjectName, a.ProjectIconEmoji = disp.decorate(a.ProjectSlug)
 	}
 	writeListPage(w, apps, total, limit, offset, nil)
@@ -684,6 +676,7 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	// management endpoints enforce authorization regardless.
 	canManage := s.effectiveCanManageApp(u, app)
 	app.CanManage = canManage
+	hideDiagnosticsFromReader(app, replicas)
 	s.decorateAvailability(app)
 	latestActivations, err := s.store.LatestScheduleActivationsByApp(app.ID)
 	if err != nil {
@@ -695,6 +688,9 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	}
 	activationSources := make(map[int64]*db.ScheduleActivation)
 	for _, activation := range latestActivations {
+		if !canManage {
+			hideActivationFailure(activation)
+		}
 		activationSources[activation.ID] = activation
 	}
 	for _, replica := range replicas {
@@ -736,6 +732,9 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 		if !fr.DeployTriggerSatisfied {
 			scheduleConvergenceSatisfied = false
 		}
+		if !canManage {
+			hideDiagnostic(&fr.ConvergenceError)
+		}
 		deployScheduleState = append(deployScheduleState, map[string]any{
 			"schedule_id":              fr.ScheduleID,
 			"name":                     fr.Name,
@@ -763,6 +762,9 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	}
 	compatibilityQuarantined := compatibility.Quarantined()
 	deploymentRepairBlocker := compatibility.DeploymentRepair
+	if !canManage {
+		hideDeploymentFailure(deploymentRepairBlocker)
+	}
 	deploymentRepairRequired := deploymentRepairBlocker != nil
 	app.DeploymentRepairRequired = &deploymentRepairRequired
 	producer := compatibility.AppProducerCompatibility
@@ -842,6 +844,9 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 		envelope["update_status"] = update
 	}
 	if fleetState, err := s.appFleetState(app); err == nil && fleetState != nil {
+		if !canManage {
+			hideDiagnostic(&fleetState.Error)
+		}
 		envelope["fleet_state"] = fleetState
 	} else if err != nil {
 		reqLog(r).Error("load app fleet state failed", "slug", slug, "err", err)
@@ -6013,11 +6018,14 @@ func buildAutoscaleStatus(event db.AuditEvent, found bool, cooldown time.Duratio
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
-	app, _, ok := s.requireViewApp(w, r, slug)
+	app, u, ok := s.requireViewApp(w, r, slug)
 	if !ok {
 		return
 	}
 	resp := s.buildAppMetrics(app)
+	if !s.effectiveCanManageApp(u, app) {
+		resp.hideDiagnostics()
+	}
 	if app.AutoscaleEnabled && resp.WorkerIsolation == "" {
 		resp.AutoscaleActiveSessions = s.autoscaleActiveSessions(slug, app.ID)
 	}
@@ -6503,6 +6511,7 @@ func (s *Server) handleBatchMetrics(w http.ResponseWriter, r *http.Request) {
 	isolation := s.displayWorkerModes(apps)
 	pools := s.elasticMetricsForApps(apps)
 
+	var canManage func(*db.App) bool
 	out := make(map[string]metricsResponse, len(apps))
 	for _, app := range apps {
 		ev, found := autoscaleBySlug[app.Slug]
@@ -6510,6 +6519,19 @@ func (s *Server) handleBatchMetrics(w http.ResponseWriter, r *http.Request) {
 			replicas: replicasByApp[app.ID], servingMode: isolation[app.ID], elastic: pools[app.ID],
 			autoscaleEvent: ev, autoscaleFound: found,
 		})
+		// The dashboard polls this, and healthy apps report no diagnostic: read
+		// the caller's grants, once, only when there is something to hide.
+		if resp.hasDiagnostics() {
+			if canManage == nil {
+				if canManage, err = s.appManagementLookup(u); err != nil {
+					writeInternal(w, r, "internal server error", err)
+					return
+				}
+			}
+			if !canManage(app) {
+				resp.hideDiagnostics()
+			}
+		}
 		// The detail page opts in for this live signal. Avoid a fleet DB query
 		// per card on the apps grid's ordinary batch poll.
 		if len(apps) == 1 && app.AutoscaleEnabled && resp.WorkerIsolation == "" && r.URL.Query().Get("autoscale_load") == "1" {
@@ -6576,7 +6598,8 @@ func (s *Server) metricAppsForUser(u *auth.ContextUser, rawSlugs string) ([]*db.
 
 func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
-	if _, _, ok := s.requireViewApp(w, r, slug); !ok {
+	app, u, ok := s.requireViewApp(w, r, slug)
+	if !ok {
 		return
 	}
 	limit, offset := parsePagination(r)
@@ -6584,6 +6607,11 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeInternal(w, r, "internal server error", err)
 		return
+	}
+	if !s.effectiveCanManageApp(u, app) {
+		for i := range deployments {
+			hideDeploymentFailure(&deployments[i])
+		}
 	}
 	writeListPage(w, deployments, total, limit, offset, nil)
 }

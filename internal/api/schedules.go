@@ -196,10 +196,11 @@ func toScheduleDTO(sc *db.Schedule, next *time.Time, serverDefaultLoc *time.Loca
 
 // GET /api/apps/{slug}/schedules
 func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
-	app, _, ok := s.requireExplicitAppAccess(w, r, chi.URLParam(r, "slug"))
+	app, u, ok := s.requireExplicitAppAccess(w, r, chi.URLParam(r, "slug"))
 	if !ok {
 		return
 	}
+	canManage := s.effectiveCanManageApp(u, app)
 	rows, err := s.store.ListSchedulesByApp(app.ID)
 	if err != nil {
 		writeInternal(w, r, "internal server error", err)
@@ -242,9 +243,15 @@ func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 		dto := toScheduleDTO(sc, next, def)
 		dto.RollFeasibilityAdvisory = s.rollFeasibilityAdvisory(app, sc.OnSuccess, sc.RollFallback)
 		if fr, ok := byID[sc.ID]; ok {
+			if !canManage {
+				hideDiagnostic(&fr.ConvergenceError)
+			}
 			dto.applyFreshness(fr, def, now)
 		}
 		dto.LatestActivation = latestActivation[sc.ID]
+		if !canManage {
+			hideActivationFailure(dto.LatestActivation)
+		}
 		out = append(out, dto)
 	}
 	limit, offset := parsePagination(r)
@@ -1068,9 +1075,11 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 // any user with explicit access to the app. This is deliberately less restrictive
 // than the run LOG endpoint (handleScheduleRunLogs), which requires manage rights
 // because log content can echo secret env values; metadata cannot. The two guards
-// differ on purpose - do not "tidy" this into requireManageApp.
+// differ on purpose - do not "tidy" this into requireManageApp. The one field
+// that can quote the app's output, why the roll after a run failed, is hidden
+// from a caller who does not manage the app.
 func (s *Server) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) {
-	app, _, ok := s.requireExplicitAppAccess(w, r, chi.URLParam(r, "slug"))
+	app, u, ok := s.requireExplicitAppAccess(w, r, chi.URLParam(r, "slug"))
 	if !ok {
 		return
 	}
@@ -1096,6 +1105,11 @@ func (s *Server) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeInternal(w, r, "internal server error", err)
 		return
+	}
+	if !s.effectiveCanManageApp(u, app) {
+		for _, run := range runs {
+			hideDiagnostic(&run.ActivationError)
+		}
 	}
 	writeListPage(w, runs, total, limit, offset, nil)
 }
@@ -1146,9 +1160,10 @@ func (s *Server) handleCancelScheduleRun(w http.ResponseWriter, r *http.Request)
 // Like handleListScheduleRuns, run metadata uses requireExplicitAppAccess. The
 // run's log content (handleScheduleRunLogs) is the only schedule-run read that
 // requires manage rights, because logs can leak secret env values; the metadata
-// returned here (status, exit code, timing) cannot.
+// returned here (status, exit code, timing) cannot. The activation error can, and
+// is hidden from a caller who does not manage the app.
 func (s *Server) handleGetScheduleRun(w http.ResponseWriter, r *http.Request) {
-	app, _, ok := s.requireExplicitAppAccess(w, r, chi.URLParam(r, "slug"))
+	app, u, ok := s.requireExplicitAppAccess(w, r, chi.URLParam(r, "slug"))
 	if !ok {
 		return
 	}
@@ -1175,6 +1190,9 @@ func (s *Server) handleGetScheduleRun(w http.ResponseWriter, r *http.Request) {
 	if err != nil || sched.AppID != app.ID {
 		writeError(w, http.StatusNotFound, "not found")
 		return
+	}
+	if !s.effectiveCanManageApp(u, app) {
+		hideDiagnostic(&run.ActivationError)
 	}
 	writeJSON(w, http.StatusOK, run)
 }

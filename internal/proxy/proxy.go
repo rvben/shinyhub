@@ -1522,10 +1522,10 @@ func (p *Proxy) getWakeTrigger() func(context.Context, string) {
 }
 
 // renderAppDownPage builds a static (non-reloading) page for an app that will
-// not come up on its own: "crashed" shows the failure reason, "stopped" explains
-// it was stopped. Both link to the app's dashboard page, where an operator sees
-// the full detail and can Restart. The reason is HTML-escaped (it carries an app
-// log tail that may contain markup-like characters).
+// not come up on its own: "crashed" and "failed" show the given reason,
+// "stopped" explains it was stopped. All link to the app's dashboard page, where
+// a manager sees the full detail and can Restart. Anyone who can open the app
+// sees this page, so the reason must not carry app log output.
 func renderAppDownPage(state, slug, reason string) string {
 	esc := html.EscapeString
 	heading, body := "This app is stopped", `<p>It has been stopped and is not currently running.</p>`
@@ -1704,13 +1704,15 @@ func (p *Proxy) serveMissPage(w http.ResponseWriter, r *http.Request, slug strin
 		}
 	}
 	if fn := p.getAppStatusLookup(); fn != nil {
-		switch status, reason := fn(slug); status {
+		switch status, _ := fn(slug); status {
 		case "crashed", "failed":
 			if sr, ok := w.(*statusRecorder); ok {
 				sr.fallbackReason = "app-" + status
 			}
-			// Failed deploy diagnostics can carry private log tails. Operators see
-			// those through the authenticated API; visitors receive a generic reason.
+			// Deploy and crash diagnostics can carry private log tails. Managers
+			// see those through the authenticated API; visitors receive a generic
+			// reason.
+			reason := "The app stopped unexpectedly. The people who manage it can see the details in the dashboard."
 			if status == "failed" {
 				reason = "A data producer or deployment failed. An operator must repair the app before it can serve requests."
 			}

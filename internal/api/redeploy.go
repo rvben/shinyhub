@@ -407,6 +407,7 @@ func (s *Server) decorateAppWithIsolation(app *db.App, serving string) {
 func (s *Server) decorateAppForCaller(u *auth.ContextUser, app *db.App) {
 	s.decorateApp(app)
 	app.CanManage = s.effectiveCanManageApp(u, app)
+	defer hideDiagnosticsFromReader(app, nil)
 	s.decorateAvailability(app)
 	replicas, err := s.store.ListReplicas(app.ID)
 	if err != nil {

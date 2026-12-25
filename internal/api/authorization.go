@@ -88,6 +88,22 @@ func (s *Server) effectiveCanManageApp(u *auth.ContextUser, app *db.App) bool {
 	return err == nil && ok && role == "manager"
 }
 
+// appManagementLookup answers effectiveCanManageApp for a page of apps the
+// caller may see, reading a user's owned, direct and group manager grants once.
+func (s *Server) appManagementLookup(u *auth.ContextUser) (func(*db.App) bool, error) {
+	if u.IsServiceAccount() || isPrivilegedAppOperator(u) {
+		return func(app *db.App) bool { return canManageApp(u, app) }, nil
+	}
+	managed, err := s.store.ManagedAppSlugsForUser(u.ID)
+	if err != nil {
+		return nil, err
+	}
+	return func(app *db.App) bool {
+		_, ok := managed[app.Slug]
+		return ok
+	}, nil
+}
+
 func (s *Server) canViewApp(u *auth.ContextUser, app *db.App) (bool, error) {
 	if u == nil || app == nil {
 		return false, nil
