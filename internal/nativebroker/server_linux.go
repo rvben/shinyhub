@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -377,6 +378,11 @@ func normalize(root string, controlUID, uid, gid int) error {
 			return err
 		}
 		entries, err := f.ReadDir(-1)
+		// A running app can remove a directory after it was opened. Listing it
+		// then fails, and there is nothing left to prepare.
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -385,10 +391,17 @@ func normalize(root string, controlUID, uid, gid int) error {
 			if count > 1000000 {
 				return errors.New("app tree exceeds preparation limit")
 			}
-			if entry.Type()&os.ModeSymlink != 0 {
+			// Apps leave sockets and FIFOs behind. Those carry no content to
+			// back up, so they keep the ownership and mode the app gave them.
+			if entry.Type()&(os.ModeSymlink|os.ModeSocket|os.ModeNamedPipe) != 0 {
 				continue
 			}
 			child, err := unix.Openat(fd, entry.Name(), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			// A running app can remove an entry, or put a symlink or socket in
+			// its place, between the listing and the open.
+			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENXIO) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -400,6 +413,10 @@ func normalize(root string, controlUID, uid, gid int) error {
 				if err = walk(child); err != nil {
 					return err
 				}
+				continue
+			}
+			if st.Mode&unix.S_IFMT == unix.S_IFIFO {
+				unix.Close(child)
 				continue
 			}
 			if st.Mode&unix.S_IFMT != unix.S_IFREG || (st.Uid != 0 && int(st.Uid) != controlUID && int(st.Uid) != uid) {
@@ -580,8 +597,11 @@ func (s *Server) dispatch(ctx context.Context, r Request, files []*os.File) (Res
 				if err := validateRoot(root, s.policy.ControlUID, a.UID); err != nil {
 					return Response{}, err
 				}
+				// The contents are the app's own. A tree that cannot be prepared
+				// keeps that app from launching, which prepares it again, and
+				// must not keep the controller and every other app down.
 				if err := normalize(root, s.policy.ControlUID, a.UID, a.GID); err != nil {
-					return Response{}, err
+					slog.Error("prepare app storage; the app cannot launch until this is resolved", "app_id", a.ID, "root", root, "err", err)
 				}
 			}
 		}

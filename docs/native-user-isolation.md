@@ -69,10 +69,12 @@ in [configuration](configuration.md).
 The controller joins every private app group to upload, back up and restore
 ordinary app files. It retains authority over all registered apps. The broker
 prepares app trees with controller ownership, private app groups, `0770`
-directories and `0660` files (`0770` for executables). Symlinks are not followed;
-special files, foreign-owned files and controller-owned hardlinks from other
-groups are refused. Apps that deliberately make their files inaccessible can
-still disrupt their own backup or service.
+directories and `0660` files (`0770` for executables). Symlinks are not followed,
+and sockets and FIFOs are left as they are. Device nodes, foreign-owned files and
+controller-owned hardlinks from other groups are refused: the app holding them
+does not launch until they are removed, and the broker's journal names its
+storage path. Other apps are unaffected. Apps that deliberately make their files
+inaccessible can still disrupt their own backup or service.
 
 ## Offline provisioning helper
 
