@@ -209,9 +209,7 @@ func forwardPageLoad(r *http.Request) bool {
 }
 
 func forwardAppHost(r *http.Request, cfg ForwardAuthConfig, trusted []*net.IPNet) bool {
-	requestHost, err := originhost.Authority(proxytrust.Host(r, trusted))
-	appHost, appErr := originhost.Authority(cfg.AppOriginHost)
-	return cfg.AppOriginHost != "" && err == nil && appErr == nil && requestHost == appHost
+	return cfg.AppOriginHost != "" && proxytrust.ReachesHost(r, trusted, cfg.AppOriginHost)
 }
 
 // ForwardAuthCookieCheckParam confirms that app-launch cookies persisted before

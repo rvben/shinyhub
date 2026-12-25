@@ -17,6 +17,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"github.com/rvben/shinyhub/internal/originhost"
 )
 
 // PeerIsTrusted reports whether the request's direct TCP peer (RemoteAddr)
@@ -56,6 +58,28 @@ func Host(r *http.Request, nets []*net.IPNet) string {
 		}
 	}
 	return r.Host
+}
+
+// ReachesHost reports whether the request is addressed to authority, either by
+// its own Host or by the public host a trusted proxy forwarded. Use it to decide
+// that a request belongs to a less trusted virtual host: a proxy may pass a
+// client's own X-Forwarded-Host through, and that header must not be able to
+// move a request off the host the browser actually used. An unparseable
+// authority matches nothing.
+func ReachesHost(r *http.Request, nets []*net.IPNet, authority string) bool {
+	if r == nil {
+		return false
+	}
+	want, err := originhost.Authority(authority)
+	if err != nil {
+		return false
+	}
+	for _, host := range []string{r.Host, Host(r, nets)} {
+		if got, err := originhost.Authority(host); err == nil && got == want {
+			return true
+		}
+	}
+	return false
 }
 
 // Scheme returns the public scheme ("http" or "https"). r.TLS is the

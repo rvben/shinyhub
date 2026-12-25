@@ -86,7 +86,7 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 	// revalidates the browser identity and app permissions on every request.
 	if parsedAppOrigin != nil {
 		mux.HandleFunc("GET "+auth.AppLogoutPath, func(w http.ResponseWriter, r *http.Request) {
-			if !sameHost(proxytrust.Host(r, cfg.TrustedProxyNets), parsedAppOrigin.Host) {
+			if !proxytrust.ReachesHost(r, cfg.TrustedProxyNets, parsedAppOrigin.Host) {
 				http.NotFound(w, r)
 				return
 			}

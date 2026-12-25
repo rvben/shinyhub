@@ -179,3 +179,31 @@ func TestClientIP(t *testing.T) {
 		}
 	})
 }
+
+func TestReachesHost(t *testing.T) {
+	nets := mustCIDRs(t, "127.0.0.0/8")
+	for _, tc := range []struct {
+		name, peer, host, forwarded, want string
+		reaches                           bool
+	}{
+		{"own host", "127.0.0.1:1", "apps.example.com", "", "apps.example.com", true},
+		{"client header cannot move it off its own host", "127.0.0.1:1", "apps.example.com", "hub.example.com", "apps.example.com", true},
+		{"forwarded by a trusted proxy", "127.0.0.1:1", "127.0.0.1:8080", "apps.example.com", "apps.example.com", true},
+		{"forwarded by anyone else", "203.0.113.7:1", "hub.example.com", "apps.example.com", "apps.example.com", false},
+		{"another host", "127.0.0.1:1", "hub.example.com", "", "apps.example.com", false},
+		{"browser canonicalization", "127.0.0.1:1", "b\u00fccher.example", "", "xn--bcher-kva.example:443", true},
+		{"numeric shorthand is not a host", "127.0.0.1:1", "127.1", "", "127.0.0.1", false},
+		{"no authority", "127.0.0.1:1", "", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.RemoteAddr, req.Host = tc.peer, tc.host
+			if tc.forwarded != "" {
+				req.Header.Set("X-Forwarded-Host", tc.forwarded)
+			}
+			if got := proxytrust.ReachesHost(req, nets, tc.want); got != tc.reaches {
+				t.Errorf("ReachesHost(%q, forwarded %q, %q) = %v, want %v", tc.host, tc.forwarded, tc.want, got, tc.reaches)
+			}
+		})
+	}
+}

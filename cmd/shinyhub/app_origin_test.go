@@ -195,6 +195,58 @@ func TestAppOriginBoundaryHidesControlPlaneRoutes(t *testing.T) {
 	}
 }
 
+// App JavaScript can put any X-Forwarded-Host on its own requests, and a proxy
+// that does not set the header passes it through. The host the browser used
+// keeps the request on the app origin.
+func TestAppOriginBoundaryIgnoresClientForwardedHost(t *testing.T) {
+	h := newTestHTTPHandler(t, func(c *config.Config) {
+		c.Server.BaseURL = "https://shiny.example.com"
+		c.Server.AppOrigin = "https://apps.example.com"
+		_, loopback, _ := net.ParseCIDR("127.0.0.0/8")
+		c.TrustedProxyNets = []*net.IPNet{loopback}
+	})
+	if err := h.store.CreateUser(db.CreateUserParams{Username: "root", PasswordHash: "!x", Role: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := h.store.GetUserByUsername("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, _, err := auth.IssueBrowserSession(admin.ContextUser(), "http-handler-test-secret-http-handler-test", time.Now(), time.Hour, 12*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(host, path string, forwarded ...string) int {
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
+		r.RemoteAddr = "127.0.0.1:5555"
+		for _, v := range forwarded {
+			r.Header.Add("X-Forwarded-Host", v)
+		}
+		r.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: session})
+		w := httptest.NewRecorder()
+		h.handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, forwarded := range [][]string{nil, {"shiny.example.com"}, {"not a host"}, {"shiny.example.com", "apps.example.com"}} {
+		for _, path := range []string{"/api/users", "/"} {
+			if code := get("apps.example.com", path, forwarded...); code != http.StatusNotFound {
+				t.Errorf("app origin %s with X-Forwarded-Host %q = %d, want 404", path, forwarded, code)
+			}
+		}
+	}
+	// A proxy that addresses the upstream by its socket names both public hosts
+	// only in the header.
+	if code := get("127.0.0.1:8080", "/api/users", "apps.example.com"); code != http.StatusNotFound {
+		t.Errorf("forwarded app origin = %d, want 404", code)
+	}
+	if code := get("127.0.0.1:8080", "/api/users", "shiny.example.com"); code != http.StatusOK {
+		t.Errorf("forwarded dashboard host = %d, want 200", code)
+	}
+	if code := get("shiny.example.com", "/api/users"); code != http.StatusOK {
+		t.Errorf("dashboard host = %d, want 200", code)
+	}
+}
+
 func TestAppOriginLaunchPreservesConfiguredBrowserLifetime(t *testing.T) {
 	ttl, maxAge := 10*time.Minute, 2*time.Hour
 	original := time.Now().Add(-110 * time.Minute).Truncate(time.Second)
@@ -288,15 +340,6 @@ func TestAppOriginLaunchAbortsAmbiguousActivationFailureBeforeCookies(t *testing
 		if cookie.Name == auth.SupportSessionCookieName && cookie.Value != "" {
 			t.Fatalf("activation failure emitted support cookie: %+v", cookie)
 		}
-	}
-}
-
-func TestSameHostUsesBrowserCanonicalization(t *testing.T) {
-	if !sameHost("bücher.example", "xn--bcher-kva.example:443") {
-		t.Fatal("Unicode and punycode spellings must identify the same virtual host")
-	}
-	if sameHost("127.1", "127.0.0.1") {
-		t.Fatal("ambiguous numeric IPv4 spelling must never match a configured host")
 	}
 }
 

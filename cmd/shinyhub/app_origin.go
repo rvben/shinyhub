@@ -15,7 +15,6 @@ import (
 	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
-	"github.com/rvben/shinyhub/internal/originhost"
 	"github.com/rvben/shinyhub/internal/proxytrust"
 	"github.com/rvben/shinyhub/internal/rawquery"
 	"github.com/rvben/shinyhub/internal/supportui"
@@ -49,7 +48,7 @@ func appOriginBoundary(next http.Handler, appOrigin *url.URL, trustedNets []*net
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !sameHost(proxytrust.Host(r, trustedNets), appOrigin.Host) {
+		if !proxytrust.ReachesHost(r, trustedNets, appOrigin.Host) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -74,7 +73,7 @@ func appOriginDispatch(
 	policies ...config.AuthConfig,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if sameHost(proxytrust.Host(r, trustedNets), appOrigin.Host) {
+		if proxytrust.ReachesHost(r, trustedNets, appOrigin.Host) {
 			if rawCode := r.URL.Query().Get(appLaunchQueryParam); rawCode != "" {
 				consumeAppLaunchWithSharedHost(w, r, store, jwtSecret, trustedNets, rawCode, false, policies...)
 				return
@@ -303,12 +302,6 @@ func appSlugFromPath(path string) string {
 	return slug
 }
 
-func sameHost(a, b string) bool {
-	canonicalA, errA := originhost.Authority(a)
-	canonicalB, errB := originhost.Authority(b)
-	return errA == nil && errB == nil && canonicalA == canonicalB
-}
-
 func appLaunchSession(r *http.Request, trusted []*net.IPNet) *auth.TokenInfo {
 	ti := auth.TokenInfoFromContext(r.Context())
 	if ti == nil {
@@ -324,7 +317,7 @@ func appLaunchSession(r *http.Request, trusted []*net.IPNet) *auth.TokenInfo {
 // never bypass family checks on favicons, navigation or session endpoints.
 func appOriginLaunchDispatch(next http.Handler, origin *url.URL, store appLaunchStore, secret string, trusted []*net.IPNet, policy config.AuthConfig) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if sameHost(proxytrust.Host(r, trusted), origin.Host) {
+		if proxytrust.ReachesHost(r, trusted, origin.Host) {
 			if code := r.URL.Query().Get(appLaunchQueryParam); code != "" {
 				consumeAppLaunchWithSharedHost(w, r, store, secret, trusted, code, false, policy)
 				return
