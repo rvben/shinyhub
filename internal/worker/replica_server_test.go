@@ -472,3 +472,28 @@ func TestBuildStartParams_BundleCacheWired(t *testing.T) {
 		t.Error("expected error when ContentDigest is empty with Bundles set, got nil")
 	}
 }
+
+// The app receives the path the visitor sent. A path that needs its escaped
+// form, such as one with an escaped slash, keeps it on the way through.
+func TestReplicaServer_DataPlaneKeepsEscapedPath(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.RequestURI)
+	}))
+	defer backend.Close()
+	u, _ := url.Parse(backend.URL)
+	hostPort, _ := strconv.Atoi(u.Port())
+	srv := NewReplicaServer(ReplicaServerConfig{
+		Runtime: &fakeRuntime{}, DataDir: t.TempDir(), NodeID: "node-a", Advertise: "w:8443",
+		AllocatePort: func() int { return hostPort },
+	})
+	srv.byToken["tok"] = &replicaRecord{token: "tok", containerID: "c-1", hostPort: hostPort}
+	router := chi.NewRouter()
+	srv.Routes(router)
+	for _, path := range []string{"/", "/plain/file", "/files/a%2Fb%20c", "/a%20b", "/x%3Fy?q=1", "/v1/data/tok/again"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/data/tok"+path, nil))
+		if rec.Body.String() != path {
+			t.Errorf("app received %q, want %q", rec.Body, path)
+		}
+	}
+}

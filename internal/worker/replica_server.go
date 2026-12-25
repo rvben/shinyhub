@@ -486,9 +486,14 @@ func (s *replicaServer) handleData(w http.ResponseWriter, r *http.Request) {
 	rp := httpbuf.ReverseProxy(target)
 
 	// Strip the /v1/data/{token} prefix; forward only the app-relative path.
-	rest := chi.URLParam(r, "*")
-	r.URL.Path = "/" + rest
-	r.URL.RawPath = ""
+	// The router matches the escaped path when there is one, and an escaped
+	// slash must reach the app as one, exactly as it does on the hub's own host.
+	prefix := "/v1/data/" + token
+	path, rawPath := strings.TrimPrefix(r.URL.Path, prefix), ""
+	if r.URL.RawPath != "" {
+		rawPath = strings.TrimPrefix(r.URL.RawPath, prefix)
+	}
+	r.URL.Path, r.URL.RawPath = path, rawPath
 
 	rp.ServeHTTP(w, r)
 }
