@@ -89,6 +89,11 @@ backend shinyhub_backend
     balance leastconn
     option httpchk GET /readyz
     http-check expect status 200
+    # Replace whatever the client sent: ShinyHub trusts these headers from the proxy.
+    http-request set-header X-Forwarded-For %[src]
+    http-request set-header X-Forwarded-Host %[req.hdr(host)]
+    http-request set-header X-Forwarded-Proto https if { ssl_fc }
+    http-request set-header X-Forwarded-Proto http unless { ssl_fc }
     server instance-a instance-a:8080 check inter 5s fall 3 rise 2
     server instance-b instance-b:8080 check inter 5s fall 3 rise 2
 ```

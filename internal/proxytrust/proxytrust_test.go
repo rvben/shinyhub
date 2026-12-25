@@ -207,3 +207,48 @@ func TestReachesHost(t *testing.T) {
 		})
 	}
 }
+
+// A proxy may add its own header line after the client's instead of appending
+// to it, and it may write the client's port next to the address.
+func TestForwardedHeadersAcrossLinesAndPorts(t *testing.T) {
+	nets := mustCIDRs(t, "127.0.0.0/8", "198.51.100.0/24")
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		want  string
+	}{
+		{"proxy's own line wins over the client's", []string{"192.0.2.66", "203.0.113.9"}, "203.0.113.9"},
+		{"trusted hop on its own line", []string{"192.0.2.66, 203.0.113.9", "198.51.100.5"}, "203.0.113.9"},
+		{"address with port", []string{"192.0.2.66, 203.0.113.9:51234"}, "203.0.113.9"},
+		{"IPv6 with port", []string{"192.0.2.66, [2001:db8::7]:51234"}, "2001:db8::7"},
+		{"bracketed IPv6", []string{"[2001:db8::7]"}, "2001:db8::7"},
+		{"nothing left of an unreadable entry is believed", []string{"192.0.2.66, unknown"}, "127.0.0.1"},
+		{"only trusted hops", []string{"198.51.100.5"}, "127.0.0.1"},
+		{"empty entries", []string{"203.0.113.9, ", ""}, "203.0.113.9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.RemoteAddr = "127.0.0.1:5000"
+			for _, line := range tc.lines {
+				req.Header.Add("X-Forwarded-For", line)
+			}
+			if got := proxytrust.ClientIP(req, nets); got != tc.want {
+				t.Errorf("ClientIP(%q) = %q, want %q", tc.lines, got, tc.want)
+			}
+		})
+	}
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "127.0.0.1:5000"
+	for name, lines := range map[string][]string{"X-Forwarded-Host": {"evil.example.com", "hub.example.com"}, "X-Forwarded-Proto": {"http", "https"}} {
+		for _, line := range lines {
+			req.Header.Add(name, line)
+		}
+	}
+	if got := proxytrust.Host(req, nets); got != "hub.example.com" {
+		t.Errorf("Host = %q, want the proxy's own line", got)
+	}
+	if got := proxytrust.Scheme(req, nets); got != "https" {
+		t.Errorf("Scheme = %q, want the proxy's own line", got)
+	}
+}

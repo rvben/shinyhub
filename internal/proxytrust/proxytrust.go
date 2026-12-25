@@ -53,8 +53,8 @@ func Host(r *http.Request, nets []*net.IPNet) string {
 		return ""
 	}
 	if PeerIsTrusted(r, nets) {
-		if v := r.Header.Get("X-Forwarded-Host"); v != "" {
-			return lastForwardedValue(v)
+		if v := lastForwardedValue(r, "X-Forwarded-Host"); v != "" {
+			return v
 		}
 	}
 	return r.Host
@@ -95,8 +95,8 @@ func Scheme(r *http.Request, nets []*net.IPNet) string {
 		return "https"
 	}
 	if PeerIsTrusted(r, nets) {
-		if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
-			return lastForwardedValue(v)
+		if v := lastForwardedValue(r, "X-Forwarded-Proto"); v != "" {
+			return v
 		}
 	}
 	return "http"
@@ -116,41 +116,64 @@ func ClientIP(r *http.Request, nets []*net.IPNet) string {
 	if !PeerIsTrusted(r, nets) {
 		return peerHost
 	}
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff == "" {
-		return peerHost
-	}
 	// Reverse proxies APPEND to X-Forwarded-For, so entries added by trusted
 	// proxies are on the RIGHT and any client-supplied (spoofable) value is on the
 	// LEFT. Walk right-to-left, skipping addresses that are themselves trusted
 	// proxies; the first untrusted address is the real client as observed by the
-	// innermost trusted proxy. Taking the leftmost entry (the previous behaviour)
-	// let a client forge its own IP by prepending X-Forwarded-For.
-	parts := strings.Split(xff, ",")
+	// innermost trusted proxy. Everything left of an entry that names no address
+	// is unverified, so the walk ends there.
+	parts := forwardedValues(r, "X-Forwarded-For")
 	for i := len(parts) - 1; i >= 0; i-- {
-		ip := strings.TrimSpace(parts[i])
-		if ip == "" {
-			continue
+		ip := forwardedIP(parts[i])
+		if ip == nil {
+			break
 		}
-		parsed := net.ParseIP(ip)
-		if parsed == nil {
-			continue
-		}
-		if ipInNets(parsed, nets) {
+		if ipInNets(ip, nets) {
 			continue // a trusted proxy hop; keep walking left
 		}
-		return ip
+		return ip.String()
 	}
-	// Every entry was a trusted proxy (or empty/unparseable): fall back to the peer.
+	// No entry names an untrusted client: fall back to the peer.
 	return peerHost
 }
 
-// lastForwardedValue returns the rightmost comma-separated entry of a forwarded
-// header. Proxies append, so the rightmost value is the one set by the closest
-// (most trusted) hop; a client-supplied value would sit to its left.
-func lastForwardedValue(v string) string {
-	parts := strings.Split(v, ",")
-	return strings.TrimSpace(parts[len(parts)-1])
+// forwardedValues returns the non-empty entries of a forwarded header in the
+// order the hops added them. A proxy may append to the line it received or add
+// a line of its own (HAProxy's option forwardfor does), and both mean the same.
+func forwardedValues(r *http.Request, name string) []string {
+	var values []string
+	for _, line := range r.Header.Values(name) {
+		for _, v := range strings.Split(line, ",") {
+			if v = strings.TrimSpace(v); v != "" {
+				values = append(values, v)
+			}
+		}
+	}
+	return values
+}
+
+// lastForwardedValue returns the last entry of a forwarded header, or "" when
+// it has none. Proxies append, so the last value is the one set by the closest
+// (most trusted) hop; a client-supplied value would come before it.
+func lastForwardedValue(r *http.Request, name string) string {
+	values := forwardedValues(r, name)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[len(values)-1]
+}
+
+// forwardedIP parses an X-Forwarded-For entry. Some load balancers append the
+// client's port to its address.
+func forwardedIP(entry string) net.IP {
+	if ip := net.ParseIP(strings.Trim(entry, "[]")); ip != nil {
+		return ip
+	}
+	host, _, err := net.SplitHostPort(entry)
+	if err != nil {
+		return nil
+	}
+	return net.ParseIP(host)
 }
 
 // ipInNets reports whether ip is inside any of the supplied CIDRs.
