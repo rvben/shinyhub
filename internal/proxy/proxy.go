@@ -4557,11 +4557,7 @@ func filterReservedSetCookies(resp *http.Response) error {
 	}
 	kept := raws[:0:0]
 	for _, raw := range raws {
-		name := raw
-		if i := strings.IndexByte(raw, '='); i >= 0 {
-			name = raw[:i]
-		}
-		if isInternalCookie(strings.TrimSpace(name)) {
+		if isInternalCookie(setCookieName(raw)) {
 			continue
 		}
 		kept = append(kept, raw)
@@ -4572,6 +4568,21 @@ func filterReservedSetCookies(resp *http.Response) error {
 	}
 	resp.Header["Set-Cookie"] = kept
 	return nil
+}
+
+// setCookieName returns the name under which the cookie of a Set-Cookie line
+// comes back to the server. A browser stores a line without a name ("x" or
+// "=x=1") as a nameless cookie and sends only its value, which then reads as a
+// name and value of its own.
+func setCookieName(line string) string {
+	pair, _, _ := strings.Cut(line, ";")
+	pair = strings.TrimSpace(pair)
+	if name, _, ok := strings.Cut(pair, "="); ok && strings.TrimSpace(name) != "" {
+		return strings.TrimSpace(name)
+	}
+	value := strings.TrimSpace(strings.TrimPrefix(pair, "="))
+	name, _, _ := strings.Cut(value, "=")
+	return strings.TrimSpace(name)
 }
 
 // stripInternalCookies rewrites the request's Cookie header to drop ShinyHub's

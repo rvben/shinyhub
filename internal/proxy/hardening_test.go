@@ -75,14 +75,20 @@ func TestFilterReservedSetCookies_StripsBackendReservedCookies(t *testing.T) {
 	resp.Header.Add("Set-Cookie", cookiePrefix+"demo=9; Path=/app/demo/")
 	resp.Header.Add("Set-Cookie", versionSwitchCookiePrefix+"demo=1; Path=/app/demo/")
 	resp.Header.Add("Set-Cookie", "shiny_session=FORGED_JWT; Path=/")
+	// A cookie without a name comes back as its bare value, so these read as
+	// the reserved cookies too.
+	resp.Header.Add("Set-Cookie", "=shiny_session=FORGED_JWT; Path=/")
+	resp.Header.Add("Set-Cookie", " = shiny_session=FORGED_JWT; Path=/")
+	resp.Header.Add("Set-Cookie", "shiny_session; Path=/; Max-Age=60")
 	resp.Header.Add("Set-Cookie", "app_pref=blue; Path=/") // legitimate app cookie
+	resp.Header.Add("Set-Cookie", "=nameless=app; Path=/") // legitimate nameless cookie
 
 	if err := filterReservedSetCookies(resp); err != nil {
 		t.Fatalf("filterReservedSetCookies: %v", err)
 	}
 
 	got := resp.Header["Set-Cookie"]
-	if len(got) != 1 || !strings.HasPrefix(got[0], "app_pref=") {
+	if len(got) != 2 || !strings.HasPrefix(got[0], "app_pref=") || !strings.HasPrefix(got[1], "=nameless=") {
 		t.Errorf("reserved backend Set-Cookie headers must be stripped, kept: %v", got)
 	}
 }
