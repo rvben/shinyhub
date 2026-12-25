@@ -129,9 +129,8 @@ func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request) {
 	// Upload may be slow. Capture the production baseline under its mutation lock.
 	release := s.acquireDeployLock(app.Slug)
 	defer release()
-	app, err = s.store.GetAppBySlug(app.Slug)
-	if err != nil {
-		writeError(w, 409, "app no longer exists")
+	app, ok = s.rereadAuthorizedApp(w, r, app.Slug, app.ID)
+	if !ok {
 		return
 	}
 	if checkAppPreconditions(w, r, app) {
@@ -286,6 +285,10 @@ func (s *Server) handlePreviewDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	release := s.acquireDeployLock("draft:" + d.ID)
 	defer release()
+	parent, ok = s.rereadAuthorizedApp(w, r, parent.Slug, parent.ID)
+	if !ok {
+		return
+	}
 	d, err := s.store.GetDeploymentDraft(parent.ID, d.ID)
 	if err != nil {
 		writeError(w, 404, "draft not found")
@@ -385,6 +388,10 @@ func (s *Server) handlePromoteDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	release := s.acquireDeployLock("draft:" + d.ID)
 	defer release()
+	parent, ok = s.rereadAuthorizedApp(w, r, parent.Slug, parent.ID)
+	if !ok {
+		return
+	}
 	d, err := s.store.GetDeploymentDraft(parent.ID, d.ID)
 	if err != nil {
 		writeError(w, 404, "draft not found")
@@ -474,6 +481,10 @@ func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	release := s.acquireDeployLock("draft:" + id)
 	defer release()
+	parent, ok = s.rereadAuthorizedApp(w, r, parent.Slug, parent.ID)
+	if !ok {
+		return
+	}
 	d, err := s.store.GetDeploymentDraft(parent.ID, id)
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, 404, "draft not found")
@@ -486,6 +497,10 @@ func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 	var previewCleanup string
 	if d.PreviewAppID != nil {
 		releasePreview := s.acquireDeployLock(d.PreviewSlug)
+		if _, ok := s.rereadAuthorizedApp(w, r, parent.Slug, parent.ID); !ok {
+			releasePreview()
+			return
+		}
 		preview, err := s.store.GetAppByID(*d.PreviewAppID)
 		if err == nil {
 			previewCleanup, err = s.deleteAppLocked(r.Context(), preview)
@@ -498,6 +513,13 @@ func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	releaseParent := s.acquireDeployLock(parent.Slug)
 	defer releaseParent()
+	if d.PreviewAppID == nil {
+		// With the preview already gone, finishing is better than leaving a
+		// draft without one.
+		if _, ok := s.rereadAuthorizedApp(w, r, parent.Slug, parent.ID); !ok {
+			return
+		}
+	}
 	if err := os.Remove(s.draftPath(parent.Slug, id)); err != nil && !os.IsNotExist(err) {
 		writeError(w, 500, "remove retained bundle")
 		return

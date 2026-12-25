@@ -17,6 +17,10 @@ func (s *Server) handleReconcileScheduleConvergence(w http.ResponseWriter, r *ht
 	}
 	release := s.acquireDeployLock(app.Slug)
 	defer release()
+	app, ok = s.rereadAuthorizedApp(w, r, app.Slug, app.ID)
+	if !ok {
+		return
+	}
 	current, err := s.store.GetServingDeployment(app.ID)
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		writeInternal(w, r, "resolve current deployment", err)
@@ -44,6 +48,10 @@ func (s *Server) handleRetryScheduleConvergence(w http.ResponseWriter, r *http.R
 	}
 	release := s.acquireDeployLock(app.Slug)
 	defer release()
+	app, ok = s.rereadAuthorizedApp(w, r, app.Slug, app.ID)
+	if !ok {
+		return
+	}
 	scheduleID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad schedule id")

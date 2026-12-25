@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
@@ -70,4 +71,39 @@ func TestRestartForChange_DecidesOnTheAppUnderTheDeployLock(t *testing.T) {
 			t.Error("the replacement app was restarted")
 		}
 	})
+
+	for name, removed := range map[string]bool{
+		"applying the environment for a manager who waited":                  false,
+		"applying the environment for a manager who was removed in the wait": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _, _, launched := setup(t)
+			setStatus(t, srv, "running")
+			member := ctxUser(t, srv.store, "member", "developer")
+			if err := srv.store.GrantAppAccessWithRole("demo", member.ID, "manager"); err != nil {
+				t.Fatal(err)
+			}
+
+			release := srv.acquireDeployLock("demo")
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				rec := httptest.NewRecorder()
+				req := withURLParam(httptest.NewRequest(http.MethodPost, "/api/apps/demo/env/apply", nil), "slug", "demo")
+				srv.handleApplyAppEnv(rec, req.WithContext(auth.WithUser(req.Context(), member)))
+				done <- rec
+			}()
+			waitForGoroutineIn(t, done, "(*Server).handleApplyAppEnv", "(*Server).acquireDeployLock")
+			want := http.StatusOK
+			if removed {
+				if err := srv.store.RevokeAppAccess("demo", member.ID); err != nil {
+					t.Error(err)
+				}
+				want = http.StatusNotFound
+			}
+			release()
+			if rec := <-done; rec.Code != want || launched.Load() == removed {
+				t.Errorf("answered %d %s, restarted %t; want %d, restarted %t", rec.Code, rec.Body, launched.Load(), want, !removed)
+			}
+		})
+	}
 }

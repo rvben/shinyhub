@@ -38,10 +38,17 @@ func (s *Server) handleApplyAppEnv(w http.ResponseWriter, r *http.Request) {
 	if checkAppPreconditions(w, r, app) {
 		return
 	}
-	query := r.URL.Query()
-	query.Set("restart", "true")
-	r.URL.RawQuery = query.Encode()
-	restarted, err := s.maybeRestartForChange(r, app, slug)
+	var restarted bool
+	var err error
+	if s.manager != nil {
+		release := s.acquireDeployLock(slug)
+		defer release()
+		current, ok := s.rereadAuthorizedApp(w, r, slug, app.ID)
+		if !ok {
+			return
+		}
+		restarted, err = s.restartServingLocked(r, app, current, slug)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Applying saved environment failed", "restart_error": err.Error(), "restart_required": true})
 		return
@@ -335,9 +342,14 @@ func (s *Server) maybeRestartForChange(r *http.Request, app *db.App, slug string
 		// Another app took the slug; the caller was not authorized for it.
 		return false, db.ErrNotFound
 	}
-	// The caller read app before the change, which for a large upload is long
-	// ago. Only the state under the lock shows an app that has started since,
-	// possibly before the change was stored.
+	return s.restartServingLocked(r, app, current, slug)
+}
+
+// restartServingLocked restarts an app that serves, and requires the
+// app-operation lock. The caller read app before the change, which for a large
+// upload is long ago. Only current, the state under the lock, shows an app that
+// has started since, possibly before the change was stored.
+func (s *Server) restartServingLocked(r *http.Request, app, current *db.App, slug string) (bool, error) {
 	serving := func(a *db.App) bool { return a.Status == "running" || a.Status == "degraded" }
 	if !serving(app) && !serving(current) {
 		return false, nil

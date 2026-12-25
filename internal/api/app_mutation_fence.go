@@ -78,13 +78,44 @@ func (s *Server) precheckManageApp(w http.ResponseWriter, r *http.Request, slug 
 // one byte past limit.
 func (s *Server) fenceAppMutationFor(limit int64, tooLarge string, precheck appMutationPrecheck) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
+		return s.bodyBeforeAuthorization(limit, tooLarge, precheck)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fence := s.appMutationFence(chi.URLParam(r, "slug"))
+			fence.RLock()
+			defer fence.RUnlock()
+			// The request may have timed out, or its client gone away, while
+			// the fence was held: the caller has been told it failed, so it
+			// must not change anything now.
+			if err := r.Context().Err(); err != nil {
+				writeError(w, http.StatusServiceUnavailable, "request timeout")
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
+}
+
+// authorizeAfterBody is bodyBeforeAuthorization for a route whose body is JSON
+// of at most MaxJSONBody bytes and whose handler requires the caller to manage
+// the app.
+func (s *Server) authorizeAfterBody(next http.Handler) http.Handler {
+	return s.bodyBeforeAuthorization(MaxJSONBody, "request body too large", s.precheckManageApp)(next)
+}
+
+// bodyBeforeAuthorization reads the request body before the handler runs, so
+// the handler authorizes the caller when it is about to act and not when the
+// request was opened. A client decides how long its body takes to arrive, and
+// a caller who loses the app meanwhile must not change it with a request that
+// was already open. A handler that takes the deploy lock also does not hold it
+// for as long as a client cares to keep sending. See fenceAppMutationFor for
+// precheck, limit and tooLarge.
+func (s *Server) bodyBeforeAuthorization(limit int64, tooLarge string, precheck appMutationPrecheck) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.ContentLength > limit {
 				writeError(w, http.StatusRequestEntityTooLarge, tooLarge)
 				return
 			}
-			slug := chi.URLParam(r, "slug")
-			if !precheck(w, r, slug) {
+			if !precheck(w, r, chi.URLParam(r, "slug")) {
 				return
 			}
 			if r.Body != nil && r.Body != http.NoBody {
@@ -100,12 +131,8 @@ func (s *Server) fenceAppMutationFor(limit int64, tooLarge string, precheck appM
 				}
 				r.Body = bufferedBody{Reader: io.MultiReader(bytes.NewReader(buf), rest), Closer: r.Body}
 			}
-			fence := s.appMutationFence(slug)
-			fence.RLock()
-			defer fence.RUnlock()
-			// The request may have timed out, or its client gone away, while
-			// its body arrived or the fence was held: the caller has been told
-			// it failed, so it must not change anything now.
+			// The caller of a request that timed out while its body arrived
+			// has been told it failed, so it must not change anything now.
 			if err := r.Context().Err(); err != nil {
 				writeError(w, http.StatusServiceUnavailable, "request timeout")
 				return

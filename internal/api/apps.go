@@ -4586,12 +4586,14 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 	}{App: updatedApp, ScheduleConvergence: scheduleConvergence, Warning: convergenceWarning})
 }
 
-// rereadAuthorizedApp re-reads slug's row once the deploy lock is held and
-// answers 404 unless it is still the app authorized as authorizedID. The
-// slug alone does not pin identity: the app may have been deleted and
-// another created under the same slug while the request queued, and the
-// caller was never authorized to act on that one. Like requireManageApp it
-// refuses a mutation of an app the deletion has tombstoned in the meantime.
+// rereadAuthorizedApp re-reads slug's row once the deploy lock is held, or an
+// upload has arrived, and authorizes the caller for it again. It answers 404
+// unless the row is still the app authorized as authorizedID: the slug alone
+// does not pin identity, since the app may have been deleted and another
+// created under the same slug while the request waited. A caller who was
+// removed from the app, or handed it over, meanwhile is refused as on a new
+// request. Like requireManageApp it refuses a mutation of an app the deletion
+// has tombstoned in the meantime.
 func (s *Server) rereadAuthorizedApp(w http.ResponseWriter, r *http.Request, slug string, authorizedID int64) (*db.App, bool) {
 	app, err := s.store.GetAppBySlug(slug)
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
@@ -4599,6 +4601,14 @@ func (s *Server) rereadAuthorizedApp(w http.ResponseWriter, r *http.Request, slu
 		return nil, false
 	}
 	if err != nil || app.ID != authorizedID {
+		writeError(w, http.StatusNotFound, "not found")
+		return nil, false
+	}
+	app, ok := s.authorizeManageApp(w, r, slug)
+	if !ok {
+		return nil, false
+	}
+	if app.ID != authorizedID {
 		writeError(w, http.StatusNotFound, "not found")
 		return nil, false
 	}
@@ -5158,15 +5168,18 @@ func (s *Server) handleSleepApp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "sleep is unavailable on this server")
 		return
 	}
+	// Serialize with any in-flight deploy/restart/stop on this slug.
+	release := s.acquireDeployLock(slug)
+	defer release()
+	app, ok = s.rereadAuthorizedApp(w, r, slug, app.ID)
+	if !ok {
+		return
+	}
 	// Captured before the post-sleep reload overwrites app, so the event says
 	// which state the operator put to sleep rather than the hibernated state it
 	// ends in, which is the same for every sleep and therefore records nothing.
 	previousStatus := app.Status
 	isolation := app.WorkerIsolation
-
-	// Serialize with any in-flight deploy/restart/stop on this slug.
-	release := s.acquireDeployLock(slug)
-	defer release()
 	if err := s.guardActivationLifecycle(app.ID, "sleep "+slug); err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return

@@ -266,6 +266,10 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	release := s.acquireDeployLock(app.Slug)
 	defer release()
+	app, ok = s.rereadAuthorizedApp(w, r, app.Slug, app.ID)
+	if !ok {
+		return
+	}
 	var req struct {
 		Name                   string   `json:"name"`
 		CronExpr               string   `json:"cron_expr"`
@@ -429,6 +433,10 @@ func (s *Server) handlePatchSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	release := s.acquireDeployLock(app.Slug)
 	defer release()
+	app, ok = s.rereadAuthorizedApp(w, r, app.Slug, app.ID)
+	if !ok {
+		return
+	}
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad schedule id")
@@ -912,6 +920,10 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	release := s.acquireDeployLock(app.Slug)
 	defer release()
+	app, ok = s.rereadAuthorizedApp(w, r, app.Slug, app.ID)
+	if !ok {
+		return
+	}
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad schedule id")
@@ -1014,6 +1026,10 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	app, ok = s.rereadAuthorizedApp(w, r, app.Slug, app.ID)
+	if !ok {
+		return
+	}
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad schedule id")

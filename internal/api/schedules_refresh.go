@@ -44,6 +44,10 @@ func (s *Server) handleRefreshStaleSchedule(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer release()
+	app, ok = s.rereadAuthorizedApp(w, r, app.Slug, app.ID)
+	if !ok {
+		return
+	}
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad schedule id")
