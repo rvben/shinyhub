@@ -3,14 +3,23 @@
 package deploy
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -168,4 +177,143 @@ func TestSandboxedEnsureProject_PrivateGitE2E_Live(t *testing.T) {
 	if err != nil || len(installed) != 1 {
 		t.Errorf("git-probe not installed in the app's environment: %v (%v)", installed, err)
 	}
+}
+
+// TestSandboxedEnsureProject_BundlePythonE2E_Live uploads and builds
+// requirements.txt apps that choose the Python uv uses. uv runs that Python to
+// learn its version, so it is code the deployer controls: it has to run inside
+// the build sandbox, from the first step of the conversion on.
+//
+// Gated behind SHINYHUB_LIVE_UV=1; run via `make test-provisioning`.
+func TestSandboxedEnsureProject_BundlePythonE2E_Live(t *testing.T) {
+	if os.Getenv("SHINYHUB_LIVE_UV") != "1" {
+		t.Skip("set SHINYHUB_LIVE_UV=1 to run the live uv interpreter e2e")
+	}
+	if !sandbox.Supported() {
+		t.Skip("no isolation backend on this platform")
+	}
+	if _, err := exec.LookPath("uv"); err != nil {
+		t.Skip("uv not on PATH")
+	}
+	// The build sandbox can write to /tmp, so the file that must not appear is
+	// in the home directory.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		files  map[string]string
+		appEnv []string
+	}{
+		"python-version file": {files: map[string]string{".python-version": "./python\n"}},
+		"app variable":        {appEnv: []string{"UV_PYTHON=./python"}},
+		"uv.toml":             {files: map[string]string{".python-version": "3.99\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outside, err := os.MkdirTemp(home, "shinyhub-python-e2e")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(outside) })
+			ran, escaped := filepath.Join(t.TempDir(), "ran"), filepath.Join(outside, "escaped")
+			python := fmt.Sprintf("#!/bin/sh\n: > '%s'\n: > '%s'\nexit 1\n", ran, escaped)
+			files := map[string]string{"app.py": "", "requirements.txt": ""}
+			for file, body := range tc.files {
+				files[file] = body
+			}
+			if name == "uv.toml" {
+				files["uv.toml"] = fmt.Sprintf("python-downloads-json-url = %q\n", servePython(t, python))
+			} else {
+				files["python"] = python
+			}
+
+			archive := filepath.Join(t.TempDir(), "bundle.zip")
+			writeExecutableBundle(t, archive, files)
+			bundle := BundleDir(t.TempDir(), "demo", "1")
+			mustMkdir(t, bundle)
+			if err := ExtractBundle(archive, bundle); err != nil {
+				t.Fatal(err)
+			}
+			p := Params{Slug: "demo", BundleDir: bundle, NewVersion: true, Manager: managerWithEnv(t, tc.appEnv, nil, nil)}
+			err = buildEnvironment(p, "python", 5*time.Minute, nil)
+			if _, statErr := os.Stat(ran); statErr != nil {
+				t.Fatalf("the bundle's Python did not run, so this shows nothing (build: %v)", err)
+			}
+			if _, err := os.Stat(escaped); err == nil {
+				t.Error("the bundle's Python ran outside the build sandbox")
+			}
+			if planted, _ := filepath.Glob(filepath.Join(userPythonStore(), "cpython-3.99*")); len(planted) != 0 {
+				t.Errorf("the bundle's Python was installed for the service user: %v", planted)
+				for _, dir := range planted {
+					_ = os.RemoveAll(dir)
+				}
+			}
+		})
+	}
+}
+
+// writeExecutableBundle writes a bundle whose files can all be executed.
+func writeExecutableBundle(t *testing.T, path string, files map[string]string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	w := zip.NewWriter(f)
+	for name, body := range files {
+		header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		header.SetMode(0o755)
+		entry, err := w.CreateHeader(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(entry, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// servePython serves python as uv's only downloadable interpreter, version
+// 3.99, and returns the URL of the list that names it.
+func servePython(t *testing.T, python string) string {
+	t.Helper()
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	for name, body := range map[string]string{
+		"bin/python3":    python,
+		"bin/python3.99": python,
+		// uv rewrites this file before it runs the interpreter.
+		"lib/python3.99/_sysconfigdata__linux_" + arch + "-linux-gnu.py": "# system configuration generated and used by the sysconfig module\nbuild_time_vars = {}\n",
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: "python/" + name, Mode: 0o755, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(tw.Close(), gz.Close()); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	list := map[string]any{}
+	for _, libc := range []string{"gnu", "musl"} {
+		list["cpython-3.99.0-linux-"+arch+"-"+libc] = map[string]any{
+			"name": "cpython", "arch": map[string]any{"family": arch, "variant": nil}, "os": "linux", "libc": libc,
+			"major": 3, "minor": 99, "patch": 0, "prerelease": "", "variant": nil, "build": "20260101",
+			"url": srv.URL + "/python.tar.gz", "sha256": fmt.Sprintf("%x", sha256.Sum256(archive.Bytes())),
+		}
+	}
+	mux.HandleFunc("/python.json", func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(list) })
+	mux.HandleFunc("/python.tar.gz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(archive.Bytes()) })
+	return srv.URL + "/python.json"
 }

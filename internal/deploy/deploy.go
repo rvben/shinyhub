@@ -264,7 +264,11 @@ func resolveBuildExecutable(name, workDir string) (string, error) {
 // the shared plumbing behind sandboxedPythonSync and sandboxedRSync.
 func runSandboxedBuildStep(ctx context.Context, dir string, argv []string, appEnv []string) ([]byte, error) {
 	return runSandboxedBuildStepWith(ctx, dir, argv, appEnv, func(absDir string) (sandbox.Spec, []string) {
-		return buildConfinement(absDir, stepBuildCache(ctx), appEnv)
+		spec, env := buildConfinement(absDir, stepBuildCache(ctx), appEnv)
+		if store, ok := ctx.Value(pythonStoreKey{}).(string); ok {
+			env = append(env, "UV_PYTHON_INSTALL_DIR="+store)
+		}
+		return spec, env
 	})
 }
 
@@ -357,12 +361,38 @@ func sandboxedPythonSync(ctx context.Context, dir string, appEnv []string) error
 func sandboxedEnsureProject(ctx context.Context, dir string, appEnv []string) error {
 	resolved := false
 	return process.EnsureProject(ctx, dir, appEnv, func(ctx context.Context, dir string, argv, env []string) ([]byte, error) {
-		if argv[1] != "add" || resolved {
+		if argv[1] != "add" {
+			return runPythonChoosingStep(ctx, dir, argv, env)
+		}
+		if resolved {
 			return buildStepRunner(ctx, dir, argv, env)
 		}
 		resolved = true
 		return runResolvingStep(ctx, dir, argv, env)
 	})
+}
+
+// runPythonChoosingStep runs a uv step that chooses the Python of a
+// requirements.txt app. The service user's Pythons come first: they are there
+// without a download, and the apps that run on one share its compiled standard
+// library (see compileUserPython). The step can read that store, not write it. If
+// it has no Python for the app, uv installs one in the app's own store.
+func runPythonChoosingStep(ctx context.Context, dir string, argv, env []string) ([]byte, error) {
+	if store := userPythonStore(); store != "" && buildSandboxApplies() && os.Getenv("UV_PYTHON_INSTALL_DIR") == "" {
+		out, err := buildStepRunner(withPythonStore(ctx, store), dir, append(slices.Clone(argv), "--no-python-downloads"), env)
+		if err == nil || ctx.Err() != nil {
+			return out, err
+		}
+	}
+	return buildStepRunner(ctx, dir, argv, env)
+}
+
+type pythonStoreKey struct{}
+
+// withPythonStore makes the build steps that run with the returned context look
+// for managed Pythons in store instead of in managedPythonDir.
+func withPythonStore(ctx context.Context, store string) context.Context {
+	return context.WithValue(ctx, pythonStoreKey{}, store)
 }
 
 // runResolvingStep runs a uv step that resolves versions instead of following a
@@ -973,6 +1003,7 @@ func buildEnvironment(p Params, appType string, buildTimeout time.Duration, over
 			slog.Warn("deploy: Python instrumentation environment unavailable", "slug", p.Slug, "err", err)
 			p.report(deployevent.Phase("dependencies", deployevent.StatusWarning, "Python auto-instrumentation unavailable"))
 		}
+		precompileModules(ctx, p.BundleDir)
 	case "r":
 		if err := requireRDependencies(ctx, p.BundleDir); err != nil {
 			p.report(deployevent.Phase("dependencies", deployevent.StatusFailed, "R dependency build failed"))

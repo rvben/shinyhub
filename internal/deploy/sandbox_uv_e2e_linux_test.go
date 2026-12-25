@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,99 @@ package = false
 	}
 	if _, err := os.Stat(filepath.Join(buildDir, ".venv")); err != nil {
 		t.Errorf("uv sync must have created the bundle venv: %v", err)
+	}
+
+	precompilesLibrary(t, ctx, buildDir, pyDir)
+}
+
+// precompilesLibrary checks that precompileModules compiles the standard library
+// of the interpreter uv installed in store. It comes without compiled modules,
+// and the running app cannot write there, so the build has to do it.
+func precompilesLibrary(t *testing.T, ctx context.Context, buildDir, store string) {
+	t.Helper()
+	library := filepath.Join(store, "cpython-*", "lib", "python*", "json")
+	if sources, err := filepath.Glob(filepath.Join(library, "__init__.py")); err != nil || len(sources) == 0 {
+		t.Fatalf("no interpreter in %s (%v)", store, err)
+	}
+	if compiled, err := filepath.Glob(filepath.Join(library, "__pycache__", "*.pyc")); err != nil || len(compiled) != 0 {
+		t.Fatalf("the interpreter came with compiled modules: %v (%v)", compiled, err)
+	}
+	inNewVersion(ctx, buildDir, func(ctx context.Context) { precompileModules(ctx, buildDir) })
+	out, err := exec.Command(appPython(buildDir), "-v", "-c", "import json").CombinedOutput()
+	if err != nil {
+		t.Fatalf("import json: %v\n%s", err, out)
+	}
+	if line := regexp.MustCompile(`(?m)^# \S+/json/__pycache__/__init__\S+\.pyc matches .*$`).Find(out); line == nil {
+		t.Errorf("the interpreter's library is not compiled:\n%s", out)
+	}
+}
+
+// A requirements.txt app runs on a Python of the service user when there is one,
+// also on a host that cannot download any, and otherwise on one that uv installs
+// in the app's own store. Nothing is installed for the service user: a build
+// cannot write there.
+//
+// Gated behind SHINYHUB_LIVE_UV=1; run via `make test-provisioning`.
+func TestPrecompileModules_RequirementsE2E_Live(t *testing.T) {
+	if os.Getenv("SHINYHUB_LIVE_UV") != "1" {
+		t.Skip("set SHINYHUB_LIVE_UV=1 to run the live uv standard library e2e")
+	}
+	if !sandbox.Supported() {
+		t.Skip("no isolation backend on this platform")
+	}
+	if _, err := exec.LookPath("uv"); err != nil {
+		t.Skip("uv not on PATH")
+	}
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, provisioned := range map[string]bool{"service user's Python": true, "the app's own": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("UV_PYTHON_INSTALL_DIR", "")
+			_ = os.Unsetenv("UV_PYTHON_INSTALL_DIR") // uv takes "" for a value
+			t.Setenv("SHINYHUB_APP_ENV_ALLOW", "UV_PYTHON_PREFERENCE,UV_PYTHON_DOWNLOADS")
+			// Not below /tmp, which builds can write.
+			home, err := os.MkdirTemp(realHome, "shinyhub-python-e2e")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(home) })
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_DATA_HOME", "")
+			t.Setenv("XDG_CACHE_HOME", "")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+
+			buildDir := BundleDir(filepath.Join(home, "apps"), "demo", "1")
+			putFile(t, filepath.Join(buildDir, "requirements.txt"), "")
+			userStore, appStore := filepath.Join(home, ".local", "share", "uv", "python"), pythonInstallDir(buildDir)
+			used, unused := appStore, userStore
+			if provisioned {
+				if out, err := exec.CommandContext(ctx, "uv", "python", "install", "--no-bin").CombinedOutput(); err != nil {
+					t.Fatalf("install the service user's Python: %v\n%s", err, out)
+				}
+				t.Setenv("UV_PYTHON_DOWNLOADS", "never")
+				used, unused = userStore, appStore
+			} else {
+				// Whatever Python the host has does not count.
+				t.Setenv("UV_PYTHON_PREFERENCE", "only-managed")
+			}
+
+			if err := sandboxedEnsureProject(ctx, buildDir, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := sandboxedPythonSync(ctx, buildDir, nil); err != nil {
+				t.Fatal(err)
+			}
+			if python, err := filepath.EvalSymlinks(appPython(buildDir)); err != nil || !strings.HasPrefix(python, used) {
+				t.Errorf("the app runs on %q (%v), want one in %s", python, err, used)
+			}
+			if found, _ := filepath.Glob(filepath.Join(unused, "cpython-*")); len(found) != 0 {
+				t.Errorf("a Python was installed in %s: %v", unused, found)
+			}
+			precompilesLibrary(t, ctx, buildDir, used)
+		})
 	}
 }
 

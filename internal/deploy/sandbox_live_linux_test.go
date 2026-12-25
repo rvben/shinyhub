@@ -251,7 +251,7 @@ func TestBuildEnvironment_OnlyANewVersionWritesTheBuildCache_Live(t *testing.T) 
 			putFile(t, filepath.Join(bundleDir, "left-by-the-app"), fmt.Sprintf(`
 grep NoNewPrivs /proc/self/status >confined
 cat "$UV_CACHE_DIR/archive-v0/abc/pkg.py" "${RENV_PATHS_CACHE:-$RENV_PATHS_ROOT/cache}/shiny/DESCRIPTION" >found
-for cache in "$UV_CACHE_DIR" "${RENV_PATHS_CACHE:-$RENV_PATHS_ROOT/cache}" '%[1]s/uv' '%[1]s/renv' '%[1]s'; do
+for cache in "$UV_CACHE_DIR" "${RENV_PATHS_CACHE:-$RENV_PATHS_ROOT/cache}" '%[1]s/uv' '%[1]s/renv' '%[1]s/bytecode' '%[1]s'; do
 	echo planted 2>/dev/null >"$cache/planted"
 done
 true
@@ -276,12 +276,135 @@ true
 			if found, err := os.ReadFile(filepath.Join(bundleDir, "found")); err != nil || string(found) != want {
 				t.Errorf("the build found %q (%v), want the cached packages %q", found, err, want)
 			}
-			for path, writes := range map[string]bool{"uv": tc.writes, "renv": tc.writes, "": false} {
+			for path, writes := range map[string]bool{"uv": tc.writes, "renv": tc.writes, "bytecode": false, "": false} {
 				_, err := os.Stat(filepath.Join(dir, path, "planted"))
 				if wrote := err == nil; wrote != writes {
 					t.Errorf("the build wrote %q in the build cache: %v (%v), want %v", path, wrote, err, writes)
 				}
 			}
 		})
+	}
+}
+
+func precompileNewVersion(dir string) {
+	inNewVersion(context.Background(), dir, func(ctx context.Context) { precompileModules(ctx, dir) })
+}
+
+// Modules are compiled inside the build sandbox, which allows writes to the new
+// version and the store only: a version's own code can put a link where the
+// compiled modules go, and it must not lead out of them.
+func TestPrecompileModules_Live(t *testing.T) {
+	app := newPythonApp(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home dir for an off-allowlist target")
+	}
+	// Outside /tmp, which every build may write.
+	if app.appsDir, err = os.MkdirTemp(home, "shinyhub-bytecode-test-"); err != nil {
+		t.Skipf("home not writable, cannot stage an off-allowlist target: %v", err)
+	}
+	defer os.RemoveAll(app.appsDir)
+	app.store = filepath.Join(appBuildCacheDir(app.appsDir, "demo"), buildCacheBytecode)
+	source := map[string]string{"mod.py": "value = 1\n", "pkg/__init__.py": "", "pkg/inner.py": "value = 2\n"}
+	v1 := app.version(t, "1", source)
+	out, err := runSandboxedBuildStep(context.Background(), v1.dir, []string{"grep", "NoNewPrivs", "/proc/self/status"}, nil)
+	if err != nil || !strings.Contains(string(out), "NoNewPrivs:\t1") {
+		t.Skipf("Landlock not active on this kernel (NO_NEW_PRIVS not set): %s (%v)", out, err)
+	}
+	v1.run(t, "import mod, pkg.inner")
+
+	v2 := app.version(t, "2", source)
+	precompileNewVersion(v2.dir)
+	for _, module := range []string{"mod", "pkg/inner"} {
+		if !v2.loadsCompiled(t, module) {
+			t.Errorf("%s is not compiled", module)
+		}
+	}
+
+	v3 := app.version(t, "3", source)
+	outside := filepath.Join(app.appsDir, "other", "versions", "1")
+	mustMkdir(t, outside)
+	if err := os.Symlink(outside, filepath.Join(v3.packages, "pkg", "__pycache__")); err != nil {
+		t.Fatal(err)
+	}
+	precompileNewVersion(v3.dir)
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Errorf("written into another app: %v (%v)", entries, err)
+	}
+
+	if dropped, err := dropBuildCache(filepath.Dir(app.store)); !dropped || err != nil {
+		t.Errorf("dropped = %v err = %v, want the cache free once the step ended", dropped, err)
+	}
+	if _, err := os.Stat(app.store); err == nil {
+		t.Error("the compiled modules were kept when the build cache was dropped")
+	}
+}
+
+// The library of the service user's interpreter is compiled by a step that can
+// write that installation only, and the step for the app cannot write it. One
+// such step serves every app, but a failed one does not count.
+func TestPrecompileModules_UserPython_Live(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home dir for an off-allowlist target")
+	}
+	// Outside /tmp, which every build may write.
+	if home, err = os.MkdirTemp(home, "shinyhub-user-python-test-"); err != nil {
+		t.Skipf("home not writable, cannot stage an off-allowlist target: %v", err)
+	}
+	defer os.RemoveAll(home)
+	t.Setenv("UV_PYTHON_INSTALL_DIR", "")
+	appsDir := filepath.Join(home, "apps")
+	version := func(slug, name string) string { return BundleDir(appsDir, slug, name) }
+	// This interpreter reports what it could write, with the way it was called.
+	_, root := installUserPython(t, home, `#!/bin/sh
+{ echo "$0" >>"$HOME/.local/share/uv/python/cpython-3.99.1-test/ran"; } 2>/dev/null
+for dir in "$HOME" "$HOME/.local/share/uv/python" "$HOME"/apps/*/versions/*; do
+	{ echo "$0" >>"$dir/written"; } 2>/dev/null
+done
+[ ! -e "$HOME/fail" ]
+`)
+	link := filepath.Join(filepath.Dir(root), "cpython-3.99-test", "bin", "python3.99")
+	for _, dir := range []string{version("one", "1"), version("one", "2"), version("two", "1")} {
+		usePython(t, dir, link)
+	}
+	out, err := runSandboxedBuildStep(context.Background(), version("one", "1"), []string{"grep", "NoNewPrivs", "/proc/self/status"}, nil)
+	if err != nil || !strings.Contains(string(out), "NoNewPrivs:\t1") {
+		t.Skipf("Landlock not active on this kernel (NO_NEW_PRIVS not set): %s (%v)", out, err)
+	}
+	python := filepath.Join(root, "bin", "python3.99") + "\n"
+	ran := func() string {
+		t.Helper()
+		out, err := os.ReadFile(filepath.Join(root, "ran"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+
+	putFile(t, filepath.Join(home, "fail"), "")
+	precompileNewVersion(version("one", "1"))
+	if got := ran(); got != python {
+		t.Fatalf("interpreters that wrote the installation = %q, want the installed one once", got)
+	}
+	if err := os.Remove(filepath.Join(home, "fail")); err != nil {
+		t.Fatal(err)
+	}
+	precompileNewVersion(version("one", "2"))
+	precompileNewVersion(version("two", "1"))
+	if got := ran(); got != python+python {
+		t.Errorf("interpreters that wrote the installation = %q, want one more after the failure and none after that", got)
+	}
+
+	for _, dir := range []string{home, filepath.Dir(root)} {
+		if out, err := os.ReadFile(filepath.Join(dir, "written")); err == nil {
+			t.Errorf("%s was written by %s", dir, out)
+		}
+	}
+	// The step for the app runs the app's link, and that one only writes there.
+	for _, dir := range []string{version("one", "1"), version("one", "2"), version("two", "1")} {
+		if out, err := os.ReadFile(filepath.Join(dir, "written")); err != nil || string(out) != appPython(dir)+"\n" {
+			t.Errorf("%s was written by %q (%v), want its own step", dir, out, err)
+		}
 	}
 }

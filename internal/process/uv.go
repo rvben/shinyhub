@@ -235,8 +235,8 @@ func EnsureProject(ctx context.Context, dir string, appEnv []string, run BuildSt
 	if out, err := run(ctx, dir, uvInitArgv(), build.Env); err != nil {
 		return fmt.Errorf("uv init: %w\n%s", err, build.Output(out))
 	}
-	// `uv init` and `uv venv` choose the app's Python. The later steps use the
-	// environment's.
+	// `uv init` and `uv venv` choose the app's Python, and run can look for it in
+	// other places than the later steps do. Those use the environment's.
 	if _, err := os.Stat(filepath.Join(dir, ".venv")); errors.Is(err, fs.ErrNotExist) {
 		if out, err := run(ctx, dir, []string{"uv", "venv"}, build.Env); err != nil {
 			removeSynthesizedProject(dir)

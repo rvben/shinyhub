@@ -42,6 +42,10 @@ import (
 const (
 	buildCacheUV   = "uv"
 	buildCacheRenv = "renv"
+	// buildCacheBytecode holds compiled Python modules. Unlike the package
+	// caches it is not writable for builds and hooks, only for
+	// precompileModules.
+	buildCacheBytecode = "bytecode"
 	// buildCacheLock is held shared by every step that uses the cache and
 	// exclusively to drop it. A file lock, because two server processes overlap
 	// during a reload.
@@ -58,8 +62,8 @@ const buildCacheMinBound = 512 * MiB
 // buildCache is an app's build cache, held open for one build step or hook.
 // The nil value means the step has none and keeps its caches in the bundle.
 type buildCache struct {
-	uv, renv string
-	release  func()
+	uv, renv, bytecode string
+	release            func()
 }
 
 func (c *buildCache) close() {
@@ -131,14 +135,15 @@ func openBuildCacheAt(dir string) (*buildCache, error) {
 		return nil, err
 	}
 	cache := &buildCache{
-		uv:      filepath.Join(dir, buildCacheUV),
-		renv:    filepath.Join(dir, buildCacheRenv),
-		release: release,
+		uv:       filepath.Join(dir, buildCacheUV),
+		renv:     filepath.Join(dir, buildCacheRenv),
+		bytecode: filepath.Join(dir, buildCacheBytecode),
+		release:  release,
 	}
 	// Created under the lock, so a drop cannot remove them again, and before
 	// the sandbox starts, because a write rule for a missing directory is
 	// silently dropped and its parent is not writable inside the sandbox.
-	for _, sub := range []string{cache.uv, cache.renv} {
+	for _, sub := range []string{cache.uv, cache.renv, cache.bytecode} {
 		if err := os.MkdirAll(sub, 0o755); err != nil {
 			release()
 			return nil, err
@@ -201,7 +206,7 @@ func dropBuildCache(dir string) (bool, error) {
 // a cache without the app's deploy lock, so the app can be deleted meanwhile
 // and another one with its name can be building in a new cache at that path.
 func discardBuildCache(root *os.Root) error {
-	for _, sub := range []string{buildCacheUV, buildCacheRenv} {
+	for _, sub := range []string{buildCacheUV, buildCacheRenv, buildCacheBytecode} {
 		err := root.Rename(sub, buildCacheTrash+sub+"-"+rand.Text())
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err

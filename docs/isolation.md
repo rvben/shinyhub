@@ -105,12 +105,12 @@ environment.
 
 ## Dependency builds and post-deploy hooks
 
-The dependency-build steps (`uv sync` / `renv::restore`, and the `uv init`,
-`uv venv` and `uv add` that turn an app with only a `requirements.txt` into a uv project) and
+The dependency-build steps (`uv sync` / `renv::restore`, and before that `uv init`,
+`uv venv` and `uv add` for a bundle that only has a `requirements.txt`) and
 manifest `[[hooks]]` commands execute deployer-controlled code (build backends,
-package configure scripts), so on any kernel with Landlock they run under the
-same `standard` confinement as the app process - independent of the isolation
-dial. Their writable set is:
+package configure scripts, a Python the bundle names), so on any kernel with
+Landlock they run under the same `standard` confinement as the app process -
+independent of the isolation dial. Their writable set is:
 
 - the version's bundle directory (where `.venv` and the redirected
   `XDG_CACHE_HOME` / `RENV_PATHS_ROOT` caches live),
@@ -138,10 +138,14 @@ run on the host at once and the rest queue for a slot (see
 A redeploy installs the packages that earlier versions of the app already
 downloaded or compiled from `<apps_dir>/<slug>/build-cache`, a sibling of the
 app's `versions/` directory. This matters most for R, where a package without a
-binary build can take minutes to compile. It holds uv's package cache and renv's
-cache of installed packages. Only the dependency build and post-deploy hooks of a
-newly uploaded version can write them; under `standard` isolation the running app
-and its scheduled jobs cannot.
+binary build can take minutes to compile. It holds:
+
+- uv's package cache and renv's cache of installed packages. Only the dependency
+  build and post-deploy hooks of a newly uploaded version can write them; under
+  `standard` isolation the running app and its scheduled jobs cannot.
+- Compiled Python modules. After a build, ShinyHub compiles the modules that the
+  app's previous version had imported, so the new version does not compile them
+  while it starts. Builds and hooks cannot write these either.
 
 Installed packages are copied out of the cache, never linked. An app cannot
 change a cached package through its own files, and a version keeps working when
@@ -152,6 +156,12 @@ those that other apps on the host have. For an R app, keep the host's renv at
 1.2.0 or newer: it downloads all packages together and installs several at once,
 where an older one takes them one at a time. A bundle that activates renv itself
 runs the renv version in its own `renv/activate.R` instead.
+
+An interpreter that uv installed comes without compiled modules, and an app
+cannot write there to add them. So a build also compiles the standard library of
+the interpreter it uses, once. That can be the app's own [managed
+interpreter](#managed-python-interpreters) or, for a `requirements.txt` app, one
+that uv installed for the service user, which other apps then start faster on too.
 
 An app with its own `command` builds its environment as it starts, and a
 scheduled job can need packages that the app does not. Both use the uv cache in
@@ -186,6 +196,18 @@ app's `versions/` directory. One download serves every version of the app,
 survives version-retention pruning, and is removed with the app. The store is
 deliberately per-app rather than shared: a shared writable store would let one
 app's build backend tamper with an interpreter that another app executes.
+
+A bundle that only has a `requirements.txt` has no `requires-python`, so any Python
+will do unless its `.python-version` names one. By default ShinyHub looks first where
+uv keeps the Pythons it installed for the service user
+(`~/.local/share/uv/python`), then on the system, and downloads one to the app's own
+store only if neither has a match. The build can read the service user's directory,
+not write it. To save each of these apps a download, install a Python there once, as
+the service user: `uv python install 3.13`.
+
+That does not help with `build.python_preference: only-managed`. uv then accepts only
+the Pythons in the app's own store, so each app downloads one, and without internet
+access its first build fails. Set `UV_PYTHON_INSTALL_DIR` as described next instead.
 
 Operators who prefer a single shared store (for example, to download each
 interpreter once per host) can set `UV_PYTHON_INSTALL_DIR` in the service

@@ -132,6 +132,8 @@ func TestRequirementsAppBuildsOnlyThroughTheConfinedRunner(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Without Pythons of the service user, no step looks for them first.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
 	var steps []string
 	prev := buildStepRunner
