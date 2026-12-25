@@ -603,7 +603,8 @@ cgroup v2 subtree. Three native features build on that subtree:
   every co-located tenant down with it. This one is silent in the common case:
   a unit that delegates only `cpu memory` enforces both visible limits, so the
   missing cap surfaces only as a `pids.max not applied` warning in the log.
-- **Warm-wake** hibernation (freeze + memory reclaim instead of a cold stop).
+- **[Warm wake](configuration.md#warm-wake)** (freeze + memory reclaim instead of a
+  cold stop), when `runtime.snapshot.enabled` is on. It also needs free swap.
 
 Without `Delegate=`, the service's cgroup directory stays root-owned, so the
 non-root service user cannot create the child cgroups ShinyHub needs. On the
@@ -631,6 +632,8 @@ subsequent users either share that warm-up (sticky cookie) or get
 queued/shed by the same rules. Hibernation timeout interacts with
 replica count: with more replicas, there's more warm-up cost on
 wake, but each replica handles its share of the post-wake burst.
+[Warm wake](configuration.md#warm-wake) avoids that start by freezing a sleeping
+app instead of stopping it.
 
 ### Docker runtime
 

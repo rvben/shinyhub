@@ -173,7 +173,7 @@ startup stays the old one until the process restarts, so push with
 
 Startup-scope work is paid once **per process lifetime**, not once forever. An
 app that has been idle past its hibernation timeout (default 30 minutes) is
-stopped, and the next access cold-boots it, re-running module-scope code. Two
+stopped, and the next access cold-boots it, re-running module-scope code. Three
 knobs keep a frequently-used app's startup data resident:
 
 - **Raise or disable the hibernation timeout** (trades memory for instant access):
@@ -195,6 +195,9 @@ knobs keep a frequently-used app's startup data resident:
   ```bash
   shinyhub apps set <slug> --min-warm-replicas 1
   ```
+
+- **Turn on warm wake** on the server, which freezes sleeping apps instead of
+  stopping them (see [Warm wake](configuration.md#warm-wake)). It needs free swap.
 
 These reduce how often the startup cost is paid; they do not change the
 per-session win above, which applies whenever the process is warm.

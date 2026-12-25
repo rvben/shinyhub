@@ -249,7 +249,10 @@ Broker state is operational metadata, not app data. Preserve it through broker
 restarts and controller handoffs. Do not delete it while workers may be alive.
 Final records are retained for idempotent wait/stop responses and excluded from
 active inventory; monitor its disk usage. A broker upgrade does not stop existing
-units. Verify worker shutdown before removing policy entries, users or storage.
+units. The broker does not upgrade with ShinyHub: install and restart the new
+broker at each ShinyHub upgrade, or changes to starting, freezing and waking apps
+do not take effect.
+Verify worker shutdown before removing policy entries, users or storage.
 Stop all app workers through the API before an offline restore; stopping the
 controller alone leaves workers running when `server.shutdown_apps=adopt`.
 Backups of ShinyHub do not provision OS users or this root policy on a new host;

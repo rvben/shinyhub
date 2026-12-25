@@ -169,6 +169,15 @@ runtime:
   # stream. Default: half the usable cores, between 1 and 2. 0 removes the cap.
   max_concurrent_builds: 2            # SHINYHUB_RUNTIME_MAX_CONCURRENT_BUILDS
 
+  # Warm wake: freeze a sleeping app and move its memory to swap, instead of
+  # stopping it, so its next visitor does not wait for a start. Needs cgroup v2 and
+  # free swap; without them apps are stopped as usual. See docs/configuration.md.
+  # snapshot:
+  #   enabled: true                   # default false  # SHINYHUB_RUNTIME_SNAPSHOT_ENABLED
+  #   max_suspended: 16               # SHINYHUB_RUNTIME_SNAPSHOT_MAX_SUSPENDED
+  #   reclaim_min_fraction: 0.8       # share of the app that must leave RAM  # SHINYHUB_RUNTIME_SNAPSHOT_RECLAIM_MIN_FRACTION
+  #   restore_on_startup: true        # freeze sleeping apps again after a server restart
+
   # Optional: explicit runtime tiers. Each app is placed on a tier, and each
   # tier is backed by one runtime. Omit this block for single-backend setups -
   # ShinyHub then synthesizes one tier named "local" whose runtime is `mode`

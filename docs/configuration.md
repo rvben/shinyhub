@@ -815,6 +815,66 @@ Unset, `app_cache_dir` is an `app-cache` directory beside `app_data_dir`, so
 the minimal server above caches in `/var/lib/shinyhub/app-cache` with no extra
 key. The cache is disposable: leave it out of backups.
 
+## Warm wake
+
+An app that goes to sleep is stopped, and its next visitor waits for it to start
+again. With warm wake, ShinyHub freezes the app instead and moves most of its
+memory to swap. The next visitor gets the same process back, with its packages
+imported and its data loaded.
+
+```yaml
+runtime:
+  snapshot:
+    enabled: true               # SHINYHUB_RUNTIME_SNAPSHOT_ENABLED; default false
+    max_suspended: 16           # SHINYHUB_RUNTIME_SNAPSHOT_MAX_SUSPENDED
+    reclaim_min_fraction: 0.8   # SHINYHUB_RUNTIME_SNAPSHOT_RECLAIM_MIN_FRACTION
+    restore_on_startup: true
+```
+
+It works for the native and Docker runtimes on Linux 5.19 or later with cgroup v2.
+The host needs **free swap** for the memory of every sleeping app, and a native
+server also needs the [`Delegate=` setting](scaling.md#native-mode-under-systemd-requires-delegate).
+In a container such as an LXC, the container itself must be given swap: check with
+`free -m` where ShinyHub runs.
+
+With the Docker runtime, ShinyHub itself asks the kernel to move the memory of an
+app's container. That takes a ShinyHub that runs as root on the host. In the
+reference Compose setup it runs in a container and as another user, so every app
+is stopped as without warm wake.
+
+| Key | Meaning |
+| --- | --- |
+| `max_suspended` | How many replicas may be frozen at once. Beyond it the longest-frozen one is stopped. |
+| `reclaim_min_fraction` | The share of an app's memory that must leave RAM. An app that cannot reach it is stopped, as without warm wake. |
+| `restore_on_startup` | Start and freeze the sleeping apps again after a server restart, because a frozen process does not survive one. |
+
+A frozen app keeps some memory in RAM: with `reclaim_min_fraction: 0.8` ShinyHub
+aims for a tenth of the app. The kernel keeps the most recently used pages, which
+are the ones the next visitor needs. A higher fraction saves RAM and makes a wake
+read more back from swap.
+
+A frozen app's memory is written to the swap device, including any secrets it
+holds. Use encrypted swap where that matters.
+
+When an app cannot be frozen, the log says so and the app is stopped. If too little
+of its memory left RAM:
+
+```
+WARN warm wake: could not move enough of the app's memory to swap; stopping it, so its next wake is a full start. Check that this host has free swap
+```
+
+`memory_mb` in that line is the size of the app and `still_in_ram_mb` is what stayed
+in RAM. If they are almost equal, there is no free swap, or the app's cgroup may not
+use it (`memory.swap.max`). With [native user isolation](native-user-isolation.md)
+the broker freezes the app, and the line names its unit without the sizes.
+
+If ShinyHub may not or cannot freeze the app at all, as in the reference Compose
+setup, the line is this one, with the reason in `err`:
+
+```
+WARN watcher: suspend failed; falling back to stop
+```
+
 ## Environment overrides
 
 Most configuration keys have an environment variable, named
