@@ -16,7 +16,7 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
-dependencies = ["shiny>=1.8.0", "jsonschema>=4.26,<5", "httpx>=0.28,<1"]
+dependencies = ["shiny>=1.8.0", "jsonschema>=4.26,<5", "httpx>=0.29,<1"]
 
 [project.urls]
 Homepage = "https://github.com/rvben/shinyhub"
@@ -25,8 +25,8 @@ Issues = "https://github.com/rvben/shinyhub/issues"
 
 [project.optional-dependencies]
 mcp = ["mcp>=1.30,<2"]
-bedrock = ["boto3>=1.43,<2"]
-test = ["pytest>=9.1.1"]
+bedrock = ["boto3>=1.45,<2"]
+test = ["pytest>=9.2.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/shinyhub_agent"]
