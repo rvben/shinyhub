@@ -87,6 +87,33 @@ func (s *AgentServer) Listen() (net.Listener, error) {
 	return tls.Listen("tcp", s.cfg.ListenAddr, s.TLSConfig())
 }
 
+// agentReadHeaderTimeout bounds the TLS handshake and the request headers of
+// each connection to the agent listener. The listener is reachable from the
+// network, and both happen before the client certificate is checked, so
+// without a bound any peer that connects and sends nothing holds a goroutine
+// and a file descriptor for good. A variable so tests can shorten it.
+var agentReadHeaderTimeout = 10 * time.Second
+
+const (
+	// agentIdleTimeout closes a kept-alive connection that carries no request.
+	agentIdleTimeout = 120 * time.Second
+	// agentMaxHeaderBytes caps the request headers a peer can send.
+	agentMaxHeaderBytes = 1 << 20
+)
+
+// newAgentHTTPServer returns the agent listener's HTTP server for handler.
+// ReadTimeout and WriteTimeout stay unset: data-plane requests proxied through
+// /v1/data/{token}/* include long-running responses and WebSockets, which a
+// whole-request deadline would sever.
+func newAgentHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: agentReadHeaderTimeout,
+		IdleTimeout:       agentIdleTimeout,
+		MaxHeaderBytes:    agentMaxHeaderBytes,
+	}
+}
+
 // ServeListener serves the replica-control API and data-plane proxy on ln until
 // ctx is cancelled. ln must already terminate TLS (e.g. from tls.Listen with
 // TLSConfig); callers that need a known bound port can pass their own listener.
@@ -95,7 +122,7 @@ func (s *AgentServer) ServeListener(ctx context.Context, ln net.Listener) error 
 	if s.cfg.Replicas != nil {
 		s.cfg.Replicas.Routes(r)
 	}
-	srv := &http.Server{Handler: r}
+	srv := newAgentHTTPServer(r)
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
