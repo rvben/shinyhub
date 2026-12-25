@@ -1830,9 +1830,28 @@ func (p *Proxy) recordWSFailure(slug string) {
 	}
 }
 
-// Only an upgrade actually forwarded upstream and answered unsuccessfully
-// arms the warning. Boot parking and admission rejections are not proxy faults.
+// serveBackend forwards an admitted request to the chosen backend of a fixed or
+// elastic pool. Only an upgrade actually forwarded upstream and answered
+// unsuccessfully arms the WebSocket warning: boot parking and admission
+// rejections are not proxy faults.
 func (p *Proxy) serveBackend(backend *httputil.ReverseProxy, rec *statusRecorder, r *http.Request, slug string) {
+	deadline := p.browserSessionDeadline(r)
+	if u := auth.UserFromContext(r.Context()); u != nil && u.SupportSession != nil {
+		deadline = u.SupportSession.ExpiresAt
+	}
+	if !deadline.IsZero() {
+		// Bound authenticated browser and support requests to their hard login
+		// deadline. The reverse proxy cancels its outbound request and closes
+		// an upgraded backend connection when this context ends. Only hijacked
+		// connections carry a deadline timer of their own; a plain response the
+		// app keeps open (long polling, server-sent events) would otherwise
+		// stream under the authenticated identity for as long as the app cared
+		// to keep writing. A zero deadline means none, exactly as the hijack
+		// tracker reads it.
+		ctx, cancel := context.WithDeadline(r.Context(), deadline)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	// Long-lived requests and WebSockets become idle when they close. Record
 	// this before their active connection count is released by the caller.
 	defer p.recordRequestClosed(slug)
@@ -4346,23 +4365,6 @@ selectReplica:
 	}
 	if !p.chargeRenderAdmission(rec, r, slug) {
 		return // shed: 503 already written, defer unwinds the accounting
-	}
-	deadline := p.browserSessionDeadline(r)
-	if u := auth.UserFromContext(r.Context()); u != nil && u.SupportSession != nil {
-		deadline = u.SupportSession.ExpiresAt
-	}
-	if !deadline.IsZero() {
-		// Bound authenticated browser and support requests to their hard login
-		// deadline. The reverse proxy cancels its outbound request and closes
-		// an upgraded backend
-		// connection, when this context ends. Only hijacked connections carry
-		// a deadline timer of their own; a plain response the app keeps open
-		// (long polling, server-sent events) would otherwise stream under the
-		// authenticated identity for as long as the app cared to keep writing. A
-		// zero deadline means none, exactly as the hijack tracker reads it.
-		ctx, cancel := context.WithDeadline(r.Context(), deadline)
-		defer cancel()
-		r = r.WithContext(ctx)
 	}
 	p.serveBackend(picked.rp, rec, r, slug)
 }
