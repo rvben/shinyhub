@@ -93,22 +93,26 @@ func TestWaitHealthyContract_NoticesReadinessQuickly(t *testing.T) {
 	}
 }
 
-func TestHealthPollDelay_StartsShortGrowsAndCaps(t *testing.T) {
-	if got := healthPollDelay(0); got > 25*time.Millisecond {
-		t.Fatalf("first delay = %v, want a short pause", got)
-	}
-	prev := time.Duration(0)
-	for i := 0; i < 40; i++ {
-		d := healthPollDelay(i)
-		if d < prev {
-			t.Fatalf("delay shrank at attempt %d: %v < %v", i, d, prev)
+// Whenever an app becomes ready, the probe that finds it follows soon compared
+// with the time the app itself took, and a slow boot is not hammered.
+func TestHealthPollDelay_FollowsTheTimeWaited(t *testing.T) {
+	var waited time.Duration
+	probes := 0
+	for waited < 10*time.Second {
+		d := healthPollDelay(waited)
+		if d < 20*time.Millisecond {
+			t.Fatalf("pause of %v after %v, want at least 20ms", d, waited)
 		}
-		if d > 200*time.Millisecond {
-			t.Fatalf("delay %v at attempt %d exceeds the steady interval", d, i)
+		if limit := max(20*time.Millisecond, min(waited/8, 200*time.Millisecond)); d > limit {
+			t.Fatalf("pause of %v after %v, want at most %v", d, waited, limit)
 		}
-		prev = d
+		waited += d
+		probes++
 	}
-	if prev != 200*time.Millisecond {
-		t.Fatalf("steady delay = %v, want 200ms", prev)
+	if probes > 100 {
+		t.Errorf("%d probes in %v, want at most 100", probes, waited)
+	}
+	if d := healthPollDelay(time.Minute); d != 200*time.Millisecond {
+		t.Errorf("pause after a minute = %v, want 200ms", d)
 	}
 }

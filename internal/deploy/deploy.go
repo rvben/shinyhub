@@ -2488,27 +2488,20 @@ func waitHealthyOrExit(endpointURL string, timeout time.Duration, transport http
 	return waitHealthyContract(endpointURL, "/", 0, timeout, transport, alive)
 }
 
-// Readiness poll pacing. A freshly spawned app is usually not listening for
-// the first few hundred milliseconds, so the first probes are cheap refused
-// connections spaced closely: the app is noticed within one short interval of
-// becoming ready instead of up to a full steady-state interval later, which
-// is wake latency the visitor waits through. The delay grows to the steady
-// interval so a slow boot is not hammered.
+// Readiness poll pacing. A visitor waits for a waking app until a probe finds it
+// ready, so the pause between probes is a tenth of the time already waited: the
+// app is noticed at most about that much later than it could be. Probes of an app
+// that does not listen yet are cheap refused connections. The upper bound keeps a
+// slow boot from waiting on ever longer pauses, the lower one from being hammered.
 const (
-	healthPollInitial = 20 * time.Millisecond
-	healthPollMax     = 200 * time.Millisecond
+	healthPollMin = 20 * time.Millisecond
+	healthPollMax = 200 * time.Millisecond
 )
 
-// healthPollDelay returns the pause after the attempt-th (0-based) failed probe.
-func healthPollDelay(attempt int) time.Duration {
-	d := healthPollInitial
-	for i := 0; i < attempt && d < healthPollMax; i++ {
-		d = d * 3 / 2
-	}
-	if d > healthPollMax {
-		d = healthPollMax
-	}
-	return d
+// healthPollDelay returns the pause after a failed probe, given the time waited
+// since the first one.
+func healthPollDelay(waited time.Duration) time.Duration {
+	return min(max(waited/10, healthPollMin), healthPollMax)
 }
 
 // waitHealthyContract polls a bundle-declared path and status contract. A
@@ -2528,9 +2521,10 @@ func waitHealthyContract(endpointURL, readyPath string, readyStatus int, timeout
 		readyPath = "/"
 	}
 	healthURL := strings.TrimSuffix(endpointURL, "/") + "/" + strings.TrimPrefix(readyPath, "/")
-	deadline := time.Now().Add(timeout)
+	started := time.Now()
+	deadline := started.Add(timeout)
 	lastStatus := 0
-	for attempt := 0; time.Now().Before(deadline); attempt++ {
+	for time.Now().Before(deadline) {
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
 		if err != nil {
@@ -2549,7 +2543,7 @@ func waitHealthyContract(endpointURL, readyPath string, readyStatus int, timeout
 		if alive != nil && !alive() {
 			return fmt.Errorf("app at %s crashed on startup before becoming healthy", endpointURL)
 		}
-		time.Sleep(healthPollDelay(attempt))
+		time.Sleep(healthPollDelay(time.Since(started)))
 	}
 	if lastStatus != 0 {
 		return fmt.Errorf("app at %s did not become healthy within %s (last readiness status %d)", healthURL, timeout, lastStatus)
