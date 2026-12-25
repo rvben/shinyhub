@@ -745,3 +745,108 @@ func TestFleetApply_CreateIsRetriedAfterAServerError(t *testing.T) {
 		t.Fatalf("err=%v creates=%d deploys=%d, want one retry and one deploy\n%s", err, creates, fake.deploys, out)
 	}
 }
+
+// A slug replacement deletes the old app and its data. That may only happen once
+// the replacement is in place, whatever order the diff lists the two in.
+func TestFleetApply_PruneWaitsForTheReplacement(t *testing.T) {
+	const manifest = `fleet_id="eu"
+[[app]]
+slug="new-dashboard"
+source="./src"
+[app.config]
+name="Operations dashboard"
+`
+	for _, concurrency := range []string{"1", "4"} {
+		for _, broken := range []bool{true, false} {
+			t.Run(fmt.Sprintf("concurrency=%s/broken=%v", concurrency, broken), func(t *testing.T) {
+				fake := newFleetFake(true)
+				var order []string
+				frontFake(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					if strings.HasSuffix(r.URL.Path, "/new-dashboard/deploy") {
+						if order = append(order, "deploy new"); broken {
+							w.WriteHeader(http.StatusUnprocessableEntity)
+							_, _ = w.Write([]byte(`{"error":"app failed to start"}`))
+							return true
+						}
+					}
+					if r.Method == http.MethodDelete {
+						order = append(order, "delete old")
+					}
+					return false
+				})
+				fake.apps["old-dashboard"] = &fakeApp{ID: 7, Slug: "old-dashboard", Name: "Operations dashboard", Access: "private",
+					ContentDigest: "sha256:OLD", ManagedBy: strp("fleet:eu"), status: "running"}
+				out, err := applyManifest(t, fake, manifest, "--prune", "--yes", "--concurrency", concurrency)
+				_, kept := fake.apps["old-dashboard"]
+				if kept != broken {
+					t.Fatalf("old app kept = %v, want %v\n%s", kept, broken, out)
+				}
+				if broken {
+					if exitCode(err) != 4 || !strings.Contains(out, "kept because new-dashboard") {
+						t.Fatalf("exit = %d, want 4 and the reason the old app was kept\n%s", exitCode(err), out)
+					}
+				} else if err != nil || strings.Join(order, ", ") != "deploy new, delete old" {
+					t.Fatalf("err=%v order=%v, want the delete after the deploy\n%s", err, order, out)
+				}
+			})
+		}
+	}
+}
+
+// A replacement whose first deploy failed exists by the next apply, where it is
+// an adopt candidate. Repeating the command must not delete the old app either.
+func TestFleetApply_PruneStillWaitsWhenTheCommandIsRepeated(t *testing.T) {
+	const manifest = "fleet_id=\"eu\"\n[[app]]\nslug=\"new-dashboard\"\nsource=\"./src\"\n"
+	fake := newFleetFake(true)
+	broken := true
+	frontFake(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
+		if broken && strings.HasSuffix(r.URL.Path, "/new-dashboard/deploy") {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":"app failed to start"}`))
+			return true
+		}
+		return false
+	})
+	fake.apps["old-dashboard"] = &fakeApp{ID: 7, Slug: "old-dashboard", Access: "private", ContentDigest: "sha256:OLD", ManagedBy: strp("fleet:eu"), status: "running"}
+	for _, args := range [][]string{{"--prune", "--yes"}, {"--prune", "--yes"}, {"--prune", "--yes", "--adopt"}} {
+		out, _ := applyManifest(t, fake, manifest, args...)
+		if _, kept := fake.apps["old-dashboard"]; !kept || !strings.Contains(out, "kept because new-dashboard") {
+			t.Fatalf("apply %v: old app kept = %v, want it kept with the reason\n%s", args, kept, out)
+		}
+	}
+	broken = false
+	out, err := applyManifest(t, fake, manifest, "--prune", "--yes", "--adopt")
+	if _, kept := fake.apps["old-dashboard"]; err != nil || kept {
+		t.Fatalf("err=%v old app kept=%v, want it deleted once the replacement is in place\n%s", err, kept, out)
+	}
+}
+
+// A run that kept an app it was asked to delete must not report that nobody
+// asked.
+func TestFleetApply_SaysThatARequestedPruneWaits(t *testing.T) {
+	fake := newFleetFake(true)
+	frontFake(t, fake, func(http.ResponseWriter, *http.Request) bool { return false })
+	fake.apps["unowned"] = &fakeApp{ID: 6, Slug: "unowned", Access: "private", status: "running"}
+	fake.apps["old-dashboard"] = &fakeApp{ID: 7, Slug: "old-dashboard", Access: "private", ContentDigest: "sha256:OLD", ManagedBy: strp("fleet:eu"), status: "running"}
+	out, err := applyManifest(t, fake, "fleet_id=\"eu\"\n[[app]]\nslug=\"unowned\"\nsource=\"./src\"\n", "--prune", "--yes")
+	if _, kept := fake.apps["old-dashboard"]; err != nil || !kept {
+		t.Fatalf("err=%v old app kept=%v, want it kept while a declared app is not adopted\n%s", err, kept, out)
+	}
+	if !strings.Contains(out, "1 requested prune(s) wait") || strings.Contains(out, "convergence not requested") {
+		t.Fatalf("the summary hides that the requested prune waits:\n%s", out)
+	}
+}
+
+func TestPruneHoldReason(t *testing.T) {
+	for status, held := range map[applyStatus]bool{
+		statusCreated: false, statusUpdated: false, statusAdopted: false, statusUnchanged: false,
+		statusFailed: true, statusConflict: true, statusSkipped: true,
+	} {
+		reason := pruneHoldReason([]applyResult{{slug: "a", status: statusCreated}, {slug: "b", status: status}}, []int{0, 1})
+		if (reason != "") != held {
+			t.Errorf("%s: reason %q, want held=%v", status, reason, held)
+		}
+	}
+}

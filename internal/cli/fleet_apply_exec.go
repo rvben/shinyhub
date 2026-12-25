@@ -49,6 +49,7 @@ type convergeOpts struct {
 	redeployOutcome          bool   // server reports the outcome of each settings redeploy
 	expectedAppID            int64  // identity of the app this run previewed or created
 	recoveryRevision         string // fresh resource fence for a matching-bundle repair
+	pruneHold                string // why prune candidates are kept in this run; empty means they may be deleted
 }
 
 const (
@@ -72,9 +73,7 @@ func (w *resultWarningWriter) addFleetWarning(message string) {
 }
 
 // convergeFleet drives every diff entry, continue-on-error, returning one
-// applyResult per app in manifest order. With concurrency>1 it runs a bounded
-// worker pool; otherwise the serial path. Both share convergeApp; any change to
-// one loop body MUST be mirrored in the other so the paths cannot diverge.
+// applyResult per app in manifest order.
 func convergeFleet(cfg *cliConfig, pf *preflightResult, opt convergeOpts, out io.Writer) []applyResult {
 	if display := newFleetLiveDisplay(out, pf.diff); display != nil {
 		defer display.close()
@@ -85,47 +84,74 @@ func convergeFleet(cfg *cliConfig, pf *preflightResult, opt convergeOpts, out io
 	for _, a := range pf.manifest.Apps {
 		entries[a.Slug] = a
 	}
-	if opt.concurrency <= 1 {
-		return convergeSerial(cfg, pf, entries, opt, marker, out)
-	}
-	return convergeParallel(cfg, pf, entries, opt, marker, out)
+	return convergeDiff(cfg, pf, entries, opt, marker, out)
 }
 
-// convergeSerial is the original loop, kept verbatim so --concurrency 1 is
-// byte-for-byte today's behaviour (same output order). Any loop-body change
-// here must also be made in convergeParallel.
-func convergeSerial(cfg *cliConfig, pf *preflightResult, entries map[string]fleet.AppEntry, opt convergeOpts, marker string, out io.Writer) []applyResult {
-	results := make([]applyResult, 0, len(pf.diff))
-	for _, d := range pf.diff {
-		results = append(results, convergeAppFromSpec(
-			cfg, d, entries[d.Slug], pf.observed[d.Slug], pf.bundles[d.Slug],
-			opt, marker, out))
+// convergeDiff converges the declared apps first and the prune candidates last.
+// A slug is replaced by creating the new app and deleting the old one, so the
+// old app and its data stay until every app of the manifest is in place.
+func convergeDiff(cfg *cliConfig, pf *preflightResult, entries map[string]fleet.AppEntry, opt convergeOpts, marker string, out io.Writer) []applyResult {
+	var declared, prune []int
+	for i, d := range pf.diff {
+		if d.Action == fleet.ActionDelete {
+			prune = append(prune, i)
+		} else {
+			declared = append(declared, i)
+		}
 	}
+	results := make([]applyResult, len(pf.diff))
+	convergeEntries(cfg, pf, entries, declared, results, opt, marker, out)
+	opt.pruneHold = pruneHoldReason(results, declared)
+	convergeEntries(cfg, pf, entries, prune, results, opt, marker, out)
 	return results
 }
 
-// convergeParallel runs up to opt.concurrency convergeApp calls at once. Each
-// goroutine writes its own results[i] index (pre-allocated slice, never
-// appended) so the returned order is manifest order regardless of completion
-// order. Progress writes are serialized whole-line by syncWriter.
-func convergeParallel(cfg *cliConfig, pf *preflightResult, entries map[string]fleet.AppEntry, opt convergeOpts, marker string, out io.Writer) []applyResult {
-	results := make([]applyResult, len(pf.diff))
+// pruneHoldReason names the first declared app that is not in the declared
+// state, or returns "" when all of them are. Any app counts, whatever its
+// action: a replacement whose first deploy failed exists by the next apply, so
+// it shows up there as an adopt or an update and not as a create.
+func pruneHoldReason(results []applyResult, declared []int) string {
+	for _, i := range declared {
+		switch results[i].status {
+		case statusFailed, statusConflict:
+			return fmt.Sprintf("kept because %s was not brought into place; fix that app and apply again", results[i].slug)
+		case statusSkipped:
+			return fmt.Sprintf("kept because %s is not part of this fleet yet; apply again with --adopt", results[i].slug)
+		}
+	}
+	return ""
+}
+
+// convergeEntries converges the diff entries at indices, up to opt.concurrency
+// at once (<=1 means one after another, in order). Each app writes its own
+// results[i], so the report keeps manifest order regardless of completion
+// order. Concurrent progress writes are serialized whole-line by syncWriter.
+func convergeEntries(cfg *cliConfig, pf *preflightResult, entries map[string]fleet.AppEntry, indices []int, results []applyResult, opt convergeOpts, marker string, out io.Writer) {
+	converge := func(i int, out io.Writer) {
+		d := pf.diff[i]
+		results[i] = convergeAppFromSpec(
+			cfg, d, entries[d.Slug], pf.observed[d.Slug], pf.bundles[d.Slug],
+			opt, marker, out)
+	}
+	if opt.concurrency <= 1 {
+		for _, i := range indices {
+			converge(i, out)
+		}
+		return
+	}
 	sw := &syncWriter{w: out}
 	sem := make(chan struct{}, opt.concurrency)
 	var wg sync.WaitGroup
-	for i, d := range pf.diff {
+	for _, i := range indices {
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(i int, d fleet.AppDiff) {
+		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = convergeAppFromSpec(
-				cfg, d, entries[d.Slug], pf.observed[d.Slug], pf.bundles[d.Slug],
-				opt, marker, sw)
-		}(i, d)
+			converge(i, sw)
+		}()
 	}
 	wg.Wait()
-	return results
 }
 
 // syncWriter serializes concurrent writes so each progress line (one Fprintf =
@@ -991,6 +1017,11 @@ func convergeAppFromSpec(cfg *cliConfig, d fleet.AppDiff, entry fleet.AppEntry, 
 		}
 		if !opt.preconditions && !opt.allowDegradedPrune {
 			res.note = "prune disabled in degraded mode; upgrade the server or pass --allow-unsafe-degraded-prune"
+			return done(statusSkipped)
+		}
+		if opt.pruneHold != "" {
+			res.note = opt.pruneHold
+			res.pruneHeld = true
 			return done(statusSkipped)
 		}
 		ifD, ifM := precondPtrs(opt, d.ServerDigest, marker)

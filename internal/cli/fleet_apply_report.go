@@ -59,6 +59,7 @@ type applyResult struct {
 	// deploy attempt's deployfail.Kind.
 	failureKind string
 	note        string
+	pruneHeld   bool // a requested deletion that waits for the declared apps
 	deployRuns  []deployRunOutcome
 	// scheduleRefreshes separates explicit freshness recovery from deploy work.
 	scheduleRefreshes []scheduleRefreshOutcome
@@ -116,6 +117,8 @@ func resultMutationState(r applyResult) applyMutationState {
 
 type applyTally struct {
 	created, updated, deleted, unchanged, adopted, skipped, failed, conflicts int
+
+	pruneHeld int // included in skipped
 }
 
 func tallyResults(res []applyResult) applyTally {
@@ -134,6 +137,9 @@ func tallyResults(res []applyResult) applyTally {
 			t.adopted++
 		case statusSkipped:
 			t.skipped++
+			if r.pruneHeld {
+				t.pruneHeld++
+			}
 		case statusFailed:
 			t.failed++
 		case statusConflict:
@@ -156,6 +162,8 @@ func applyExitCode(res []applyResult) (int, string) {
 		return 5, fmt.Sprintf("CONFLICTS - %d app(s) changed under us; re-run plan", t.conflicts)
 	case t.failed > 0:
 		return 4, fmt.Sprintf("PARTIAL - %d failed", t.failed)
+	case t.pruneHeld > 0:
+		return 0, fmt.Sprintf("OK - %d skipped; %d requested prune(s) wait until every declared app is in place", t.skipped, t.pruneHeld)
 	case t.skipped > 0:
 		return 0, fmt.Sprintf("OK - %d skipped; convergence not requested for those resources", t.skipped)
 	default:

@@ -139,12 +139,7 @@ func TestFleetDisplayConvergenceSerialAndParallel(t *testing.T) {
 			d.started = time.Now()
 			d.start()
 			opt := convergeOpts{preconditions: true, concurrency: concurrency, fleetID: "eu"}
-			var results []applyResult
-			if concurrency == 1 {
-				results = convergeSerial(&cliConfig{Host: srv.URL}, pf, entries, opt, "fleet:eu", d)
-			} else {
-				results = convergeParallel(&cliConfig{Host: srv.URL}, pf, entries, opt, "fleet:eu", d)
-			}
+			results := convergeDiff(&cliConfig{Host: srv.URL}, pf, entries, opt, "fleet:eu", d)
 			d.close()
 			for i, result := range results {
 				if result.err != nil || d.rows[i].status != statusUpdated || d.rows[i].finished.IsZero() {

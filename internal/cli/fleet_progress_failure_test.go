@@ -70,12 +70,7 @@ func TestFleetDisplayFailedPollingSettlesAndStops(t *testing.T) {
 				}))
 				defer srv.Close()
 				opt := convergeOpts{context: ctx, refreshStale: true, warmTimeout: time.Minute, concurrency: concurrency}
-				var results []applyResult
-				if concurrency == 1 {
-					results = convergeSerial(&cliConfig{Host: srv.URL}, pf, entries, opt, "fleet:eu", d)
-				} else {
-					results = convergeParallel(&cliConfig{Host: srv.URL}, pf, entries, opt, "fleet:eu", d)
-				}
+				results := convergeDiff(&cliConfig{Host: srv.URL}, pf, entries, opt, "fleet:eu", d)
 				d.close()
 				closed = true
 				select {

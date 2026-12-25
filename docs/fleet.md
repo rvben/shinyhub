@@ -616,7 +616,9 @@ producer failures; refreshing during apply does not change cron behavior.
 An app slug is its durable URL identity and cannot be renamed in place. To
 replace a fleet app with a new slug, edit the slug and run `fleet plan`, then
 apply with `--prune`. The new app is created and the old fleet-owned app is
-permanently deleted, including its persistent data and deployment history. If
+permanently deleted, including its persistent data and deployment history. Apps
+are deleted last, and only when every app of the manifest is in place; otherwise
+the old app is kept and the report says which app it is waiting for. If
 the old and new slugs have the same declared friendly name, `fleet apply`
 refuses to create the duplicate unless `--prune` is present.
 
@@ -667,7 +669,11 @@ provenance flags. Older servers simply receive the existing run header and
 continue normally without attribution.
 
 `--prune` is guarded: when prune candidates exist and prune will actually
-run, an interactive run asks you to type the word `prune` to confirm.
+run, an interactive run asks you to type the word `prune` to confirm. Deletion
+is the last step of an apply. It is skipped when any app of the manifest failed,
+conflicted or still needs `--adopt`, so a failed replacement never costs you the
+old app and its data. Fix that app and apply again; a replacement that was
+created but never deployed needs `--adopt` the next time.
 
 ## Ownership
 
