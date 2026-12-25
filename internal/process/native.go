@@ -498,7 +498,7 @@ func (r *NativeRuntime) placeInAppCgroup(p StartParams, pid int) {
 	}
 	cgroupName := appCgroupName(p.Slug, p.Index)
 	if p.GenerationScoped {
-		cgroupName = fmt.Sprintf("app-%s-generation-%d-%d", p.Slug, p.DeploymentID, p.Index)
+		cgroupName = generationCgroupName(p.Slug, p.DeploymentID, p.Index)
 	}
 	dir, err := setupAppCgroup(base, cgroupName, pid)
 	if err != nil {
@@ -615,10 +615,7 @@ func (r *NativeRuntime) ReadoptDeploymentWarm(slug string, deploymentID int64, i
 	if !ready {
 		return ErrRuntimeNotSnapshotter
 	}
-	for _, dir := range []string{
-		filepath.Join(base, fmt.Sprintf("app-%s-generation-%d-%d", slug, deploymentID, index)),
-		appCgroupDir(base, slug, index),
-	} {
+	for _, dir := range deploymentCgroupDirs(base, slug, deploymentID, index) {
 		ok, err := cgroupContainsPID(dir, pid)
 		if err != nil || !ok {
 			continue
@@ -671,10 +668,7 @@ func (r *NativeRuntime) ReadoptDeploymentCgroup(slug string, deploymentID int64,
 	if !ready {
 		return nil
 	}
-	for _, dir := range []string{
-		filepath.Join(base, fmt.Sprintf("app-%s-generation-%d-%d", slug, deploymentID, index)),
-		appCgroupDir(base, slug, index),
-	} {
+	for _, dir := range deploymentCgroupDirs(base, slug, deploymentID, index) {
 		ok, err := cgroupContainsPID(dir, pid)
 		if err != nil || !ok {
 			continue

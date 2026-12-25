@@ -23,6 +23,27 @@ func appCgroupDir(base, slug string, index int) string {
 	return filepath.Join(base, appCgroupName(slug, index))
 }
 
+// generationCgroupName is the cgroup directory name for a replica that starts
+// beside the active pool of its app. Its cap, its suspend measurement and its
+// teardown act on the whole directory, so the name must never equal one that
+// belongs to another app. The dot guarantees that: a slug cannot contain one,
+// while a hyphenated name could be spelled as another app's slug.
+func generationCgroupName(slug string, deploymentID int64, index int) string {
+	return fmt.Sprintf("app-%s.generation-%d-%d", slug, deploymentID, index)
+}
+
+// deploymentCgroupDirs lists the directories that can hold a running replica of
+// a deployment, most specific first. The hyphenated generation name covers a
+// replica that an earlier release started and that is still running. Callers
+// accept a directory only when the replica's pid is a member of it.
+func deploymentCgroupDirs(base, slug string, deploymentID int64, index int) []string {
+	return []string{
+		filepath.Join(base, generationCgroupName(slug, deploymentID, index)),
+		filepath.Join(base, fmt.Sprintf("app-%s-generation-%d-%d", slug, deploymentID, index)),
+		appCgroupDir(base, slug, index),
+	}
+}
+
 // jobCgroupName is the cgroup directory name for a one-shot scheduled-job run. It
 // is deliberately distinct from appCgroupName so a capped job never lands in (and
 // writes its PID into) a live replica's app-<slug>-<index> cgroup. The run id
