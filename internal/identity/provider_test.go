@@ -148,3 +148,28 @@ func TestProvider_SupportTokenExpiresWithTheSession(t *testing.T) {
 		t.Fatalf("support claims = %+v", claims)
 	}
 }
+
+// ownerSource models a user row that owns the app.
+type ownerSource struct{ fakeGroups }
+
+func (*ownerSource) AppMembershipForUser(string, int64) (bool, string, error) {
+	return true, "manager", nil
+}
+
+// Every service credential of an instance shares one user row. What that row
+// owns, or the role another credential was just resolved with, must not decide
+// what an app is told about the credential in use.
+func TestProvider_ServiceCredentialAppRoleIsItsOwn(t *testing.T) {
+	p := NewProvider("secret", &ownerSource{})
+	for _, tc := range []struct{ role, want string }{
+		{"operator", "manager"}, {"viewer", "viewer"}, {"developer", "manager"}, {"viewer", "viewer"}, {"admin", "manager"},
+	} {
+		user := &auth.ContextUser{ID: 5, Username: "deploy", Role: tc.role, PrincipalType: "service_account"}
+		if pl := p.PayloadFor(user, "demo", 42); pl.AppRole != tc.want {
+			t.Errorf("%s credential: app role %q, want %q", tc.role, pl.AppRole, tc.want)
+		}
+	}
+	if pl := p.PayloadFor(&auth.ContextUser{ID: 5, Username: "ana", Role: "viewer"}, "demo", 42); pl.AppRole != "owner" {
+		t.Errorf("person who owns the app: app role %q, want owner", pl.AppRole)
+	}
+}

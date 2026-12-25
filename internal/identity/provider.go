@@ -171,6 +171,15 @@ func appRole(user *auth.ContextUser, isOwner bool, memberRole string) string {
 // payload must not take a request down); membership changes propagate within
 // the cache TTL.
 func (p *Provider) appRoleFor(user *auth.ContextUser, slug string, appID int64) string {
+	// All service credentials of an instance share one user row, so what that
+	// row owns or was granted says nothing about the credential in use. Its own
+	// role is the complete boundary, as it is in the API.
+	if user.IsServiceAccount() {
+		if user.Role == "viewer" {
+			return "viewer"
+		}
+		return "manager"
+	}
 	key := appRoleKey{userID: user.ID, appID: appID}
 	for {
 		p.mu.Lock()
