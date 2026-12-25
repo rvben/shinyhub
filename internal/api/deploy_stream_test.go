@@ -57,15 +57,15 @@ func TestDeployResponderStreamsAndPreservesFailedPhase(t *testing.T) {
 
 // A streamed response gives us a deterministic boundary between publication
 // and the final read of app metadata.
-type afterDeployCleanup struct {
+type afterManifestApplied struct {
 	*httptest.ResponseRecorder
 	after func()
 }
 
-func (w *afterDeployCleanup) Write(p []byte) (int, error) {
+func (w *afterManifestApplied) Write(p []byte) (int, error) {
 	n, err := w.ResponseRecorder.Write(p)
 	var event deployevent.Event
-	if json.Unmarshal(p, &event) == nil && event.Type == deployevent.TypePhase && event.Phase == "cleanup" && event.Status == deployevent.StatusCompleted {
+	if json.Unmarshal(p, &event) == nil && event.Type == deployevent.TypePhase && event.Phase == "configuration" && event.Status == deployevent.StatusCompleted {
 		w.after()
 	}
 	return n, err
@@ -86,7 +86,7 @@ func TestDeploy_PostCommitMetadataUnavailable(t *testing.T) {
 	req.Header.Set("Content-Type", ctype)
 	req.Header.Set("Accept", deployevent.MediaType)
 	unavailable := false
-	rec := &afterDeployCleanup{ResponseRecorder: httptest.NewRecorder(), after: func() {
+	rec := &afterManifestApplied{ResponseRecorder: httptest.NewRecorder(), after: func() {
 		if _, err := store.DB().Exec("ALTER TABLE apps RENAME COLUMN description TO unreadable_description"); err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +94,7 @@ func TestDeploy_PostCommitMetadataUnavailable(t *testing.T) {
 	}}
 	srv.Router().ServeHTTP(rec, req)
 	if !unavailable {
-		t.Fatalf("did not reach cleanup: %s", rec.Body)
+		t.Fatalf("the manifest was not applied: %s", rec.Body)
 	}
 	if _, err := store.GetAppBySlug(slug); err == nil {
 		t.Fatal("metadata read did not fail")

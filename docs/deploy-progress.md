@@ -17,7 +17,6 @@ Typical phases are:
 4. Run manifest post-deploy hooks.
 5. Start replicas and check readiness.
 6. Record the deployment and apply manifest configuration.
-7. Clean up superseded bundle files.
 
 If a deployment fails, the error names the failed phase and keeps the server's
 stable `failure_kind`. When a previous version exists, progress also says

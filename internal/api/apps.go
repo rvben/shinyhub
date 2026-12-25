@@ -4054,29 +4054,6 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		deployResponse.event(deployevent.Phase("configuration", deployevent.StatusCompleted, "Manifest configuration applied"))
 	}
 
-	// Prune old version directories beyond the retention limit. Run synchronously
-	// while the per-slug deploy lock is still held (via defer release above) so a
-	// concurrent redeploy or rollback for the same slug cannot scan and delete the
-	// same version/bundle directories at the same time. A detached goroutine would
-	// outlive the handler's lock release and race the next lock holder.
-	deployResponse.event(deployevent.Phase("cleanup", deployevent.StatusStarted, "Cleaning up old deployment files"))
-	pinnedScheduleDirs, pinErr := s.store.ListPinnedScheduleDeploymentDirs(app.ID)
-	if pinErr != nil {
-		slog.Error("list schedule-pinned deployment files", "slug", slug, "err", pinErr)
-	} else {
-		// The replaced version may still serve open sessions, and it is what a
-		// rollback returns to. After a rollback it can be one of the oldest, so
-		// its age must not decide whether it stays.
-		if prevActive != nil {
-			pinnedScheduleDirs = append(pinnedScheduleDirs, prevActive.BundleDir)
-		}
-		if err := deploy.PruneOldVersions(s.cfg.Storage.AppsDir, slug, s.cfg.Storage.VersionRetention, bundleDir,
-			func() []string { return s.uploadDirsInFlight(slug) }, pinnedScheduleDirs...); err != nil {
-			slog.Error("prune_old_versions_failed", "slug", slug, "err", err)
-		}
-	}
-	deployResponse.event(deployevent.Phase("cleanup", deployevent.StatusCompleted, "Cleanup complete"))
-
 	updatedApp, err := s.store.GetAppBySlug(slug)
 	var deployCount *int
 	if err != nil {
@@ -4166,7 +4143,38 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		resp.Manifest = &manifestSummary
 	}
 	s.recordDeploy("success")
+
+	// Delete version directories beyond the retention limit. This runs while the
+	// per-slug deploy lock is still held (via defer release above), so a redeploy
+	// or rollback for the same slug waits instead of scanning and deleting the
+	// same directories at the same time.
+	deleteOldVersions := func() {
+		pinnedScheduleDirs, pinErr := s.store.ListPinnedScheduleDeploymentDirs(app.ID)
+		if pinErr != nil {
+			slog.Error("list schedule-pinned deployment files", "slug", slug, "err", pinErr)
+			return
+		}
+		// The replaced version may still serve open sessions, and it is what a
+		// rollback returns to. After a rollback it can be one of the oldest, so
+		// its age must not decide whether it stays.
+		if prevActive != nil {
+			pinnedScheduleDirs = append(pinnedScheduleDirs, prevActive.BundleDir)
+		}
+		if err := deploy.PruneOldVersions(s.cfg.Storage.AppsDir, slug, s.cfg.Storage.VersionRetention, bundleDir,
+			func() []string { return s.uploadDirsInFlight(slug) }, pinnedScheduleDirs...); err != nil {
+			slog.Error("prune_old_versions_failed", "slug", slug, "err", err)
+		}
+	}
+	if s.cfg.Storage.AppQuotaMB > 0 {
+		// A data upload checks the quota without the deploy lock. One that follows
+		// this deploy must not be refused for files that are about to go.
+		deleteOldVersions()
+		deployResponse.result(resp)
+		return
+	}
+	// A client that streams has its result now and does not wait for the rest.
 	deployResponse.result(resp)
+	deleteOldVersions()
 }
 
 func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {

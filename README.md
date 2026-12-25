@@ -217,9 +217,9 @@ deploy command to run. Use `--detailed-exitcode` or `--fail-on-changes` for a CI
 gate. See [Deployment plan](docs/deployment-plan.md).
 
 During the deploy, the CLI follows the server's real dependency-build, hook,
-replica-readiness, commit, configuration, cleanup, and recovery phases. A
-terminal gets compact elapsed-time progress; CI can use `--output ndjson` for a
-stable event stream while `--output json` remains one final document. See
+replica-readiness, commit, configuration, and recovery phases. A terminal gets
+compact elapsed-time progress; CI can use `--output ndjson` for a stable event
+stream while `--output json` remains one final document. See
 [Deployment progress](docs/deploy-progress.md).
 
 `deploy --open` is the complete interactive finish: it starts an app even when
