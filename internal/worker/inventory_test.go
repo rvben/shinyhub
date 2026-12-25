@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -37,7 +38,7 @@ func TestRemoteRuntime_Inventory_QueriesWorkersConcurrently(t *testing.T) {
 			mu.Lock()
 			concurrent--
 			mu.Unlock()
-			_ = json.NewEncoder(w).Encode([]api.InventoryItem{{ContainerID: container, Running: true, URL: "https://x/" + container}})
+			_ = json.NewEncoder(w).Encode([]api.InventoryItem{{ContainerID: container, Running: true, URL: "https://x/v1/data/" + container}})
 		}
 	}
 	sa := httptest.NewServer(handler("ca"))
@@ -74,7 +75,7 @@ func TestRemoteRuntime_Inventory_QueriesWorkersConcurrently(t *testing.T) {
 // a bounded context so one hung off-host worker cannot stall fleet recovery.
 func TestRemoteRuntime_Inventory_SlowWorkerHonorsContextDeadline(t *testing.T) {
 	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]api.InventoryItem{{ContainerID: "cfast", Running: true, URL: "https://x/cfast"}})
+		_ = json.NewEncoder(w).Encode([]api.InventoryItem{{ContainerID: "cfast", Running: true, URL: "https://x/v1/data/cfast"}})
 	}))
 	defer fast.Close()
 	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -214,7 +215,7 @@ func TestRemoteRuntime_InventoryAggregatesAllUpWorkers(t *testing.T) {
 	mk := func(container string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode([]api.InventoryItem{
-				{ContainerID: container, Running: true, URL: "https://x/" + container},
+				{ContainerID: container, Running: true, URL: "https://x/v1/data/" + container},
 			})
 		}))
 	}
@@ -273,7 +274,7 @@ func (d *failingWorkerDialer) Transport(db.Worker) (http.RoundTripper, error) {
 func TestRemoteRuntime_InventoryPartialFailureReportsUnreachable(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode([]api.InventoryItem{
-			{ContainerID: "ca", Running: true, URL: "https://x/ca"},
+			{ContainerID: "ca", Running: true, URL: "https://x/v1/data/ca"},
 		})
 	}))
 	defer ts.Close()
@@ -317,7 +318,7 @@ func TestRemoteRuntime_InventoryContainerStates(t *testing.T) {
 	srv.Routes(router)
 	ts := httptest.NewServer(router)
 	defer ts.Close()
-	lookup := newStubLookup(db.Worker{NodeID: "node-a", Tier: "remote", Status: "up"})
+	lookup := newStubLookup(db.Worker{NodeID: "node-a", Tier: "remote", AdvertiseAddr: "worker:8443", Status: "up"})
 	rr := newRemoteRuntime(lookup, "remote", &stubDialer{client: ts.Client(), base: ts.URL})
 	items, err := rr.InventoryForWorker(t.Context(), "node-a")
 	if err != nil || len(items) != len(rt.containers) {
@@ -386,5 +387,51 @@ func TestReplicaServer_InventoryUnavailable(t *testing.T) {
 	srv.handleInventory(rec, httptest.NewRequest(http.MethodGet, "/v1/inventory", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("inventory without enumeration: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// The hub proxies app traffic, with the visitor's identity headers, to the URL
+// it holds for a replica. That URL and the replica's owner come from the
+// worker's registration; the worker's answer only names a replica on it.
+func TestRemoteRuntime_WorkerCannotNameAnotherHost(t *testing.T) {
+	const container = "c-1"
+	registered := db.Worker{NodeID: "node-a", Tier: "remote", AdvertiseAddr: "a.example:8443", Status: "up"}
+	for _, tc := range []struct {
+		name, containerID, url, want string
+		wantErr                      bool
+	}{
+		{"own address", container, "https://a.example:8443/v1/data/tok", "https://a.example:8443/v1/data/tok", false},
+		{"other host", container, "https://other.example/v1/data/tok", "https://a.example:8443/v1/data/tok", false},
+		{"other scheme and user", container, "http://u:p@other.example/v1/data/tok?x=1#y", "https://a.example:8443/v1/data/tok", false},
+		{"control API path", container, "https://a.example:8443/v1/inventory", "", true},
+		{"escaping path", container, "https://a.example:8443/v1/data/../inventory", "", true},
+		{"encoded escape", container, "https://a.example:8443/v1/data/%2e%2e", "", true},
+		{"no token", container, "https://a.example:8443/v1/data/", "", true},
+		{"container id with a path", "c-1/../../inventory", "https://a.example:8443/v1/data/tok", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/inventory" {
+					_ = json.NewEncoder(w).Encode([]api.InventoryItem{{ContainerID: tc.containerID, Running: true, URL: tc.url}})
+					return
+				}
+				data, _ := json.Marshal(api.ReplicaResult{NodeID: "node-b", ContainerID: tc.containerID, URL: tc.url})
+				_ = json.NewEncoder(w).Encode(api.Frame{Kind: api.FrameResult, Data: data})
+			}))
+			defer ts.Close()
+			rr := newRemoteRuntime(newStubLookup(registered), "remote", &stubDialer{client: ts.Client(), base: ts.URL})
+
+			ep, err := rr.Start(t.Context(), process.StartParams{Slug: "app", Command: []string{"x"}}, io.Discard)
+			if (err != nil) != tc.wantErr || ep.URL != tc.want {
+				t.Errorf("start = %q, %v; want %q, error %v", ep.URL, err, tc.want, tc.wantErr)
+			}
+			if err == nil && (ep.WorkerID != "node-a" || ep.Handle.ContainerID != "node-a/"+container) {
+				t.Errorf("replica owned by %q with handle %q, want the dialled worker", ep.WorkerID, ep.Handle.ContainerID)
+			}
+			items, err := rr.InventoryForWorker(t.Context(), "node-a")
+			if (err != nil) != tc.wantErr || (err == nil && items[0].URL != tc.want) {
+				t.Errorf("inventory = %+v, %v; want %q, error %v", items, err, tc.want, tc.wantErr)
+			}
+		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"syscall"
 	"time"
@@ -379,12 +380,50 @@ func (r *remoteRuntime) startOnce(ctx context.Context, w db.Worker, body []byte,
 	if err := json.Unmarshal(payload, &result); err != nil {
 		return process.ReplicaEndpoint{}, err
 	}
+	if err := checkContainerID(result.ContainerID); err != nil {
+		return process.ReplicaEndpoint{}, err
+	}
+	dataURL, err := workerDataURL(w, result.URL)
+	if err != nil {
+		return process.ReplicaEndpoint{}, err
+	}
+	if result.NodeID != w.NodeID {
+		slog.Warn("worker answered with another node id; keeping the registered one", "node", w.NodeID, "answered", result.NodeID)
+	}
 	return process.ReplicaEndpoint{
-		URL:      result.URL,
+		URL:      dataURL,
 		Provider: ProviderRemoteDocker,
-		WorkerID: result.NodeID,
-		Handle:   process.RunHandle{ContainerID: encodeRemoteHandle(result.NodeID, result.ContainerID)},
+		WorkerID: w.NodeID,
+		Handle:   process.RunHandle{ContainerID: encodeRemoteHandle(w.NodeID, result.ContainerID)},
 	}, nil
+}
+
+// workerDataURL returns the data-plane URL of a replica on w. A worker decides
+// only which of its own replicas the URL names: the address comes from the
+// worker's registration, so its answer cannot route app traffic, or the
+// identity that travels with it, to any other host.
+func workerDataURL(w db.Worker, reported string) (string, error) {
+	u, err := url.Parse(reported)
+	if err != nil {
+		return "", fmt.Errorf("worker %s reported an unreadable replica url", w.NodeID)
+	}
+	token, ok := strings.CutPrefix(u.EscapedPath(), "/v1/data/")
+	if !ok || token == "" || strings.ContainsAny(token, "/%.") {
+		return "", fmt.Errorf("worker %s reported a replica url outside its data plane", w.NodeID)
+	}
+	if w.AdvertiseAddr == "" {
+		return "", fmt.Errorf("worker %s has no advertise address", w.NodeID)
+	}
+	return "https://" + w.AdvertiseAddr + "/v1/data/" + token, nil
+}
+
+// checkContainerID refuses an id that is not one path element. The id becomes
+// part of the replica's handle and of the worker API paths built from it.
+func checkContainerID(id string) error {
+	if strings.TrimSpace(id) == "" || strings.ContainsAny(id, "/?#%") {
+		return fmt.Errorf("worker reported an invalid container id %q", id)
+	}
+	return nil
 }
 
 // isConnRefused reports whether err is a connection-establishment refusal

@@ -163,11 +163,21 @@ func (r *remoteRuntime) inventoryFromWorker(ctx context.Context, w db.Worker) ([
 		if strings.TrimSpace(it.ContainerID) == "" || it.Running == nil {
 			return nil, errors.New("inventory missing container identity or running state")
 		}
+		if err := checkContainerID(it.ContainerID); err != nil {
+			return nil, err
+		}
+		// No URL means the worker cannot route to the container.
+		dataURL := ""
+		if it.URL != "" {
+			if dataURL, err = workerDataURL(w, it.URL); err != nil {
+				return nil, err
+			}
+		}
 		items = append(items, process.InventoryItem{
 			ContainerID: it.ContainerID,
 			Labels:      it.Labels,
 			Running:     *it.Running,
-			URL:         it.URL,
+			URL:         dataURL,
 			WorkerID:    w.NodeID,
 		})
 	}
