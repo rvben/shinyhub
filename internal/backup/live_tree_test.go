@@ -158,15 +158,17 @@ func TestAddTreeFailsWhenTheRootVanishesMidWalk(t *testing.T) {
 }
 
 // An app can swap a file for a link or a pipe right after the walk saw it. The
-// link's target may lie outside the tree, and opening a pipe waits for a writer.
+// link's target may lie outside the tree, a link inside it would archive one
+// file under another's name, and opening a pipe waits for a writer.
 func TestAddTreeLeavesOutAFileReplacedByALinkOrPipe(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(outside, []byte("outside the tree"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for name, replace := range map[string]func(p string) error{
-		"symlink": func(p string) error { return os.Symlink(outside, p) },
-		"pipe":    func(p string) error { return syscall.Mkfifo(p, 0o600) },
+		"symlink":                 func(p string) error { return os.Symlink(outside, p) },
+		"symlink inside the tree": func(p string) error { return os.Symlink("z.csv", p) },
+		"pipe":                    func(p string) error { return syscall.Mkfifo(p, 0o600) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -197,6 +199,92 @@ func TestAddTreeLeavesOutAFileReplacedByALinkOrPipe(t *testing.T) {
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the backup is still waiting on the replaced file")
+			}
+		})
+	}
+}
+
+// swapForLink replaces the directory dir with a symlink to target, keeping
+// the directory itself at moved.
+func swapForLink(t *testing.T, dir, moved, target string) {
+	t.Helper()
+	if err := os.Rename(dir, moved); err != nil {
+		t.Error(err)
+	}
+	if err := os.Symlink(target, dir); err != nil {
+		t.Error(err)
+	}
+}
+
+// liveTreeWithSwapTargets builds root/sub/live.csv, root/z.csv and two
+// directories holding a live.csv of their own, one outside the tree and one
+// inside it, that an app could point a link at.
+func liveTreeWithSwapTargets(t *testing.T) (root string, targets map[string]string) {
+	t.Helper()
+	root = t.TempDir()
+	outside := t.TempDir()
+	inside := filepath.Join(root, "a-other")
+	for p, body := range map[string]string{
+		filepath.Join(root, "sub", "live.csv"): "app data",
+		filepath.Join(root, "z.csv"):           "kept",
+		filepath.Join(outside, "live.csv"):     "CONTROLLER SECRET",
+		filepath.Join(inside, "live.csv"):      "other app data",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, map[string]string{"outside the tree": outside, "inside the tree": inside}
+}
+
+// An app can swap a directory for a link to anywhere after the walk saw it.
+// Opening a file below it by path then follows the link, so the archive must
+// hold the file the walk found, never the one the link leads to.
+func TestAddTreeDoesNotFollowAParentReplacedByALink(t *testing.T) {
+	for _, name := range []string{"outside the tree", "inside the tree"} {
+		t.Run(name, func(t *testing.T) {
+			root, targets := liveTreeWithSwapTargets(t)
+			sub := filepath.Join(root, "sub")
+			live := filepath.Join(sub, "live.csv")
+			testHookBeforeFileOpen = func(src string) {
+				if src == live {
+					swapForLink(t, sub, filepath.Join(root, "moved"), targets[name])
+				}
+			}
+			t.Cleanup(func() { testHookBeforeFileOpen = nil })
+			got := archiveTree(t, root)
+			if body, ok := got["app-data/sub/live.csv"]; ok && string(body) != "app data" {
+				t.Errorf("sub/live.csv = %q, want the file the walk found or nothing", body)
+			}
+			if string(got["app-data/z.csv"]) != "kept" {
+				t.Errorf("the file after it was not archived: %q", got["app-data/z.csv"])
+			}
+		})
+	}
+}
+
+// The same swap can land between the walk seeing a directory and listing it.
+// Listing it by path then archives the directory the link leads to.
+func TestAddTreeDoesNotDescendIntoADirectoryReplacedByALink(t *testing.T) {
+	for _, name := range []string{"outside the tree", "inside the tree"} {
+		t.Run(name, func(t *testing.T) {
+			root, targets := liveTreeWithSwapTargets(t)
+			sub := filepath.Join(root, "sub")
+			testHookBeforeDirOpen = func(dir string) {
+				if dir == sub {
+					swapForLink(t, sub, filepath.Join(root, "moved"), targets[name])
+				}
+			}
+			t.Cleanup(func() { testHookBeforeDirOpen = nil })
+			got := archiveTree(t, root)
+			if body, ok := got["app-data/sub/live.csv"]; ok && string(body) != "app data" {
+				t.Errorf("sub/live.csv = %q, want the file the walk found or nothing", body)
+			}
+			if string(got["app-data/z.csv"]) != "kept" {
+				t.Errorf("the file after it was not archived: %q", got["app-data/z.csv"])
 			}
 		})
 	}

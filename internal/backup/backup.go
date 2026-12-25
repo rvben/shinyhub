@@ -51,10 +51,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -896,6 +898,10 @@ func writeManifest(tw *tar.Writer, m Manifest) error {
 // file and before it is opened, so a test can replace the file in that window.
 var testHookBeforeFileOpen func(src string)
 
+// testHookBeforeDirOpen runs (in tests only) after the walk found a directory
+// and before it is opened, so a test can replace the directory in that window.
+var testHookBeforeDirOpen func(dir string)
+
 // testHookAfterFileHeader runs (in tests only) once a file's size has been
 // written to its header and before its bytes are read, so a test can change the
 // file, or the entries after it, in that window.
@@ -907,10 +913,16 @@ var testHookAfterFileHeader func(src string)
 // continued with an entry shorter than its header says; missing is the number
 // of bytes filled in.
 func addFile(tw *tar.Writer, src, name string) (missing int64, err error) {
+	return addOpenedFile(tw, src, name, func() (*os.File, error) { return openRegular(src) })
+}
+
+// addOpenedFile is addFile with the file opened by open, which must return a
+// regular file or errNotRegular.
+func addOpenedFile(tw *tar.Writer, src, name string, open func() (*os.File, error)) (missing int64, err error) {
 	if testHookBeforeFileOpen != nil {
 		testHookBeforeFileOpen(src)
 	}
-	f, err := openRegular(src)
+	f, err := open()
 	if err != nil {
 		return 0, fmt.Errorf("open %s: %w", src, err)
 	}
@@ -985,6 +997,12 @@ func (zeros) Read(p []byte) (int, error) {
 // Running apps keep writing in the tree, so an entry that is gone by the time
 // the walk reaches it is left out. The root itself must still be the original
 // one at the end, or a volume that disappeared would pass for an empty tree.
+//
+// An app can also swap any directory in its tree for a symlink while the walk
+// runs. Resolving a path below root by name would follow such a link out of
+// the tree at any component, not only the last one, so the walk holds every
+// directory open as an *os.Root and reaches each entry by its single name in
+// the directory that listed it.
 func addTree(tw *tar.Writer, root, prefix string, original os.FileInfo) error {
 	checkRoot := func(fi os.FileInfo) error {
 		if !fi.IsDir() || (original != nil && !os.SameFile(original, fi)) {
@@ -992,51 +1010,130 @@ func addTree(tw *tar.Writer, root, prefix string, original os.FileInfo) error {
 		}
 		return nil
 	}
-	err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
-		if p == root {
-			if original == nil && os.IsNotExist(err) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			return checkRoot(fi)
-		}
-		if err == nil {
-			err = addEntry(tw, root, p, prefix, fi)
-		}
-		if errors.Is(err, os.ErrNotExist) {
+	fi, err := os.Lstat(root)
+	if err != nil {
+		if original == nil && errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return err
-	})
+	}
+	if err := checkRoot(fi); err != nil {
+		return err
+	}
+	dir, err := openDir(func() (*os.Root, error) { return os.OpenRoot(root) }, fi)
+	if errors.Is(err, errReplaced) {
+		return fmt.Errorf("storage root %q changed during backup", root)
+	}
+	if err != nil {
+		return err
+	}
+	w := treeWriter{tw: tw, root: root, prefix: prefix}
+	err = w.addDir(dir, ".")
+	_ = dir.Close()
 	if err != nil || original == nil {
 		return err
 	}
-	fi, err := os.Lstat(root)
+	fi, err = os.Lstat(root)
 	if err != nil {
 		return err
 	}
 	return checkRoot(fi)
 }
 
-// addEntry archives p, found under root as fi.
-func addEntry(tw *tar.Writer, root, p, prefix string, fi os.FileInfo) error {
-	rel, err := filepath.Rel(root, p)
+// errReplaced reports a directory that was replaced by something else after
+// the walk saw it.
+var errReplaced = errors.New("replaced while the backup ran")
+
+// openDir opens the directory the walk saw as want. os.Root follows a symlink
+// that stays inside the tree, so the opened directory must be the very one
+// that was seen, or a link swapped in would archive part of the tree twice.
+func openDir(open func() (*os.Root, error), want os.FileInfo) (*os.Root, error) {
+	dir, err := open()
+	if err != nil {
+		return nil, err
+	}
+	got, err := dir.Stat(".")
+	if err == nil && !os.SameFile(got, want) {
+		err = errReplaced
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+// treeWriter archives the tree at root under prefix.
+type treeWriter struct {
+	tw     *tar.Writer
+	root   string
+	prefix string
+}
+
+// addDir archives the entries of dir, found at rel below the root, in lexical
+// order.
+func (w treeWriter) addDir(dir *os.Root, rel string) error {
+	d, err := dir.Open(".")
 	if err != nil {
 		return err
 	}
-	name := prefix + filepath.ToSlash(rel)
+	defer d.Close()
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		err := w.addEntry(dir, d, filepath.Join(rel, name), name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addEntry archives the entry name in dir, whose open handle is d, found at
+// rel below the root.
+func (w treeWriter) addEntry(dir *os.Root, d *os.File, rel, name string) error {
+	p := filepath.Join(w.root, rel)
+	fi, err := dir.Lstat(name)
+	if err != nil {
+		return err
+	}
+	archived := w.prefix + filepath.ToSlash(rel)
 	switch {
 	case fi.IsDir():
-		return tw.WriteHeader(&tar.Header{
-			Name:     name + "/",
+		if err := w.tw.WriteHeader(&tar.Header{
+			Name:     archived + "/",
 			Mode:     0o750,
 			Typeflag: tar.TypeDir,
 			ModTime:  fi.ModTime(),
-		})
+		}); err != nil {
+			return err
+		}
+		if testHookBeforeDirOpen != nil {
+			testHookBeforeDirOpen(p)
+		}
+		sub, err := openDir(func() (*os.Root, error) { return dir.OpenRoot(name) }, fi)
+		if err != nil {
+			// A link swapped in for the directory either points out of the
+			// tree, which os.Root refuses, or at another directory, which
+			// openDir refuses.
+			if now, lerr := dir.Lstat(name); lerr != nil {
+				return lerr
+			} else if errors.Is(err, errReplaced) || !os.SameFile(now, fi) {
+				slog.Warn("backup: directory was replaced by something else while the backup ran; its contents left out", "path", p)
+				return nil
+			}
+			return err
+		}
+		defer sub.Close()
+		return w.addDir(sub, rel)
 	case fi.Mode().IsRegular():
-		missing, err := addFile(tw, p, name)
+		missing, err := addOpenedFile(w.tw, p, archived, func() (*os.File, error) { return openRegularAt(d, name, p) })
 		if errors.Is(err, errNotRegular) {
 			slog.Warn("backup: file was replaced by something else while the backup ran; left out", "path", p)
 			return nil
@@ -1050,12 +1147,12 @@ func addEntry(tw *tar.Writer, root, p, prefix string, fi os.FileInfo) error {
 		// uv's shared store, so dropping them yields a restored venv that uv
 		// rejects as invalid and refuses to repair in place. The link target
 		// is recorded verbatim, including one that points outside the tree.
-		target, err := os.Readlink(p)
+		target, err := dir.Readlink(name)
 		if err != nil {
 			return fmt.Errorf("read link %s: %w", p, err)
 		}
-		return tw.WriteHeader(&tar.Header{
-			Name:     name,
+		return w.tw.WriteHeader(&tar.Header{
+			Name:     archived,
 			Linkname: target,
 			Mode:     0o777,
 			Typeflag: tar.TypeSymlink,
@@ -1064,6 +1161,50 @@ func addEntry(tw *tar.Writer, root, p, prefix string, fi os.FileInfo) error {
 	default:
 		return nil // skip sockets/devices
 	}
+}
+
+// openRegularAt is openRegular for the entry name in the open directory d,
+// with p its path for errors. os.Root would follow a symlink swapped in for
+// the file as long as it stays in the tree, so the file is opened with openat
+// and O_NOFOLLOW instead, which follows no link at all.
+func openRegularAt(d *os.File, name, p string) (*os.File, error) {
+	raw, err := d.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	fd := -1
+	var openErr error
+	notRegular := false
+	if err := raw.Control(func(dirfd uintptr) {
+		for {
+			fd, openErr = unix.Openat(int(dirfd), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+			if !errors.Is(openErr, unix.EINTR) {
+				break
+			}
+		}
+		if openErr != nil {
+			var st unix.Stat_t
+			notRegular = unix.Fstatat(int(dirfd), name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT != unix.S_IFREG
+		}
+	}); err != nil {
+		return nil, err
+	}
+	if notRegular {
+		return nil, errNotRegular
+	}
+	if openErr != nil {
+		return nil, &fs.PathError{Op: "openat", Path: p, Err: openErr}
+	}
+	f := os.NewFile(uintptr(fd), p)
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errNotRegular
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func closeAll(tw *tar.Writer, gz *gzip.Writer, out *os.File) {
