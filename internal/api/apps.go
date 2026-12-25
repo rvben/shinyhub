@@ -4059,7 +4059,10 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 	if pinErr != nil {
 		slog.Error("list schedule-pinned deployment files", "slug", slug, "err", pinErr)
 	} else {
-		if generationHandoff && prevActive != nil {
+		// The replaced version may still serve open sessions, and it is what a
+		// rollback returns to. After a rollback it can be one of the oldest, so
+		// its age must not decide whether it stays.
+		if prevActive != nil {
 			pinnedScheduleDirs = append(pinnedScheduleDirs, prevActive.BundleDir)
 		}
 		if err := deploy.PruneOldVersions(s.cfg.Storage.AppsDir, slug, s.cfg.Storage.VersionRetention, bundleDir,

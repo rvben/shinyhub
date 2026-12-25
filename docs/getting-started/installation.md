@@ -33,7 +33,9 @@ memory and CPU.
   deployment pinned by an active schedule obligation ([Schedules](../schedules.md))
   is kept in addition to that count for as long as the obligation is active,
   not in place of one of the retained deployments, so a scheduled app's disk
-  footprint can exceed the plain `version_retention` figure. A single bundle
+  footprint can exceed the plain `version_retention` figure. The version the
+  latest deploy replaced is kept as well, however old it is, so a rollback to it
+  stays possible. A single bundle
   upload is capped at `storage.max_bundle_mb`, 128 MiB by default.
 
 Hibernation is what lets a modest host hold many applications: one that has
