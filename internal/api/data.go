@@ -358,28 +358,20 @@ func (s *Server) handleDataPut(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The app was authorized before any wait above, and a deletion may have
-	// tombstoned or removed it since. Its files may land in its directory
-	// only while it still exists, so the upload's temp file is created and
-	// later renamed into place under the fence deletion takes, each time
-	// after confirming the app. The body is read between the two without the
-	// fence, so a slow client cannot hold up a deletion. The fence is taken
-	// here rather than on the route because the restart below takes the
-	// deploy lock, which a holder of the fence must never wait for.
+	// The caller was authorized before any wait above. Since then a deletion may
+	// have tombstoned or removed the app, or the caller may have lost it. Files
+	// may land in its directory only while neither is so, so the upload's temp
+	// file is created and later renamed into place under the fence deletion
+	// takes, each time after authorizing the caller again. The body is read
+	// between the two without the fence, so a slow client cannot hold up a
+	// deletion. The fence is taken here rather than on the route because the
+	// restart below takes the deploy lock, which a holder of the fence must never
+	// wait for.
 	fence := s.appMutationFence(slug)
 	underFence := func(step func() error) bool {
 		fence.RLock()
 		defer fence.RUnlock()
-		current, err := s.store.GetAppBySlug(slug)
-		switch {
-		case errors.Is(err, db.ErrNotFound) || err == nil && current.ID != app.ID:
-			writeError(w, http.StatusNotFound, "not found")
-			return false
-		case err != nil:
-			writeInternal(w, r, "reread app before data write", err)
-			return false
-		case current.Status == "deleting":
-			writeError(w, http.StatusConflict, "app is being deleted")
+		if _, ok := s.rereadAuthorizedApp(w, r, slug, app.ID); !ok {
 			return false
 		}
 		if err := step(); err != nil {

@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -56,11 +58,13 @@ func TestMutationsAuthorizeAfterTheBodyArrived(t *testing.T) {
 		{"schedule", http.MethodPost, "/api/apps/b/schedules", jsonType, validScheduleBody(t)},
 		{"shared data", http.MethodPost, "/api/apps/b/shared-data", jsonType, []byte(`{"source_slug":"source"}`)},
 		{"entitlement", http.MethodPut, "/api/apps/b/entitlements/late", jsonType, []byte(`{"description":"late"}`)},
+		{"data file", http.MethodPut, "/api/apps/b/data/late.txt", "application/octet-stream", []byte("late")},
 	}
 	for _, lose := range []string{"removed as member", "transferred the app"} {
 		for _, tc := range requests {
 			t.Run(lose+"/"+tc.name, func(t *testing.T) {
-				srv, store := newDataTestServer(t, t.TempDir(), t.TempDir(), 0)
+				dataDir := t.TempDir()
+				srv, store := newDataTestServer(t, t.TempDir(), dataDir, 0)
 				boots := 0
 				srv.SetDeployRunForTest(func(deploy.Params) (*deploy.PoolResult, error) {
 					boots++
@@ -110,6 +114,9 @@ func TestMutationsAuthorizeAfterTheBodyArrived(t *testing.T) {
 				if boots+len(drafts)+len(env)+len(schedules)+len(mounts)+len(entitlements) != 0 || app.Name != "b" {
 					t.Errorf("app changed: boots=%d drafts=%d env=%d schedules=%d mounts=%d entitlements=%d name=%q",
 						boots, len(drafts), len(env), len(schedules), len(mounts), len(entitlements), app.Name)
+				}
+				if _, err := os.Lstat(filepath.Join(dataDir, "b", "late.txt")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the refused upload is in the app's data (%v)", err)
 				}
 			})
 		}
