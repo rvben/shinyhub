@@ -87,7 +87,7 @@ func TestLinuxNestedCgroupCapacity(t *testing.T) {
 		t.Fatalf("sibling memory escaped ancestor accounting: %d MiB, %v", availableMB, err)
 	}
 	time.Sleep(time.Second)
-	availableCPU, err := admission.AvailableCPUCores(context.Background(), 8, "config")
+	availableCPU, err := admission.AvailableCPUCores(context.Background(), 8, 4)
 	if err != nil || availableCPU > 0.2 {
 		t.Fatalf("sibling CPU escaped ancestor accounting: %v cores, %v", availableCPU, err)
 	}

@@ -174,7 +174,12 @@ unconfirmed workers, even when idle. Draining predecessors retain their request
 only while sessions or grouped-client bindings remain; reload-relayed sessions
 also count. Session-free predecessors release their static CPU request before
 physical cleanup finishes. A separate 200 ms pressure check catches contention
-from current traffic and other programs; that sample does not reserve CPU.
+from current traffic and other programs; that sample does not reserve CPU. A
+50 ms sample is enough when it shows at least half of the node idle and twice
+the CPU the start needs, reserve included. So is the CPU use since the previous
+check, when that was at most half a second ago. Under a cgroup CPU quota no
+measurement is shorter than 200 ms, because a quota that has been used up looks
+idle until its next period.
 
 Configure the accounting policy under `server.update_capacity`:
 

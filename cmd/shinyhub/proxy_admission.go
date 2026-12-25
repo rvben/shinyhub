@@ -20,8 +20,8 @@ import (
 // host (memory floor, CPU watermark, per-app render pacing), reports the
 // detected host capacity to the API server, and installs the per-app lookups
 // the proxy consults on a request: access mode, status, display name and the
-// served bundle's version-switch policy. The CPU watermark's sampler runs as a
-// service of the run group.
+// served bundle's version-switch policy. What samples the CPU, for the watermark
+// and for live updates, runs as services of the run group.
 func configureProxyAdmission(cfg *config.Config, store *db.Store, srv *api.Server, prx *proxy.Proxy, services *rungroup.Group) error {
 	// Apply the memory floor to local worker starts using the tighter of host
 	// and cgroup headroom. The proxy accounts for in-flight starts and
@@ -55,6 +55,8 @@ func configureProxyAdmission(cfg *config.Config, store *db.Store, srv *api.Serve
 	srv.SetHostCapacity(hostCores, hostCoreSource, hostMemoryMB, hostMemorySource)
 	slog.Info("host capacity", "cores", hostCores, "cores_source", hostCoreSource,
 		"memory_mb", hostMemoryMB, "memory_source", hostMemorySource)
+
+	services.Go("cpu readings", serviceMemoryStopBudget, admission.KeepCPUReadings)
 
 	// Host CPU watermark, only when enabled. It samples on its own goroutine;
 	// cpu.Percent blocks, so it is never called from the admission path. Under

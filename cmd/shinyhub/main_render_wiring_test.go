@@ -44,6 +44,7 @@ func TestMainWiresHostCapacity(t *testing.T) {
 		"cfg.HostCapacityCores()",    // the operator's core override is honoured
 		"cfg.HostCapacityMemoryMB()", // and the memory override with it
 		"srv.SetHostCapacity(",       // the result reaches the API server
+		"admission.KeepCPUReadings)", // live updates know the CPU headroom without measuring first
 	} {
 		if !strings.Contains(s, needle) {
 			t.Errorf("proxy_admission.go is missing the host-capacity wiring call %q", needle)

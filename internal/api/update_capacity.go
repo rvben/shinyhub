@@ -21,7 +21,7 @@ import (
 // checkUpdateCPU accounts for live worker requests before checking measured
 // pressure. Callers hold the launch gate through the candidate readiness boundary.
 func (s *Server) checkUpdateCPU(app *db.App, replicas int) error {
-	cores, source, err := s.effectiveUpdateCPUCores()
+	cores, _, err := s.effectiveUpdateCPUCores()
 	if cores <= 0 || math.IsNaN(cores) || math.IsInf(cores, 0) || err != nil {
 		return &activation.CapacityError{Resource: "cpu", Units: "cores", Reason: "CPU headroom could not be measured; current sessions are preserved", RetryAfter: time.Minute}
 	}
@@ -56,7 +56,9 @@ func (s *Server) checkUpdateCPU(app *db.App, replicas int) error {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		available, err = admission.AvailableCPUCores(ctx, cores, source)
+		// A node that is at least half idle, with twice what this start needs,
+		// does not have to be measured precisely.
+		available, err = admission.AvailableCPUCores(ctx, cores, math.Max(cores/2, 2*(needed+floor)))
 	}
 	if cores <= 0 || math.IsNaN(cores) || math.IsInf(cores, 0) || err != nil || available < 0 || math.IsNaN(available) || math.IsInf(available, 0) {
 		return &activation.CapacityError{Resource: "cpu", Units: "cores", Reason: "CPU headroom could not be measured; current sessions are preserved", RetryAfter: time.Minute}
