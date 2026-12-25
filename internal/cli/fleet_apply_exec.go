@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deployfail"
 	"github.com/rvben/shinyhub/internal/fleet"
 )
@@ -46,7 +47,7 @@ type convergeOpts struct {
 	fleetState               bool   // server persists per-app declaration/convergence state
 	fleetStateChangeTracking bool   // server distinguishes a no-op check from a desired-state change
 	redeployOutcome          bool   // server reports the outcome of each settings redeploy
-	expectedAppID            int64  // set for an app with an entitlement preview
+	expectedAppID            int64  // identity of the app this run previewed or created
 	recoveryRevision         string // fresh resource fence for a matching-bundle repair
 }
 
@@ -159,6 +160,36 @@ func declaredProject(c fleet.Config) string {
 		return ""
 	}
 	return *c.Project
+}
+
+// createFleetApp inserts the app the plan found missing and returns it with its
+// server identity. The insert itself decides who gets the slug: an app that
+// appeared after the plan is a conflict, never a target for this fleet's bundle.
+//
+// Server and transport failures are retried within opt.retries. After one of
+// those the slug may be taken by this run's own insert whose answer was lost;
+// that cannot be told apart from somebody else's app, so it is a conflict too.
+// failed lists every attempt that did not create the app.
+func createFleetApp(cfg *cliConfig, slug string, entry fleet.AppEntry, spec bundleBuildSpec, opt convergeOpts) (created *db.App, failed []attemptOutcome, err error) {
+	for attempt := 1; ; attempt++ {
+		created, err = createAppForDeploy(cfg, slug, entry.Visibility, declaredProject(entry.Config), spec.Availability, true, opt.runID)
+		if err == nil {
+			return created, failed, nil
+		}
+		var status *httpStatusError
+		if errors.As(err, &status) && status.Status == http.StatusConflict {
+			msg := "the plan found no such app, but creating it was refused: " + status.Error()
+			if len(failed) > 0 {
+				msg += "; an earlier create attempt of this run had no clear answer, so the app may be its own: check it, then apply again with --adopt"
+			}
+			err = &conflictError{slug: slug, msg: msg}
+		}
+		kind := ensureFailureKind(err)
+		failed = append(failed, attemptOutcome{Attempt: attempt, Kind: kind, Err: err.Error()})
+		if attempt > opt.retries || isConflictError(err) || !retryableDeployFailure(kind) {
+			return nil, failed, err
+		}
+	}
 }
 
 // deployWithRetry runs the per-app deploy up to 1+retries times and returns
@@ -562,9 +593,10 @@ func convergeAppFromSpec(cfg *cliConfig, d fleet.AppDiff, entry fleet.AppEntry, 
 		} else {
 			res.status = statusFailed
 		}
-		// A policy-bearing create may have lost the slug race. Record failure
-		// only after the create response has identified the app we inserted.
-		if opt.fleetState && !stateAlreadyRecorded && (d.Entitlements == nil || opt.expectedAppID != 0) {
+		// A create may have lost the slug to somebody else. Record failure only
+		// after the create response has identified the app this run inserted.
+		appKnown := opt.expectedAppID != 0 || (d.Entitlements == nil && d.Action != fleet.ActionCreate)
+		if opt.fleetState && !stateAlreadyRecorded && appKnown {
 			_ = recordAppFleetState(cfg, d.Slug, fleetConvergenceIncomplete, d.LocalDigest, declaredState, err.Error(), opt.runID, nil, opt.expectedAppID)
 			stateAlreadyRecorded = true
 		}
@@ -970,35 +1002,34 @@ func convergeAppFromSpec(cfg *cliConfig, d fleet.AppDiff, entry fleet.AppEntry, 
 		return done(statusDeleted)
 
 	case fleet.ActionCreate:
-		if d.Entitlements != nil {
-			created, err := createAppForDeploy(cfg, d.Slug, entry.Visibility, declaredProject(entry.Config), spec.Availability, true, opt.runID)
-			if err != nil {
-				var status *httpStatusError
-				if errors.As(err, &status) && status.Status == http.StatusConflict {
-					err = &conflictError{slug: d.Slug, msg: "app appeared after preflight; run fleet plan again"}
-				} else {
+		created, createFailures, err := createFleetApp(cfg, d.Slug, entry, spec, opt)
+		if err != nil {
+			res.attemptsDetail = createFailures
+			if isConflictError(err) {
+				if len(createFailures) > 1 {
+					// The app may be this run's own, from the attempt without an answer.
 					res.mutation = mutationUnknown
 				}
-				return fail(err, 1)
+				return fail(err, len(createFailures))
 			}
-			createdPolicyAppID = created.ID
-			opt.expectedAppID, spec.ExpectedAppID = created.ID, created.ID
-			res.mutation = mutationPartial
+			return failDeploy(err, len(createFailures), mutationUnknown)
 		}
-		promoted, attempts, committed, deployRuns, failed, err := deployWithRetry(
+		// Everything below is bound to the app this run inserted, so an app
+		// that takes over the slug in the meantime is left alone.
+		opt.expectedAppID, spec.ExpectedAppID = created.ID, created.ID
+		if d.Entitlements != nil {
+			createdPolicyAppID = created.ID
+		}
+		res.mutation = mutationPartial
+		promoted, attempts, _, deployRuns, failed, err := deployWithRetry(
 			cfg, d.Slug, spec, entry.Visibility, declaredProject(entry.Config), opt,
 			&resultWarningWriter{Writer: out, result: &res}, "", "",
 		)
 		res.attempts = attempts
-		res.attemptsDetail = failed
+		res.attemptsDetail = append(createFailures, failed...)
 		if err != nil {
-			state := mutationUnknown
-			if committed || createdPolicyAppID != 0 {
-				state = mutationPartial
-			}
-			return failDeploy(err, attempts, state)
+			return failDeploy(err, attempts, mutationPartial)
 		}
-		res.mutation = mutationPartial
 		promotedPolicyDigest = promoted
 		if ffErr := resolveDeployRuns(cfg, d.Slug, deployRuns, opt, &res, out); ffErr != nil {
 			return fail(ffErr, attempts)

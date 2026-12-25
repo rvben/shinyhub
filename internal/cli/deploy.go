@@ -1435,7 +1435,7 @@ type bundleSkippedPaths struct {
 }
 
 type bundleBuildSpec struct {
-	ExpectedAppID int64                    // identity fence for fleet uploads with an entitlement preview
+	ExpectedAppID int64                    // identity fence for an app this fleet run previewed or created
 	Entitlements  entitlementpolicy.Policy // app policy sent separately from the bundle
 	Availability  *string                  // initial fleet exposure, outside content/digest; existing apps use config PATCH
 	Manifest      []byte                   // optional resolved fleet environment manifest

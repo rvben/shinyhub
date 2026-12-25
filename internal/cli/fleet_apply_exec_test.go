@@ -1103,6 +1103,9 @@ func TestConvergeApp_ConflictRecordedNotRetried(t *testing.T) {
 func TestConvergeApp_FailedDeployAttachesLogTail(t *testing.T) {
 	const crashLine = "ModuleNotFoundError: No module named 'pandas'"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerCreate(w, r) {
+			return
+		}
 		switch {
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/deploy"):
 			w.WriteHeader(500)
@@ -1207,6 +1210,9 @@ func TestConvergeApp_CreateDeploysThenStampsMarker(t *testing.T) {
 	var deployed, stamped bool
 	var stampBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerCreate(w, r) {
+			return
+		}
 		switch {
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/deploy"):
 			deployed = true
@@ -1250,6 +1256,9 @@ func TestConvergeApp_CreateDeploysThenStampsMarker(t *testing.T) {
 
 func TestConvergeApp_CreateWithoutDeployRunRefFailsWarmPostcondition(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerCreate(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/deploy"):
 			// Even when the response omits deploy_run, waiting must evaluate the
@@ -1297,6 +1306,9 @@ deploy_trigger = "bundle_change"
 func TestConvergeApp_RestartsOnlyAfterWarmLevelPostconditionPasses(t *testing.T) {
 	var restartHits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerCreate(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/deploy"):
 			_, _ = io.WriteString(w, `{"status":"ok","manifest":{"schedules":[{"name":"warm","schedule_id":7,"deploy_run":{"run_id":9}}]}}`)
@@ -1350,6 +1362,9 @@ deploy_trigger = "bundle_change"
 func TestConvergeApp_RetriedSuccessRecordsFailedAttemptKind(t *testing.T) {
 	var deployHits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerCreate(w, r) {
+			return
+		}
 		switch {
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/deploy"):
 			if atomic.AddInt32(&deployHits, 1) == 1 {
@@ -1481,6 +1496,9 @@ func TestRetryableDeployFailure_RejectsDeterministicFailures(t *testing.T) {
 func TestConvergeApp_DeterministicDeployFailureIsNotRetried(t *testing.T) {
 	var deployHits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerCreate(w, r) {
+			return
+		}
 		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/deploy") {
 			atomic.AddInt32(&deployHits, 1)
 			w.WriteHeader(http.StatusInternalServerError)

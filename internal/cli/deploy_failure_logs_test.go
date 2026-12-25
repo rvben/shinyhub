@@ -42,6 +42,9 @@ func TestDeploymentFailureLogs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var uploads, lookups, reads atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if answerCreate(w, r) {
+					return
+				}
 				switch r.URL.Path {
 				case "/api/apps/demo":
 					if tc.name == "wait" && uploads.Load() != 0 {
@@ -116,6 +119,9 @@ func TestDeploymentFailureLogs(t *testing.T) {
 func TestDeploymentFailureLogsFleetRetry(t *testing.T) {
 	var uploads, reads atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerCreate(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/api/apps/demo":
 			fmt.Fprint(w, `{"app":{"status":"running"}}`)
@@ -169,6 +175,9 @@ func TestFleetFailureLogScope(t *testing.T) {
 			var uploads, lookups, reads, digestReads atomic.Int32
 			digestFailure := strings.HasPrefix(tc.name, "digest")
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if answerCreate(w, r) {
+					return
+				}
 				switch r.URL.Path {
 				case "/api/apps":
 					digestReads.Add(1)

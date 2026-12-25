@@ -4,11 +4,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 // fakeApp is the server's view of one app.
 type fakeApp struct {
+	ID            int64   `json:"id"`
 	Slug          string  `json:"slug"`
 	Name          string  `json:"name"`
 	Access        string  `json:"access"`
@@ -36,6 +39,7 @@ func (a *fakeApp) view() map[string]any {
 	for k, v := range a.settings {
 		m[k] = v
 	}
+	m["id"] = a.ID
 	m["slug"] = a.Slug
 	m["name"] = a.Name
 	m["access"] = a.Access
@@ -88,6 +92,7 @@ func (a *fakeApp) store(body map[string]any) {
 type fleetFakeServer struct {
 	mu         sync.Mutex
 	apps       map[string]*fakeApp
+	lastID     int64
 	preconds   bool
 	nextDigest string // digest a deploy will promote to
 	deploys    int
@@ -120,6 +125,9 @@ func (s *fleetFakeServer) httptest(t *testing.T) *cliConfig {
 }
 
 func (s *fleetFakeServer) precondFail(r *http.Request, a *fakeApp) bool {
+	if want := r.Header.Get("X-Shinyhub-If-App-Id"); want != "" && (a == nil || strconv.FormatInt(a.ID, 10) != want) {
+		return true
+	}
 	if !s.preconds {
 		return false
 	}
@@ -173,10 +181,16 @@ func (s *fleetFakeServer) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && r.URL.Path == "/api/apps":
 		var body struct{ Slug, Name, Access string }
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, ok := s.apps[body.Slug]; !ok {
-			s.apps[body.Slug] = &fakeApp{Slug: body.Slug, Name: body.Name, Access: body.Access, status: "running"}
+		if _, ok := s.apps[body.Slug]; ok {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"slug already taken"}`))
+			return
 		}
+		s.lastID++
+		created := &fakeApp{ID: s.lastID, Slug: body.Slug, Name: body.Name, Access: body.Access, status: "running"}
+		s.apps[body.Slug] = created
 		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(created.view())
 
 	case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/apps/"):
 		slug := strings.TrimPrefix(r.URL.Path, "/api/apps/")
@@ -271,6 +285,19 @@ func (s *fleetFakeServer) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func strp(s string) *string { return &s }
+
+// answerCreate answers POST /api/apps as the server does for a free slug, for
+// tests whose handler models a single app. It reports whether r was a create.
+func answerCreate(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost || r.URL.Path != "/api/apps" {
+		return false
+	}
+	var body struct{ Slug string }
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "slug": body.Slug})
+	return true
+}
 
 func writeCLIConfig(t *testing.T, fake *fleetFakeServer) string {
 	t.Helper()
@@ -632,5 +659,89 @@ func TestFleetApply_Acceptance_DegradedPruneRefusedExitsZero(t *testing.T) {
 	}
 	if !strings.Contains(out, "degraded") {
 		t.Fatalf("must explain the degraded refusal:\n%s", out)
+	}
+}
+
+// frontFake serves fake behind a hook, so a test can act between two requests
+// of one apply or answer one itself (hook returns true).
+func frontFake(t *testing.T, fake *fleetFakeServer, hook func(w http.ResponseWriter, r *http.Request) bool) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hook(w, r) {
+			fake.handle(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	fake.url = srv.URL
+}
+
+// An app that somebody else creates between the plan and the create is theirs:
+// the apply reports a conflict and leaves its bundle, owner and settings alone.
+func TestFleetApply_CreateLeavesAnAppThatAppearedMeanwhile(t *testing.T) {
+	for _, preconds := range []bool{true, false} {
+		t.Run(fmt.Sprintf("preconditions=%v", preconds), func(t *testing.T) {
+			fake := newFleetFake(preconds)
+			listed := false
+			frontFake(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				if r.URL.Path == "/api/apps" && r.Method == http.MethodGet {
+					listed = true
+				} else if listed && strings.HasPrefix(r.URL.Path, "/api/apps") && fake.apps["ops"] == nil {
+					fake.apps["ops"] = &fakeApp{ID: 99, Slug: "ops", Name: "Somebody else's app", Access: "private", ContentDigest: "sha256:THEIRS", status: "running"}
+				}
+				return false
+			})
+			out, err := applyManifest(t, fake, "fleet_id=\"eu\"\n\n[[app]]\nslug=\"ops\"\nsource=\"./src\"\nvisibility=\"shared\"\n")
+			app := fake.apps["ops"]
+			if app.ContentDigest != "sha256:THEIRS" || app.ManagedBy != nil || app.Access != "private" || fake.deploys != 0 {
+				t.Fatalf("the other app was changed: %+v (deploys %d)\n%s", app, fake.deploys, out)
+			}
+			if exitCode(err) != 5 {
+				t.Fatalf("exit = %d, want 5 (conflict)\n%s", exitCode(err), out)
+			}
+		})
+	}
+}
+
+// Every write after the create names the created app, so an app that takes over
+// the slug while the bundle is being prepared does not receive it.
+func TestFleetApply_CreateStaysWithTheAppItCreated(t *testing.T) {
+	fake := newFleetFake(false)
+	frontFake(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/ops/deploy") {
+			fake.mu.Lock()
+			fake.apps["ops"] = &fakeApp{ID: 99, Slug: "ops", Access: "private", ContentDigest: "sha256:THEIRS", status: "running"}
+			fake.mu.Unlock()
+		}
+		return false
+	})
+	out, err := applyManifest(t, fake, "fleet_id=\"eu\"\n\n[[app]]\nslug=\"ops\"\nsource=\"./src\"\n")
+	if app := fake.apps["ops"]; app.ContentDigest != "sha256:THEIRS" || app.ManagedBy != nil {
+		t.Fatalf("the other app was changed: %+v\n%s", app, out)
+	}
+	if exitCode(err) != 5 {
+		t.Fatalf("exit = %d, want 5 (conflict)\n%s", exitCode(err), out)
+	}
+}
+
+// A create the server failed is retried like a failed deploy is.
+func TestFleetApply_CreateIsRetriedAfterAServerError(t *testing.T) {
+	fake := newFleetFake(true)
+	creates := 0
+	frontFake(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/apps" {
+			return false
+		}
+		creates++
+		if creates == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	})
+	out, err := applyManifest(t, fake, "fleet_id=\"eu\"\n\n[[app]]\nslug=\"ops\"\nsource=\"./src\"\n", "--retries", "1")
+	if err != nil || creates != 2 || fake.deploys != 1 {
+		t.Fatalf("err=%v creates=%d deploys=%d, want one retry and one deploy\n%s", err, creates, fake.deploys, out)
 	}
 }

@@ -706,7 +706,7 @@ applicable code.
 | `2` | `plan --detailed-exitcode` only: changes are pending. |
 | `3` | Transport or auth error (could not reach the server / not logged in). |
 | `4` | Partial: at least one app failed after retries. |
-| `5` | Conflicts: at least one app was skipped on a precondition `409`. |
+| `5` | Conflicts: at least one app was skipped on a precondition `409`, or somebody else created an app with a planned slug after the plan was made. |
 
 Prune candidates that are skipped because `--prune` was not passed do not
 change the exit code; they are reported and the run is still `0`.

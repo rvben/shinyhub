@@ -60,6 +60,9 @@ func newRedeployFake(t *testing.T, app *fakeApp) (*redeployFake, *cliConfig) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if answerCreate(w, r) {
+			return
+		}
 		switch {
 		case r.Method == "POST" && r.URL.Path == base+"/deploy":
 			app.ContentDigest = "sha256:PROMOTED"
