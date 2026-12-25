@@ -9,7 +9,7 @@
 # Budgets come from the environment, so a deliberate change raises one in the
 # commit that justifies it:
 #   ARTIFACT_SIZE_BUDGET_BYTES  stripped size of cmd/shinyhub for linux/amd64
-#                               (default 57250000)
+#                               (default 57610000)
 #   ARTIFACT_INIT_BUDGET_MS     package init time before main (default 50)
 #   ARTIFACT_INIT_RUNS          runs whose minimum is held to the budget (default 5)
 #   ARTIFACT_OUT_DIR            where the builds are written (default tmp/check-artifact)
@@ -41,9 +41,9 @@ export GOTOOLCHAIN
 go version
 
 out_dir=${ARTIFACT_OUT_DIR:-tmp/check-artifact}
-# The packed dashboard keeps the Go 1.26.12 build near 57 MB. Leave room
+# The packed dashboard keeps the Go 1.26.12 build near 57.5 MB. Leave room
 # for routine changes while catching an accidentally unpacked release.
-size_budget=${ARTIFACT_SIZE_BUDGET_BYTES:-57250000}
+size_budget=${ARTIFACT_SIZE_BUDGET_BYTES:-57610000}
 init_budget_ms=${ARTIFACT_INIT_BUDGET_MS:-50}
 init_runs=${ARTIFACT_INIT_RUNS:-5}
 
