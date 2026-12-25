@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -694,5 +695,49 @@ func TestProxy_SpanMarks5xxAsError(t *testing.T) {
 	}
 	if a := attrMap(spans[0].Attributes()); a["http.response.status_code"] != "502" {
 		t.Fatalf("status attr = %q", a["http.response.status_code"])
+	}
+}
+
+// Anyone who may see an app may read its traces, and whoever knows a Shiny
+// session id can fetch that session's downloads, so no recorded path has one.
+// The recorded error is reduced as the exported one is.
+func TestProxy_TracesCarryNoSessionID(t *testing.T) {
+	const id, secret = "9f8e7d6c5b4a3928", "tok-s3cret"
+	for path, want := range map[string]string{
+		"/app/demo/session/" + id + "/download/report": "/session/{id}/download/report",
+		"/app/demo/nested/session/" + id + "/upload/x": "/nested/session/{id}/upload/x",
+		"/app/demo/session/" + id:                      "/session/{id}",
+		"/app/demo/session/a/session/" + id + "/x":     "/session/{id}/session/{id}/x",
+		"/app/demo/sessions/list":                      "/sessions/list",
+		"/app/demo/session/":                           "/session/",
+	} {
+		p := proxy.New()
+		p.SetPoolSize("demo", 1)
+		transportErr := errors.New("dial via https://svc:" + secret + "@gw.example/replica")
+		if err := p.RegisterReplica("demo", 0, "http://127.0.0.1:1", failingTransport{err: transportErr}, 0); err != nil {
+			t.Fatal(err)
+		}
+		buffer := tracing.NewBuffer(10, time.Hour)
+		p.SetTracing(config.TracingConfig{Enabled: true, SampleRatio: 1}, buffer)
+		rec := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(rec))
+		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+		p.SetSpanTracer(tp.Tracer("test"))
+
+		p.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+
+		recorded, exported := buffer.Snapshot("demo"), rec.Ended()
+		if len(recorded) != 1 || len(exported) != 1 {
+			t.Fatalf("%s: %d recorded and %d exported spans, want 1 each", path, len(recorded), len(exported))
+		}
+		if recorded[0].Path != want {
+			t.Errorf("%s: recorded path %q, want %q", path, recorded[0].Path, want)
+		}
+		if got := attrMap(exported[0].Attributes())["url.path"]; got != want {
+			t.Errorf("%s: exported path %q, want %q", path, got, want)
+		}
+		if !strings.Contains(recorded[0].Error, "dial via") || strings.Contains(recorded[0].Error, secret) {
+			t.Errorf("recorded error %q, want the failure without its credentials", recorded[0].Error)
+		}
 	}
 }

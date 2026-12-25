@@ -3734,8 +3734,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				path = trimmed
 			}
+			// Everyone who may see the app may read its traces, and an exported
+			// span leaves the hub, so neither carries a Shiny session id: with
+			// it, a session's downloads can be fetched by someone else.
+			path = maskSessionIDs(path)
 			if rec.proxyErr != nil {
-				spanErr = rec.proxyErr.Error()
+				// A replica transport error can quote a credentialed URL and run
+				// long.
+				spanErr = spanerr.Text(rec.proxyErr.Error())
 			}
 		}
 		// A sampled-out span is non-recording: attributes and status would be
@@ -3759,9 +3765,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			otelSpan.SetAttributes(attrs...)
 			if spanErr != "" || rec.status >= 500 {
-				// The exported copy is reduced by spanerr: a replica
-				// transport error can quote a credentialed URL and run long.
-				msg := spanerr.Text(spanErr)
+				msg := spanErr
 				if msg == "" {
 					msg = http.StatusText(rec.status)
 				}

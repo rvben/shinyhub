@@ -23,10 +23,9 @@ type tracesResponse struct {
 // each trace_id into the backend that holds the full trace tree.
 //
 // Auth matches /metrics: any caller authorized to view the app (owner, member,
-// admin/operator, or anyone if visibility is public) may read traces. We
-// deliberately do not require manage rights here — observability data is read-
-// only and surfaces the same paths that already appear in /logs and the access
-// log, both of which use the view-app auth boundary.
+// admin/operator, or anyone if visibility is public) may read traces. App logs
+// need manage rights, so a span must not carry what only the logs may show: the
+// proxy masks session ids in the path and reduces the error before recording.
 func (s *Server) handleTraces(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
 	app, _, ok := s.requireViewApp(w, r, slug)

@@ -394,7 +394,8 @@ holds at most `ring_buffer_size` spans per app.
 Each row shows:
 
 - **When** the request started
-- **Method / Path** (the path after stripping the `/app/<slug>` prefix)
+- **Method / Path** (the path after stripping the `/app/<slug>` prefix, with a
+  Shiny session ID shown as `{id}`: it identifies one visitor's live session)
 - **Status** (HTTP status from the backend)
 - **Duration** (ms)
 - **Replica** index that handled the request
@@ -419,7 +420,7 @@ can view the app):
       "app_slug": "my-app",
       "replica": 0,
       "method": "GET",
-      "path": "/session/abc/dataobj",
+      "path": "/session/{id}/dataobj",
       "status": 502,
       "duration_ms": 1843,
       "started_at": "2026-05-13T10:34:01Z",
@@ -450,7 +451,8 @@ no client is watching.
   and adopt an inbound `traceparent` as the parent.
 - **One span per `/app/<slug>/...` proxy request**, named `GET /app/{slug}`
   (method varies, route is always the pattern). Attributes: `http.request.method`,
-  `http.route`, `url.path` (the path after stripping the `/app/<slug>` prefix),
+  `http.route`, `url.path` (the path after stripping the `/app/<slug>` prefix,
+  with a Shiny session ID shown as `{id}`),
   `http.response.status_code`, `shinyhub.app.slug`, and, when known,
   `shinyhub.replica`, `shinyhub.deployment.id`, and `shinyhub.proxy.reject_reason`.
   It adopts an inbound `traceparent` as its parent and uses the same sampling
