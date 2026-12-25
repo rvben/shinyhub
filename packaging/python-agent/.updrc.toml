@@ -1,0 +1,3 @@
+# The declared shiny minimum is a support promise that CI tests at that
+# version. Raise it by hand, together with that job.
+ignore = ["shiny"]
