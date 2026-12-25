@@ -36,3 +36,19 @@ func TestPythonInstallDir_FallbackBundleLocal(t *testing.T) {
 		t.Fatalf("pythonInstallDir = %q, want %q", got, want)
 	}
 }
+
+// The build cache sits next to the versions that install from it, so it
+// outlives each of them and goes with the app. A project outside the server
+// layout has none.
+func TestBuildCacheDir(t *testing.T) {
+	want := filepath.Join("/abs/apps", "myapp", "build-cache")
+	if got := buildCacheDir(BundleDir("/abs/apps", "myapp", "v3")); got != want {
+		t.Errorf("buildCacheDir = %q, want %q", got, want)
+	}
+	if got := appBuildCacheDir("/abs/apps", "myapp"); got != want {
+		t.Errorf("appBuildCacheDir = %q, want %q", got, want)
+	}
+	if got := buildCacheDir("/home/dev/myproject"); got != "" {
+		t.Errorf("buildCacheDir outside the server layout = %q, want none", got)
+	}
+}

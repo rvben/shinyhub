@@ -73,6 +73,8 @@ Take a new backup with the real directories before relying on it.
   are restored as they were. On a host where that cache is missing, restore
   it at its original path or redeploy the application to rebuild its
   environment.
+- Each application's [build cache](isolation.md#build-cache). The next deploy
+  fills it again.
 - Data outside the control-plane host: the data directory of a
   [remote worker](recipes/remote-worker.md), and any durable backend you
   configured for a cloud tier.

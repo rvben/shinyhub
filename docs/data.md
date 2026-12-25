@@ -103,6 +103,9 @@ uploaded `.html` or `.svg` rendered inline would execute as the dashboard.
 `storage.app_quota_mb` caps the combined on-disk footprint of the app's deploy
 bundles (including retained versions and their runtime environments) plus its
 data dir. Allow headroom for retained versions and the next deployment. The
+app's [build cache](isolation.md#build-cache) counts too, but it never causes a
+refusal: ShinyHub drops it when a deployment or an upload needs the room. While a
+build is using the cache it stays, and is left out of the count. The
 check runs on every deployment upload and data `PUT` and is
 overwrite-aware: replacing a 100 MB file with a 50 MB one always succeeds. An
 empty file adds nothing and is accepted even when the app is over its quota.

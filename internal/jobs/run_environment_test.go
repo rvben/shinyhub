@@ -1,6 +1,7 @@
 package jobs_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/db"
+	"github.com/rvben/shinyhub/internal/jobs"
 	"github.com/rvben/shinyhub/internal/process"
 )
 
@@ -92,6 +94,74 @@ func cacheRuntime(t *testing.T, keepsNothing bool) *scriptedRuntime {
 		}
 		return "", process.ExitInfo{}, nil
 	}}
+}
+
+// seededRuntime answers like uv with the package index down: a setup succeeds
+// only offline, and only once the packages the app's builds fetched were
+// copied into the bundle's uv cache.
+func seededRuntime(t *testing.T, buildsHaveIt bool) (rt *scriptedRuntime, seeds *[]string) {
+	cached := false
+	seeds = new([]string)
+	jobs.SetSeedUVCache(t, func(_ context.Context, bundleDir string) bool {
+		*seeds = append(*seeds, bundleDir)
+		cached = buildsHaveIt
+		return buildsHaveIt
+	})
+	return &scriptedRuntime{answer: func(p process.StartParams) (string, process.ExitInfo, error) {
+		if isSetup(t, p) && !(cached && isOffline(p)) {
+			return "no package index\n", process.ExitInfo{Code: 1}, nil
+		}
+		return "", process.ExitInfo{}, nil
+	}}, seeds
+}
+
+// An environment whose packages the app's builds fetched is built from those,
+// without the package index, by a run and by a deploy's check of it.
+func TestEnvironmentIsBuiltFromThePackagesTheBuildsFetched(t *testing.T) {
+	t.Run("run", func(t *testing.T) {
+		rt, seeds := seededRuntime(t, true)
+		f := newProducerCheckFixture(t, rt, documentedProducer)
+		status, log, _ := runProducer(t, f)
+		if status != "succeeded" || strings.Contains(log, "no package index") {
+			t.Fatalf("status = %q, want a success without a failed attempt in the log:\n%s", status, log)
+		}
+		if got := commands(rt.calls); len(got) != 3 || got[0] != got[1] || !isOffline(rt.calls[2]) {
+			t.Errorf("commands = %q, want the offline setup twice and the command offline", got)
+		}
+		if !slices.Equal(*seeds, []string{f.bundleDir}) {
+			t.Errorf("seeded %q, want the run's bundle once", *seeds)
+		}
+	})
+	t.Run("check", func(t *testing.T) {
+		rt, seeds := seededRuntime(t, true)
+		f := newProducerCheckFixture(t, rt, documentedProducer)
+		result, err := f.check(t)
+		if err != nil || !result.Checked {
+			t.Fatalf("result = %+v err = %v, want checked", result, err)
+		}
+		if len(rt.calls) != 2 || !slices.Equal(*seeds, []string{f.bundleDir}) {
+			t.Errorf("commands = %q seeded = %q, want two offline attempts in the bundle", commands(rt.calls), *seeds)
+		}
+	})
+	t.Run("the builds lack it", func(t *testing.T) {
+		rt, _ := seededRuntime(t, false)
+		f := newProducerCheckFixture(t, rt, documentedProducer)
+		if _, err := f.check(t); err == nil {
+			t.Fatal("an environment nothing can build passed the check")
+		}
+		if got := commands(rt.calls); len(got) != 2 || !isOffline(rt.calls[0]) || isOffline(rt.calls[1]) {
+			t.Errorf("commands = %q, want one offline attempt, then the package index", got)
+		}
+	})
+	t.Run("container", func(t *testing.T) {
+		rt, seeds := seededRuntime(t, true)
+		rt.containerDeps = true
+		f := newProducerCheckFixture(t, rt, documentedProducer)
+		_, _ = f.check(t)
+		if len(*seeds) != 0 {
+			t.Errorf("seeded %q for a runtime that prepares dependencies in its container", *seeds)
+		}
+	})
 }
 
 // When the cache lacks the environment, the setup builds it through the

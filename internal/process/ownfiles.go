@@ -48,7 +48,7 @@ func SeparatePackageFiles(dir string) {
 	if s.done {
 		return
 	}
-	copied, err := separatePackageFiles(abs)
+	copied, err := separateFiles(abs, packageTrees...)
 	if err != nil {
 		slog.Warn("an app version may still share package files with other apps; redeploy the app to separate them",
 			"dir", abs, "err", err)
@@ -61,11 +61,21 @@ func SeparatePackageFiles(dir string) {
 	s.done = true
 }
 
-// separatePackageFiles does the work of SeparatePackageFiles and reports how
-// many files it copied. It carries on after a file it cannot copy, and returns
-// the first such error. The app can write to dir, so every access goes through
-// an os.Root, which a symlink cannot lead out of dir.
-func separatePackageFiles(dir string) (copied int, err error) {
+// SeparateFiles gives the version in dir its own copy of every file, package or
+// not, that is also linked from outside dir. Call it after a command that can
+// write outside dir and may have linked files from there, whatever the link
+// mode in its environment.
+func SeparateFiles(dir string) error {
+	_, err := separateFiles(dir, ".")
+	return err
+}
+
+// separateFiles gives the version in dir its own copy of each file in trees
+// that is also linked from outside them, and reports how many it copied. It
+// carries on after a file it cannot copy, and returns the first such error. The
+// app can write to dir, so every access goes through an os.Root, which a
+// symlink cannot lead out of dir.
+func separateFiles(dir string, trees ...string) (copied int, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return 0, err
@@ -80,7 +90,7 @@ func separatePackageFiles(dir string) (copied int, err error) {
 		links uint64
 	}
 	var linked []linkedFile
-	// The links of each file that are inside dir. uv links the files of .venv
+	// The links of each file that are inside trees. uv links the files of .venv
 	// to the version's own .uv-cache, which is no reason to copy them.
 	inside := map[fileID]uint64{}
 
@@ -90,7 +100,7 @@ func separatePackageFiles(dir string) (copied int, err error) {
 			firstErr = err
 		}
 	}
-	for _, tree := range packageTrees {
+	for _, tree := range trees {
 		if info, err := root.Lstat(tree); err != nil || !info.IsDir() {
 			if err != nil {
 				keep(err)

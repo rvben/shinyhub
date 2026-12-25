@@ -224,6 +224,53 @@ func TestActivationPreparation_BothBranches(t *testing.T) {
 	})
 }
 
+// TestOnlyAnUploadIsANewVersion: the build cache is writable to a deploy marked
+// NewVersion, so only a version whose app has not run yet may have the mark. A
+// restart that prepares its version has the same PrepareRequired as an upload,
+// and the app may have changed that version's files since.
+func TestOnlyAnUploadIsANewVersion(t *testing.T) {
+	h := newActivationHarness(t, "nv")
+	// prepared returns how the action ran its preparation. A deploy or rollback
+	// runs a separate activation after it.
+	prepared := func(action string) (newVersion bool) {
+		t.Helper()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		runs := 0
+		for _, p := range h.params {
+			if p.Preparation == deploy.PrepareRequired {
+				runs++
+				newVersion = newVersion || p.NewVersion
+			}
+		}
+		h.params = nil
+		if runs == 0 {
+			t.Fatalf("%s prepared nothing", action)
+		}
+		return newVersion
+	}
+	if isNew := prepared("first upload"); !isNew {
+		t.Error("first upload is not marked as a new version")
+	}
+	if rec := h.deploy("nv"); rec.Code != http.StatusOK {
+		t.Fatalf("second deploy returned %d: %s", rec.Code, rec.Body.String())
+	}
+	if isNew := prepared("second upload"); !isNew {
+		t.Error("second upload is not marked as a new version")
+	}
+	if _, err := h.store.DB().Exec(`UPDATE deployments SET prepared = 0`); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"restart", "rollback"} {
+		if rec := h.post("/api/apps/nv/" + action); rec.Code != http.StatusOK {
+			t.Fatalf("%s returned %d: %s", action, rec.Code, rec.Body.String())
+		}
+		if isNew := prepared(action); isNew {
+			t.Errorf("%s: a version whose app has run is marked as a new version", action)
+		}
+	}
+}
+
 func mustAppID(t *testing.T, store *db.Store, slug string) int64 {
 	t.Helper()
 	app, err := store.GetAppBySlug(slug)

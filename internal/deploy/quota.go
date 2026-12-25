@@ -20,10 +20,28 @@ const MiB = int64(1) << 20
 // CheckAppQuota returns the measured on-disk usage (in bytes) of
 // appsDir/slug + appDataDir/slug (excluding the data dir's UploadTempDir
 // subtree). If quotaMB > 0 and usage exceeds that limit, the returned error
-// wraps ErrQuotaExceeded with the measured and allowed byte counts.
+// wraps ErrQuotaExceeded with the measured and allowed byte counts. A build
+// cache that is what puts the app over the limit is dropped instead, or left out
+// of the usage while a build is using it.
 // quotaMB <= 0 disables the check and CheckAppQuota always returns a nil
 // error. An empty appDataDir skips the data-dir contribution.
 func CheckAppQuota(appsDir, appDataDir, slug string, quotaMB int) (int64, error) {
+	used, err := appFootprint(appsDir, appDataDir, slug)
+	if err != nil || quotaMB <= 0 {
+		return used, err
+	}
+	limit := int64(quotaMB) * MiB
+	if used > limit {
+		used -= ReclaimBuildCache(appsDir, slug, used-limit)
+	}
+	if used > limit {
+		return used, fmt.Errorf("%w: %d bytes used, %d bytes allowed", ErrQuotaExceeded, used, limit)
+	}
+	return used, nil
+}
+
+// appFootprint is the usage CheckAppQuota compares with the quota.
+func appFootprint(appsDir, appDataDir, slug string) (int64, error) {
 	used, err := DirSize(filepath.Join(appsDir, slug))
 	if err != nil {
 		return 0, fmt.Errorf("measure app size: %w", err)
@@ -34,13 +52,6 @@ func CheckAppQuota(appsDir, appDataDir, slug string, quotaMB int) (int64, error)
 			return 0, fmt.Errorf("measure app data size: %w", err)
 		}
 		used += dataUsed
-	}
-	if quotaMB <= 0 {
-		return used, nil
-	}
-	limit := int64(quotaMB) * MiB
-	if used > limit {
-		return used, fmt.Errorf("%w: %d bytes used, %d bytes allowed", ErrQuotaExceeded, used, limit)
 	}
 	return used, nil
 }

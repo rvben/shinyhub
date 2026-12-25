@@ -73,11 +73,12 @@ const producerCheckOutputLimit = 8 << 10
 // producer's launch planned and instrumented exactly as a run's (planLaunch,
 // instrumentCommand), and its `uv run` command replaced by one that runs a
 // no-op in the same environment (process.UVRunEnvironmentProbe). Like a run,
-// it tries that offline from uv's cache first and goes through the package
-// index only when the cache cannot serve it. The environment it builds, and
+// it tries that offline from uv's cache first (runOffline) and goes through the
+// package index only when the cache cannot serve it. The environment it builds, and
 // the uv cache it fills, are therefore the ones the producer's runs use,
-// which then need nothing from the package index (see buildRunEnvironment). It gets no app data dir, shared mounts, result
-// cache or publication locks: it starts no app code. It holds a slot of the
+// which then need nothing from the package index (see buildRunEnvironment). It
+// gets no app data dir, shared mounts, result cache or publication locks: it
+// starts no app code. It holds a slot of the
 // host's build gate and runs under the bundle's build budget.
 //
 // The returned error is a *ProducerEnvironmentError when the environment
@@ -147,10 +148,10 @@ func (m *Manager) CheckCandidateProducerEnvironment(ctx context.Context, sched *
 	var runErr error
 	if probe.OfflineArgv != nil {
 		params.Command = probe.OfflineArgv
-		info, runErr = plan.rt.RunOnce(runCtx, params, io.Discard)
+		info, runErr = runOffline(runCtx, plan.rt, params, nil)
 	}
 	out := &tailBuffer{limit: producerCheckOutputLimit}
-	if probe.OfflineArgv == nil || runCtx.Err() == nil && (runErr != nil || info.Signaled || info.Code != 0) {
+	if probe.OfflineArgv == nil || runCtx.Err() == nil && !environmentBuilt(info, runErr) {
 		params.Command = probe.Argv
 		info, runErr = plan.rt.RunOnce(runCtx, params, out)
 	}
@@ -160,7 +161,7 @@ func (m *Manager) CheckCandidateProducerEnvironment(ctx context.Context, sched *
 	case runCtx.Err() == context.DeadlineExceeded:
 		result.NotChecked = fmt.Sprintf("resolving the environment did not finish within the %s build budget", budget)
 		return result, nil
-	case runErr == nil && !info.Signaled && info.Code == 0:
+	case environmentBuilt(info, runErr):
 		result.Checked = true
 		return result, nil
 	}
@@ -186,6 +187,33 @@ func (m *Manager) CheckCandidateProducerEnvironment(ctx context.Context, sched *
 		kind:     kind,
 		err:      cause,
 	}
+}
+
+// seedUVCache is deploy.SeedUVCache; tests replace it.
+var seedUVCache = deploy.SeedUVCache
+
+// runOffline builds a uv environment with params.Command, which keeps uv off the
+// package index. A runtime that uses the uv cache in the bundle on this host
+// gets a second attempt with the packages the app's builds fetched
+// (seedUVCache). out holds the last attempt's output; nil discards it.
+func runOffline(ctx context.Context, rt process.Runtime, params process.StartParams, out *tailBuffer) (process.ExitInfo, error) {
+	attempt := func() (process.ExitInfo, error) {
+		if out == nil {
+			return rt.RunOnce(ctx, params, io.Discard)
+		}
+		out.reset()
+		return rt.RunOnce(ctx, params, out)
+	}
+	info, err := attempt()
+	if environmentBuilt(info, err) || !rt.HostPreparesDeps() || !seedUVCache(ctx, params.Dir) {
+		return info, err
+	}
+	return attempt()
+}
+
+// environmentBuilt reports whether an environment setup run succeeded.
+func environmentBuilt(info process.ExitInfo, err error) bool {
+	return err == nil && !info.Signaled && info.Code == 0
 }
 
 // producerFailureKind classifies the output of a uv that ran and failed. An
@@ -237,6 +265,12 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 		t.cut = true
 	}
 	return len(p), nil
+}
+
+func (t *tailBuffer) reset() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf, t.cut = nil, false
 }
 
 func (t *tailBuffer) String() string {

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/rvben/shinyhub/internal/api"
 	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/config"
@@ -23,6 +25,7 @@ import (
 	"github.com/rvben/shinyhub/internal/deploy"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/proxy"
+	"github.com/rvben/shinyhub/internal/storage"
 )
 
 // newDataTestServer wires a Server with a custom appsDir, appDataDir, and
@@ -232,6 +235,81 @@ func TestDataPut_QuotaOverwriteAware(t *testing.T) {
 	// Overwrite a.bin with 50 KiB → (900-900)+50=50 KiB → should succeed.
 	if code := send(t, "a.bin", 50*KiB); code != http.StatusOK {
 		t.Fatalf("overwrite a.bin (50 KiB): expected 200, got %d", code)
+	}
+}
+
+// The packages an app's builds cached give way to an upload that needs their
+// room, but not to one that would be refused anyway.
+func TestDataPut_BuildCacheGivesWay(t *testing.T) {
+	appsDir, dataDir := t.TempDir(), t.TempDir()
+	srv, store := newDataTestServer(t, appsDir, dataDir, 1) // 1 MiB cap
+	_, token := seedOwnerAndApp(t, store, "owner", "demo")
+	cached := filepath.Join(appsDir, "demo", storage.BuildCacheDirName, "uv", "pkg.so")
+	if err := os.MkdirAll(filepath.Dir(cached), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cached, make([]byte, 900<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	send := func(rel string, size int) int {
+		rr := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rr, dataPutReq(t, "demo", rel, make([]byte, size), token))
+		return rr.Code
+	}
+
+	if code := send("huge.bin", 2<<20); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("2 MiB into a 1 MiB quota: got %d, want 413", code)
+	}
+	if _, err := os.Stat(cached); err != nil {
+		t.Fatalf("build cache dropped for an upload that could not fit: %v", err)
+	}
+	if code := send("a.bin", 900<<10); code != http.StatusOK {
+		t.Fatalf("an upload that fits without the build cache: got %d, want 200", code)
+	}
+	if _, err := os.Stat(cached); !os.IsNotExist(err) {
+		t.Fatalf("build cache still there: %v", err)
+	}
+	if code := send("b.bin", 900<<10); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("over quota with nothing left to drop: got %d, want 413", code)
+	}
+}
+
+// A build that is using the cache keeps it from being dropped. That must not
+// refuse an upload that fits without the cache either.
+func TestDataPut_BuildCacheInUseIsNotCounted(t *testing.T) {
+	appsDir, dataDir := t.TempDir(), t.TempDir()
+	srv, store := newDataTestServer(t, appsDir, dataDir, 1) // 1 MiB cap
+	_, token := seedOwnerAndApp(t, store, "owner", "demo")
+	cached := filepath.Join(appsDir, "demo", storage.BuildCacheDirName, "uv", "pkg.so")
+	if err := os.MkdirAll(filepath.Dir(cached), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cached, make([]byte, 900<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// What a build step holds while it runs.
+	lock, err := os.Create(filepath.Join(appsDir, "demo", storage.BuildCacheDirName, ".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	send := func(rel string, size int) int {
+		rr := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rr, dataPutReq(t, "demo", rel, make([]byte, size), token))
+		return rr.Code
+	}
+
+	if code := send("a.bin", 900<<10); code != http.StatusOK {
+		t.Fatalf("an upload that fits without the build cache: got %d, want 200", code)
+	}
+	if _, err := os.Stat(cached); err != nil {
+		t.Fatalf("build cache dropped from under a build: %v", err)
+	}
+	if code := send("b.bin", 900<<10); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("over quota without the build cache: got %d, want 413", code)
 	}
 }
 

@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/rvben/shinyhub/internal/sandbox"
 )
 
 // findEnv returns the value of name in env ("NAME=value" entries), or "".
@@ -39,7 +37,7 @@ func TestBuildConfinement_PerAppPythonDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	spec, env := buildConfinement(buildDir)
+	spec, env := buildConfinement(buildDir, nil, nil)
 
 	pyDir := filepath.Join(appRoot, "uv-python")
 	if got := findEnv(env, "UV_PYTHON_INSTALL_DIR"); got != pyDir {
@@ -74,7 +72,7 @@ func TestBuildConfinement_OperatorOverride(t *testing.T) {
 	t.Setenv("UV_PYTHON_INSTALL_DIR", shared)
 
 	buildDir := t.TempDir()
-	spec, env := buildConfinement(buildDir)
+	spec, env := buildConfinement(buildDir, nil, nil)
 
 	if got := findEnv(env, "UV_PYTHON_INSTALL_DIR"); got != shared {
 		t.Errorf("UV_PYTHON_INSTALL_DIR = %q, want operator override %q", got, shared)
@@ -174,7 +172,7 @@ func TestRequirementsAppBuildsOnlyThroughTheConfinedRunner(t *testing.T) {
 // A build or post-deploy hook in a version that an earlier release installed
 // must not start with package files the version shares with other apps.
 func TestSandboxedCommand_SeparatesPackageFiles(t *testing.T) {
-	if !sandbox.Supported() {
+	if !buildSandboxApplies() {
 		t.Skip("no build sandbox on this platform")
 	}
 	t.Setenv("UV_PYTHON_INSTALL_DIR", "")
@@ -193,7 +191,7 @@ func TestSandboxedCommand_SeparatesPackageFiles(t *testing.T) {
 	if err := os.Link(shared, pkg); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := sandboxedCommand(dir, []string{"sh", "-c", "true"}); err != nil {
+	if _, _, _, err := sandboxedCommand(dir, []string{"sh", "-c", "true"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	a, errA := os.Stat(shared)

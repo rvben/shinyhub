@@ -3413,6 +3413,7 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		ContentDigest:         digest,
 		DeploymentID:          pendingDep.ID,
 		AppVersion:            version,
+		NewVersion:            true,
 		GenerationScoped:      generationHandoff,
 		GroupedHandoff:        groupedHandoff,
 		LaunchReservationHeld: false,
@@ -3597,6 +3598,10 @@ func (s *Server) handleDeployApp(w http.ResponseWriter, r *http.Request) {
 		if stopped {
 			rejected = pendingDep
 		}
+	}
+	var noRoom *activation.CapacityError
+	if !errors.As(err, &noRoom) {
+		deploy.NoteDeployOutcome(bundleDir, err)
 	}
 	committing := err == nil
 	if committing {

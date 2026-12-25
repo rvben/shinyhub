@@ -58,7 +58,7 @@ func rTestBundle(t *testing.T, files map[string]string) string {
 // evaluated after activation had already built the mode 0555 tree that later
 // made the app undeletable.
 func TestBuildConfinement_DisablesTheRenvSandbox(t *testing.T) {
-	_, env := buildConfinement(t.TempDir())
+	_, env := buildConfinement(t.TempDir(), nil, nil)
 	if got := findEnv(env, "RENV_CONFIG_SANDBOX_ENABLED"); got != "FALSE" {
 		t.Fatalf("RENV_CONFIG_SANDBOX_ENABLED = %q, want FALSE (env = %q)", got, env)
 	}

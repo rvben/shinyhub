@@ -252,18 +252,25 @@ func buildPythonOverlay(ctx context.Context, bundleDir string, packages, appEnv 
 	defer buildRoot.Close()
 	stage, stageName := buildDir, buildName
 	if !isolated {
-		// The overlay only needs to write to staging. Resolve uv configuration
-		// from the original working directory with the base environment read-only.
+		// The overlay only needs to write to staging, and its uv steps to the
+		// app's build cache if they may use it. Resolve uv configuration from the
+		// original working directory with the base environment read-only.
+		cache := stepBuildCache(ctx)
 		run = func(ctx context.Context, dir string, argv, env []string) ([]byte, error) {
+			uvCache, writable := filepath.Join(buildDir, "cache"), []string{buildDir}
+			if cache != nil && argv[0] == "uv" {
+				uvCache = cache.uv
+				writable = append(writable, cache.uv)
+			}
 			env = append(append([]string(nil), env...),
-				"UV_CACHE_DIR="+filepath.Join(buildDir, "cache"),
+				"UV_CACHE_DIR="+uvCache,
 				"XDG_CACHE_HOME="+filepath.Join(buildDir, "cache"),
 				"CARGO_HOME="+filepath.Join(buildDir, "cargo"))
 			return runSandboxedBuildStepWith(ctx, dir, argv, env, func(string) (sandbox.Spec, []string) {
-				return sandbox.ComputeSpec(sandboxBuildLevel, buildDir), nil
+				return sandbox.ComputeSpec(sandboxBuildLevel, writable...), nil
 			})
 		}
-		// Publish only the venv. Resolver caches belong to the staging tree.
+		// Publish only the venv, not the caches in the staging tree.
 		stage, stageName = filepath.Join(stage, "environment"), filepath.Join(buildName, "environment")
 		if err := buildRoot.Mkdir("environment", 0o700); err != nil {
 			return err

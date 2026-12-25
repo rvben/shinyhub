@@ -27,6 +27,11 @@ var ErrSlugInUse = errors.New("slug already has on-disk state")
 // the sweep that must skip it, so the writers and the reader cannot drift.
 const LockDirName = ".shinyhub-locks"
 
+// BuildCacheDirName is the directory in an app's code dir that keeps the
+// packages its dependency builds fetched. Everything in it can be rebuilt, so a
+// backup leaves it out.
+const BuildCacheDirName = "build-cache"
+
 // RequireFreeSlug returns ErrSlugInUse (wrapped with the offending path) if
 // either the per-app code dir or per-app data dir already exists for slug.
 // Callers must invoke this before creating the DB row so a partial-failure

@@ -1,6 +1,9 @@
 package jobs
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // RunSpanCount reports how many schedule.run spans are still open, reading the
 // manager's real per-run map so leak checks observe production state.
@@ -26,4 +29,12 @@ func SetManualAdmissionBudget(t interface{ Cleanup(func()) }, d time.Duration) {
 	previous := manualAdmissionBudget
 	manualAdmissionBudget = d
 	t.Cleanup(func() { manualAdmissionBudget = previous })
+}
+
+// SetSeedUVCache replaces how the packages the app's builds fetched reach a
+// bundle's uv cache for the duration of a test.
+func SetSeedUVCache(t interface{ Cleanup(func()) }, seed func(ctx context.Context, bundleDir string) bool) {
+	previous := seedUVCache
+	seedUVCache = seed
+	t.Cleanup(func() { seedUVCache = previous })
 }

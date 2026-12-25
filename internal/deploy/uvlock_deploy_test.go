@@ -2,8 +2,11 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/deployevent"
@@ -59,6 +62,44 @@ func TestSandboxedPythonSync_InstallsShippedLockFrozen(t *testing.T) {
 	}
 	if want := []string{"uv", "sync", "--frozen"}; !reflect.DeepEqual(*argv, want) {
 		t.Errorf("argv = %q, want %q", *argv, want)
+	}
+}
+
+// Without a lock the sync asks the index again when it uses the build cache,
+// unless uv has none to ask.
+func TestSandboxedPythonSync_RefreshesWithoutALock(t *testing.T) {
+	const refresh = "uv sync --refresh"
+	for _, tc := range []struct {
+		name, output string
+		want         []string
+	}{
+		{"online", "", []string{refresh}},
+		{"offline project, uv 0.13", "error: the argument 'offline' (workspace configuration) cannot be used with '--refresh'", []string{refresh, "uv sync"}},
+		{"offline project, uv 0.14", "error: the argument `offline` (workspace configuration) cannot be used with `--refresh`", []string{refresh, "uv sync"}},
+		{"offline environment", "error: the argument `UV_OFFLINE` (environment variable) cannot be used with `--refresh`", []string{refresh, "uv sync"}},
+		{"another failure", "error: Failed to fetch: the network is offline", []string{refresh}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "pyproject.toml", lockedPyproject)
+			var ran []string
+			prev := buildStepRunner
+			buildStepRunner = func(_ context.Context, _ string, argv, _ []string) ([]byte, error) {
+				ran = append(ran, strings.Join(argv, " "))
+				if tc.output != "" && len(ran) == 1 {
+					return []byte(tc.output), errors.New("exit status 2")
+				}
+				return nil, nil
+			}
+			defer func() { buildStepRunner = prev }()
+			err := sandboxedPythonSync(withBuildCache(context.Background(), &buildCache{}), dir, nil)
+			if !slices.Equal(ran, tc.want) {
+				t.Errorf("ran %q, want %q", ran, tc.want)
+			}
+			if failed := tc.output != "" && len(tc.want) == 1; (err != nil) != failed {
+				t.Errorf("err = %v, want failure %v", err, failed)
+			}
+		})
 	}
 }
 

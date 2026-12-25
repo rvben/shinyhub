@@ -184,14 +184,14 @@ func writeDurableState(cfg *config.Config, tw *tar.Writer, version string, paths
 	} else if missing > 0 {
 		return fmt.Errorf("database snapshot %s lost %d bytes while it was archived", snapPath, missing)
 	}
-	if err := addTree(tw, cfg.Storage.AppsDir, appsPrefix, paths.apps); err != nil {
+	if err := addTree(tw, cfg.Storage.AppsDir, appsPrefix, paths.apps, isBuildCache); err != nil {
 		return err
 	}
 	// The apps-tree walk is done, so the fence's job is done too: release it
 	// before the (potentially much larger) app-data walk instead of holding it
 	// for the rest of the archive, since nothing prunes app-data.
 	release()
-	return addTree(tw, cfg.Storage.AppDataDir, appDataPrefix, paths.data)
+	return addTree(tw, cfg.Storage.AppDataDir, appDataPrefix, paths.data, nil)
 }
 
 // Create writes a consistent backup archive of all durable state to outPath.
@@ -1041,7 +1041,9 @@ func (zeros) Read(p []byte) (int, error) {
 // the tree at any component, not only the last one, so the walk holds every
 // directory open as an *os.Root and reaches each entry by its single name in
 // the directory that listed it.
-func addTree(tw *tar.Writer, root, prefix string, original os.FileInfo) error {
+//
+// skip, when not nil, names the entries to leave out, by their path below root.
+func addTree(tw *tar.Writer, root, prefix string, original os.FileInfo, skip func(rel string) bool) error {
 	checkRoot := func(fi os.FileInfo) error {
 		if !fi.IsDir() || (original != nil && !os.SameFile(original, fi)) {
 			return fmt.Errorf("storage root %q changed during backup", root)
@@ -1065,7 +1067,7 @@ func addTree(tw *tar.Writer, root, prefix string, original os.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	w := treeWriter{tw: tw, root: root, prefix: prefix}
+	w := treeWriter{tw: tw, root: root, prefix: prefix, skip: skip}
 	err = w.addDir(dir, ".")
 	_ = dir.Close()
 	if err != nil || original == nil {
@@ -1076,6 +1078,13 @@ func addTree(tw *tar.Writer, root, prefix string, original os.FileInfo) error {
 		return err
 	}
 	return checkRoot(fi)
+}
+
+// isBuildCache reports whether rel, a path below the apps dir, is an app's
+// build cache: the packages its next dependency build can fetch again.
+func isBuildCache(rel string) bool {
+	slug, name := filepath.Split(rel)
+	return name == storage.BuildCacheDirName && slug != "" && filepath.Base(slug) == filepath.Clean(slug)
 }
 
 // errReplaced reports a directory that was replaced by something else after
@@ -1106,6 +1115,7 @@ type treeWriter struct {
 	tw     *tar.Writer
 	root   string
 	prefix string
+	skip   func(rel string) bool
 }
 
 // addDir archives the entries of dir, found at rel below the root, in lexical
@@ -1122,6 +1132,9 @@ func (w treeWriter) addDir(dir *os.Root, rel string) error {
 	}
 	slices.Sort(names)
 	for _, name := range names {
+		if w.skip != nil && w.skip(filepath.Join(rel, name)) {
+			continue
+		}
 		err := w.addEntry(dir, d, filepath.Join(rel, name), name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

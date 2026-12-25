@@ -348,8 +348,13 @@ func (s *Server) handleDataPut(w http.ResponseWriter, r *http.Request) {
 			existingDestSize = fi.Size()
 		}
 
-		if err := data.QuotaCheck(used, existingDestSize, r.ContentLength, quotaBytes); err != nil {
-			var qe *data.QuotaError
+		err = data.QuotaCheck(used, existingDestSize, r.ContentLength, quotaBytes)
+		var qe *data.QuotaError
+		if errors.As(err, &qe) {
+			used -= deploy.ReclaimBuildCache(s.cfg.Storage.AppsDir, slug, qe.WouldBeBytes-qe.QuotaBytes)
+			err = data.QuotaCheck(used, existingDestSize, r.ContentLength, quotaBytes)
+		}
+		if err != nil {
 			if errors.As(err, &qe) {
 				writeJSON(w, http.StatusRequestEntityTooLarge, qe)
 				return

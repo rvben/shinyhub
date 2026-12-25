@@ -3,8 +3,10 @@ package backup_test
 import (
 	"archive/tar"
 	"compress/gzip"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,6 +108,48 @@ func TestRoundTrip(t *testing.T) {
 	got, err = os.ReadFile(filepath.Join(dst.Storage.AppDataDir, "demo", "state.csv"))
 	if err != nil || string(got) != "a,b\n1,2\n" {
 		t.Errorf("restored state.csv = %q, err=%v", got, err)
+	}
+}
+
+// An app's build cache can be rebuilt and is left out of a backup. Anything
+// else that happens to have its name is the app's own and is kept.
+func TestCreateLeavesOutTheBuildCache(t *testing.T) {
+	dbtest.SkipIfPostgres(t)
+	src := mkCfg(t)
+	seed(t, src)
+	name := storage.BuildCacheDirName
+	cached := filepath.Join("demo", name, "uv", "pkg.py")
+	kept := map[string]string{
+		"app dir named like it": filepath.Join(src.Storage.AppsDir, name, "app.R"),
+		"bundle dir":            filepath.Join(src.Storage.AppsDir, "demo", "versions", "v1", name, "data.csv"),
+		"app data":              filepath.Join(src.Storage.AppDataDir, "demo", name, "data.csv"),
+	}
+	for _, path := range append(slices.Collect(maps.Values(kept)), filepath.Join(src.Storage.AppsDir, cached)) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	archive := filepath.Join(t.TempDir(), "snap.tar.gz")
+	if err := backup.Create(src, "v1.2.3", archive); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	dst := mkCfg(t)
+	if _, err := backup.Restore(dst, archive); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst.Storage.AppsDir, "demo", name)); !os.IsNotExist(err) {
+		t.Errorf("the build cache was backed up: %v", err)
+	}
+	for what, path := range kept {
+		restored := strings.Replace(strings.Replace(path, src.Storage.AppsDir, dst.Storage.AppsDir, 1),
+			src.Storage.AppDataDir, dst.Storage.AppDataDir, 1)
+		if _, err := os.Stat(restored); err != nil {
+			t.Errorf("%s is missing from the backup: %v", what, err)
+		}
 	}
 }
 

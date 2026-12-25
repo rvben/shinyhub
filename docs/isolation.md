@@ -113,8 +113,9 @@ same `standard` confinement as the app process - independent of the isolation
 dial. Their writable set is:
 
 - the version's bundle directory (where `.venv` and the redirected
-  `UV_CACHE_DIR` / `XDG_CACHE_HOME` / `RENV_PATHS_ROOT` caches live),
-- the app's managed-Python store (below),
+  `XDG_CACHE_HOME` / `RENV_PATHS_ROOT` caches live),
+- the app's managed-Python store and, while a new version is deployed, its build
+  cache (`UV_CACHE_DIR` and `RENV_PATHS_CACHE`); both are described below,
 - `/tmp` and `/dev`.
 
 Their environment is the same allow-listed subset of the service environment
@@ -131,6 +132,49 @@ private index normally.
 Builds are also bounded in number: at most `runtime.max_concurrent_builds`
 run on the host at once and the rest queue for a slot (see
 [Scaling](scaling.md#runtime-level-defaults)).
+
+### Build cache
+
+A redeploy installs the packages that earlier versions of the app already
+downloaded or compiled from `<apps_dir>/<slug>/build-cache`, a sibling of the
+app's `versions/` directory. This matters most for R, where a package without a
+binary build can take minutes to compile. It holds uv's package cache and renv's
+cache of installed packages. Only the dependency build and post-deploy hooks of a
+newly uploaded version can write them; under `standard` isolation the running app
+and its scheduled jobs cannot.
+
+Installed packages are copied out of the cache, never linked. An app cannot
+change a cached package through its own files, and a version keeps working when
+the cache is gone.
+
+The first deploy of an app has nothing cached, so it downloads its packages, also
+those that other apps on the host have. For an R app, keep the host's renv at
+1.2.0 or newer: it downloads all packages together and installs several at once,
+where an older one takes them one at a time. A bundle that activates renv itself
+runs the renv version in its own `renv/activate.R` instead.
+
+An app with its own `command` builds its environment as it starts, and a
+scheduled job can need packages that the app does not. Both use the uv cache in
+the version's directory. ShinyHub copies uv's part of the build cache there: for
+such an app after its post-deploy hooks, for a job when it lacks a package.
+
+A version whose app has run is sometimes built again, for example on a rollback
+or a start after its environment was deleted. The app may have changed the files
+of that version, so this build cannot write the build cache either. If the
+environment is missing, ShinyHub first copies the cached packages into the
+version's directory.
+
+The cache is deliberately per app, for the same reason as the interpreter store
+below. It needs no upkeep. ShinyHub drops it after two failed deploys in a row,
+when it is over 512 MB and more than three times the size of the packages the
+active version has installed, and when the app would otherwise exceed its
+[disk quota](data.md#quota). The next deploy fills it again. To drop it by hand,
+delete the directory while no deploy of the app is running.
+
+It is used on Linux hosts with the native runtime. With [native app
+users](native-user-isolation.md), builds run as the app's user and use its own
+cache directory instead. An `RENV_PATHS_CACHE` in the service environment or in the
+app's own variables replaces the renv part.
 
 ### Managed Python interpreters
 

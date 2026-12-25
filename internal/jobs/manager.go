@@ -2325,8 +2325,8 @@ func (m *Manager) pruneCacheAfterRun(app *db.App) {
 }
 
 // buildRunEnvironment builds the uv environment of a run's `uv run` command
-// before the command starts: from uv's cache alone first, and through the
-// package index only when the cache lacks something, so a run whose
+// before the command starts: from uv's cache alone first (runOffline), and
+// through the package index only when the cache lacks something, so a run whose
 // environment the deploy already built does not depend on the index being
 // up. The setup runs as the command would, but with no app data, shared
 // mounts, result cache or publication locks: it starts no app code and can
@@ -2340,28 +2340,21 @@ func (m *Manager) buildRunEnvironment(ctx context.Context, rt process.Runtime, p
 	setup.AppDataPath, setup.SharedMounts, setup.LifetimeFiles = "", nil, nil
 	setup.AppCachePath, setup.AppCacheMaxMB = "", 0
 	setup.EnvironmentOnly = true
-	built := func(info process.ExitInfo, err error) bool {
-		return err == nil && !info.Signaled && info.Code == 0
-	}
 
 	// The offline attempt's output matters only when it is the last one.
 	offlineOut := &tailBuffer{limit: producerCheckOutputLimit}
 	online := !slices.Equal(probe.OfflineArgv, probe.Argv)
 	setup.Command = probe.OfflineArgv
-	var offlineLog io.Writer = log
-	if online {
-		offlineLog = offlineOut
-	}
-	info, err := rt.RunOnce(ctx, setup, offlineLog)
-	if built(info, err) {
+	info, err := runOffline(ctx, rt, setup, offlineOut)
+	if environmentBuilt(info, err) {
 		return probe.OfflineCommand, ""
 	}
 	if online && ctx.Err() == nil {
 		fmt.Fprintln(log, "shinyhub: the uv cache does not hold this command's environment; building it through the package index")
 		setup.Command = probe.Argv
-		if info, err = rt.RunOnce(ctx, setup, log); built(info, err) {
+		if info, err = rt.RunOnce(ctx, setup, log); environmentBuilt(info, err) {
 			setup.Command = probe.OfflineArgv
-			if info, err = rt.RunOnce(ctx, setup, io.Discard); built(info, err) {
+			if info, err = rt.RunOnce(ctx, setup, io.Discard); environmentBuilt(info, err) {
 				return probe.OfflineCommand, ""
 			}
 			if ctx.Err() == nil {
@@ -2369,7 +2362,7 @@ func (m *Manager) buildRunEnvironment(ctx context.Context, rt process.Runtime, p
 				return params.Command, ""
 			}
 		}
-	} else if online {
+	} else {
 		_, _ = io.WriteString(log, offlineOut.String())
 	}
 	if err != nil {

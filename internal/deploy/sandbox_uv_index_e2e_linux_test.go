@@ -20,18 +20,19 @@ import (
 )
 
 // probeWheel builds a minimal pure-Python wheel for the package
-// "provision-probe" 0.0.1 entirely in Go (a wheel is a zip with dist-info
-// metadata; no Python toolchain is needed to produce one). The package name
-// is unique to this repo, so it can never resolve from a public index - if
-// it installs, it came from the test's own index.
-func probeWheel(t *testing.T) []byte {
+// "provision-probe" entirely in Go (a wheel is a zip with dist-info metadata;
+// no Python toolchain is needed to produce one). The package name is unique to
+// this repo, so it can never resolve from a public index - if it installs, it
+// came from the test's own index.
+func probeWheel(t *testing.T, version string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
+	info := "provision_probe-" + version + ".dist-info/"
 	files := []struct{ name, body string }{
 		{"provision_probe/__init__.py", "MARKER = \"shinyhub-provision-probe\"\n"},
-		{"provision_probe-0.0.1.dist-info/METADATA", "Metadata-Version: 2.1\nName: provision-probe\nVersion: 0.0.1\n"},
-		{"provision_probe-0.0.1.dist-info/WHEEL", "Wheel-Version: 1.0\nGenerator: shinyhub-e2e\nRoot-Is-Purelib: true\nTag: py3-none-any\n"},
+		{info + "METADATA", "Metadata-Version: 2.1\nName: provision-probe\nVersion: " + version + "\n"},
+		{info + "WHEEL", "Wheel-Version: 1.0\nGenerator: shinyhub-e2e\nRoot-Is-Purelib: true\nTag: py3-none-any\n"},
 	}
 	record := ""
 	for _, f := range files {
@@ -44,8 +45,8 @@ func probeWheel(t *testing.T) []byte {
 		}
 		record += f.name + ",,\n"
 	}
-	record += "provision_probe-0.0.1.dist-info/RECORD,,\n"
-	w, err := zw.Create("provision_probe-0.0.1.dist-info/RECORD")
+	record += info + "RECORD,,\n"
+	w, err := zw.Create(info + "RECORD")
 	if err != nil {
 		t.Fatalf("wheel zip create RECORD: %v", err)
 	}
@@ -65,7 +66,7 @@ func probeWheel(t *testing.T) []byte {
 // reads as "not in this index").
 func startProbeIndex(t *testing.T) (probe, empty string) {
 	t.Helper()
-	wheel := probeWheel(t)
+	wheel := probeWheel(t, "0.0.1")
 	const wheelName = "provision_probe-0.0.1-py3-none-any.whl"
 	mux := http.NewServeMux()
 	mux.HandleFunc("/simple/provision-probe/", func(w http.ResponseWriter, _ *http.Request) {

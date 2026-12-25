@@ -95,16 +95,18 @@ const sandboxBuildLevel = sandbox.LevelStandard
 // Without a sandbox backend (every non-Linux platform) it returns argv
 // unchanged with a policy that restricts nothing, so the build/hook still runs,
 // unsandboxed, rather than failing outright.
-func sandboxedCommand(dir string, argv []string) (resolved, extraEnv []string, spec sandbox.Spec, err error) {
-	return sandboxedCommandFor(dir, argv, buildConfinement)
+//
+// cache is the build cache the step uses (stepBuildCache), which stays writable
+// for it, and appEnv the app's own environment (see buildConfinement).
+func sandboxedCommand(dir string, argv []string, cache *buildCache, appEnv []string) (resolved, extraEnv []string, spec sandbox.Spec, err error) {
+	return sandboxedCommandFor(dir, argv, func(absDir string) (sandbox.Spec, []string) {
+		return buildConfinement(absDir, cache, appEnv)
+	})
 }
 
 func sandboxedCommandFor(dir string, argv []string, confinement func(string) (sandbox.Spec, []string)) (resolved, extraEnv []string, spec sandbox.Spec, err error) {
 	none := sandbox.Spec{Level: sandbox.LevelOff}
-	if process.HostUserIsolationEnabled() {
-		return argv, nil, none, nil
-	}
-	if !sandbox.Supported() {
+	if !buildSandboxApplies() {
 		return argv, nil, none, nil
 	}
 	if len(argv) == 0 {
@@ -144,8 +146,11 @@ func confine(cmd *exec.Cmd, spec sandbox.Spec) (release func(), err error) {
 // parent is not writable inside the sandbox, so uv could never create it
 // itself.
 //
-// Two writable trees beyond the shared scratch areas:
-//   - absDir, the build/bundle dir (.venv, .uv-cache, .cache, .renv-cache, .cargo);
+// Writable trees beyond the shared scratch areas:
+//   - absDir, the build/bundle dir (.venv, .cache, .renv-cache, .cargo, and
+//     .uv-cache for a build without a build cache);
+//   - the app's build cache, when cache is not nil: uv's cache and renv's cache
+//     of installed packages, which later versions install from (see buildCache);
 //   - the managed-Python dir, where uv provisions a downloaded interpreter
 //     when no system Python satisfies the bundle's requires-python. That store
 //     is a DATA dir (UV_PYTHON_INSTALL_DIR / XDG_DATA_HOME), not a cache, so
@@ -155,31 +160,44 @@ func confine(cmd *exec.Cmd, spec sandbox.Spec) (release func(), err error) {
 //     pythonInstallDir). An operator-set UV_PYTHON_INSTALL_DIR overrides it,
 //     trading cross-app interpreter isolation for a shared download; the
 //     value is re-exported so it survives the SanitizedEnv scrub.
-func buildConfinement(absDir string) (sandbox.Spec, []string) {
-	pyDir := os.Getenv("UV_PYTHON_INSTALL_DIR")
-	if pyDir == "" {
-		pyDir = pythonInstallDir(absDir)
-	} else if abs, err := filepath.Abs(pyDir); err == nil {
-		pyDir = abs
-	}
+//
+// A package cache the operator or the app chose for renv (RENV_PATHS_CACHE, in
+// the service environment or in appEnv) is left in place.
+func buildConfinement(absDir string, cache *buildCache, appEnv []string) (sandbox.Spec, []string) {
+	pyDir := managedPythonDir(absDir)
 	if err := os.MkdirAll(pyDir, 0o755); err != nil {
 		// Keep the redirect and the (missing-dir, so dropped) write rule: uv
 		// then reports the real create failure, annotated by sandboxDenialHint.
 		slog.Warn("managed-Python dir unavailable; uv cannot provision interpreters for this build",
 			"dir", pyDir, "err", err)
 	}
-	spec := sandbox.ComputeSpec(sandboxBuildLevel, absDir, pyDir)
+	writable := []string{absDir, pyDir}
+	uvCache := filepath.Join(absDir, uvCacheDirName)
+	if cache != nil {
+		uvCache = cache.uv
+		writable = append(writable, cache.uv, cache.renv)
+	}
+	spec := sandbox.ComputeSpec(sandboxBuildLevel, writable...)
 	env := []string{
 		// uv/renv/Cargo default to per-user caches outside dir; under the standard
 		// tier's read-only root that write would be denied and dependency
 		// resolution would fail even with network access, so these tools'
 		// caches are redirected into the writable build dir.
-		"UV_CACHE_DIR=" + filepath.Join(absDir, ".uv-cache"),
+		"UV_CACHE_DIR=" + uvCache,
 		"XDG_CACHE_HOME=" + filepath.Join(absDir, ".cache"),
-		"RENV_PATHS_ROOT=" + filepath.Join(absDir, ".renv-cache"),
+		"RENV_PATHS_ROOT=" + filepath.Join(absDir, renvRootDirName),
 		// Native Python dependencies can invoke Cargo when no wheel matches.
 		"CARGO_HOME=" + filepath.Join(absDir, ".cargo"),
 		"UV_PYTHON_INSTALL_DIR=" + pyDir,
+	}
+	if cache != nil {
+		// Installed packages are copies: a link would give the running app a
+		// writable path to the cached file, and would break when the cache is
+		// dropped.
+		env = append(env, process.UVCopyPackages)
+		if !envSets(append(process.SanitizedEnv(), appEnv...), "RENV_PATHS_CACHE") {
+			env = append(env, "RENV_PATHS_CACHE="+cache.renv, "RENV_CONFIG_CACHE_SYMLINKS=FALSE")
+		}
 	}
 	// The renv policy (see process.RenvPolicyEnv) applies to the build for the
 	// same reason it applies to the launch: renv reads it while sourcing the
@@ -187,6 +205,19 @@ func buildConfinement(absDir string) (sandbox.Spec, []string) {
 	// tree inside the version dir that later blocks the app's own deletion.
 	env = append(env, process.RenvPolicyEnv()...)
 	return spec, env
+}
+
+// managedPythonDir is where uv installs the interpreters of builds in absDir:
+// the directory the operator chose, or the app's own (pythonInstallDir).
+func managedPythonDir(absDir string) string {
+	pyDir := os.Getenv("UV_PYTHON_INSTALL_DIR")
+	if pyDir == "" {
+		return pythonInstallDir(absDir)
+	}
+	if abs, err := filepath.Abs(pyDir); err == nil {
+		return abs
+	}
+	return pyDir
 }
 
 // sandboxDenialHint annotates a failed build step whose output carries a
@@ -232,7 +263,9 @@ func resolveBuildExecutable(name, workDir string) (string, error) {
 // sandboxedCommand documents, and returns its combined stdout+stderr. It is
 // the shared plumbing behind sandboxedPythonSync and sandboxedRSync.
 func runSandboxedBuildStep(ctx context.Context, dir string, argv []string, appEnv []string) ([]byte, error) {
-	return runSandboxedBuildStepWith(ctx, dir, argv, appEnv, buildConfinement)
+	return runSandboxedBuildStepWith(ctx, dir, argv, appEnv, func(absDir string) (sandbox.Spec, []string) {
+		return buildConfinement(absDir, stepBuildCache(ctx), appEnv)
+	})
 }
 
 func runSandboxedBuildStepWith(ctx context.Context, dir string, argv []string, appEnv []string, confinement func(string) (sandbox.Spec, []string)) ([]byte, error) {
@@ -298,8 +331,13 @@ func sandboxedPythonSync(ctx context.Context, dir string, appEnv []string) error
 	if err != nil {
 		return err
 	}
-	argv := append(append([]string{"uv", "sync"}, process.LockSyncFlags(dir)...), build.Flags...)
-	out, err := buildStepRunner(ctx, dir, argv, build.Env)
+	lockFlags := process.LockSyncFlags(dir)
+	argv := append(append([]string{"uv", "sync"}, lockFlags...), build.Flags...)
+	run := buildStepRunner
+	if len(lockFlags) == 0 {
+		run = runResolvingStep
+	}
+	out, err := run(ctx, dir, argv, build.Env)
 	if err != nil {
 		switch ctx.Err() {
 		case context.DeadlineExceeded:
@@ -314,11 +352,40 @@ func sandboxedPythonSync(ctx context.Context, dir string, appEnv []string) error
 
 // sandboxedEnsureProject is ensureProjectFn's production default. It runs the uv
 // steps of the conversion as build steps, with the sync's uv cache (see
-// process.EnsureProject).
+// process.EnsureProject). Only the first `uv add` asks the index again: the next
+// one adds a package to the versions that one just resolved.
 func sandboxedEnsureProject(ctx context.Context, dir string, appEnv []string) error {
+	resolved := false
 	return process.EnsureProject(ctx, dir, appEnv, func(ctx context.Context, dir string, argv, env []string) ([]byte, error) {
-		return buildStepRunner(ctx, dir, argv, env)
+		if argv[1] != "add" || resolved {
+			return buildStepRunner(ctx, dir, argv, env)
+		}
+		resolved = true
+		return runResolvingStep(ctx, dir, argv, env)
 	})
+}
+
+// runResolvingStep runs a uv step that resolves versions instead of following a
+// lock. The build cache keeps earlier index answers, which can hide a version
+// published since, so uv asks the index again. A cached package is downloaded
+// again only when the index cannot tell that it is current.
+func runResolvingStep(ctx context.Context, dir string, argv, env []string) ([]byte, error) {
+	if stepBuildCache(ctx) == nil {
+		return buildStepRunner(ctx, dir, argv, env)
+	}
+	out, err := buildStepRunner(ctx, dir, append(slices.Clone(argv), "--refresh"), env)
+	if err != nil && refusesRefresh(out) {
+		return buildStepRunner(ctx, dir, argv, env)
+	}
+	return out, err
+}
+
+// refusesRefresh reports whether uv rejected --refresh because the project or
+// the environment keeps it offline. There is no index to ask then, so the step
+// is right without it.
+func refusesRefresh(out []byte) bool {
+	s := strings.ToLower(string(out))
+	return strings.Contains(s, "cannot be used with") && strings.Contains(s, "--refresh") && strings.Contains(s, "offline")
 }
 
 // sandboxedRSync is rSyncFn's production default: process.SyncR's no-lockfile
@@ -556,6 +623,11 @@ type Params struct {
 	// already-promoted bundle back up set an activation mode so recovery neither
 	// re-runs app-controlled hooks nor fails on a rebuild.
 	Preparation PreparationMode
+	// NewVersion says that the bundle was just uploaded and nothing of it has
+	// run. Only then may its build and hooks write the app's build cache, which
+	// later versions install from: an app can write its version's directory, so a
+	// build of a version that has run executes what the app left there.
+	NewVersion bool
 	// ColocateWorkers pins every replica of this pool to one of the named worker
 	// node ids, overriding least-loaded placement. The control plane sets it for
 	// a shared-mount consumer so each replica lands on a worker that also hosts
@@ -877,6 +949,15 @@ func buildEnvironment(p Params, appType string, buildTimeout time.Duration, over
 	}
 	stop := startBuildProgress(p, start)
 	defer stop()
+	// Held open over all steps: a later one installs what an earlier one
+	// fetched, and may not be able to fetch it again. uv add leaves the
+	// credentials of a Git requirement out of the project that uv sync reads.
+	cache := p.openBuildCache()
+	defer cache.close()
+	ctx = withBuildCache(ctx, cache)
+	if cache == nil && !hostEnvironmentPresent(p.BundleDir, appType) {
+		seedBuildCaches(ctx, p.BundleDir)
+	}
 
 	switch appType {
 	case "python":
@@ -1620,7 +1701,12 @@ func runManifestPostDeployHooks(p Params, hostDeps bool) (declared, run, skipped
 	e := deployevent.Phase("hooks", deployevent.StatusStarted, fmt.Sprintf("Running %d post-deploy hook(s)", len(hooks)))
 	e.Total = len(hooks)
 	p.report(e)
-	if err := runPostDeployHooks(ctx, p.BundleDir, hooks, hookEnv, logFile, func(index int, hook Hook, completed bool) {
+	// Held open over all hooks and the copy below: a later one may need what an
+	// earlier one fetched, without a way to fetch it again.
+	cache := p.openBuildCache()
+	defer cache.close()
+	ctx = withBuildCache(ctx, cache)
+	err = runPostDeployHooks(ctx, p.BundleDir, hooks, hookEnv, logFile, func(index int, hook Hook, completed bool) {
 		status := deployevent.StatusProgress
 		message := fmt.Sprintf("Running hook %d/%d", index+1, len(hooks))
 		if completed {
@@ -1629,10 +1715,25 @@ func runManifestPostDeployHooks(p Params, hostDeps bool) (declared, run, skipped
 		e := deployevent.Phase("hooks", status, message)
 		e.Current, e.Total = index+1, len(hooks)
 		p.report(e)
-	}); err != nil {
+	})
+	if err == nil && cache != nil {
+		// A hook can link files from the build cache, with ln or a link mode of
+		// its own. The app can write to its version's files, and through such a
+		// link it would change what later versions install.
+		if err = process.SeparateFiles(p.BundleDir); err != nil {
+			err = fmt.Errorf("give the version its own copy of files that a post-deploy hook linked: %w", err)
+		}
+	}
+	if err != nil {
 		slog.Warn("post-deploy hook failed", "slug", p.Slug, "log", logPath, "err", err)
 		p.report(deployevent.Phase("hooks", deployevent.StatusFailed, "Post-deploy hook failed"))
 		return declared, 0, 0, err
+	}
+	// An app that brings its own command prepares its environment when it
+	// starts, with the version's own uv cache. Put what the hooks fetched there,
+	// so the start does not download it again while its health check runs.
+	if len(p.Command) > 0 || len(manifest.App.Command) > 0 {
+		SeedUVCache(ctx, p.BundleDir)
 	}
 	e = deployevent.Phase("hooks", deployevent.StatusCompleted, fmt.Sprintf("%d post-deploy hook(s) completed", len(hooks)))
 	e.Current, e.Total, e.ElapsedSeconds = len(hooks), len(hooks), int64(time.Since(started).Seconds())

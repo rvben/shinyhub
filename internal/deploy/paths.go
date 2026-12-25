@@ -1,6 +1,10 @@
 package deploy
 
-import "path/filepath"
+import (
+	"path/filepath"
+
+	"github.com/rvben/shinyhub/internal/storage"
+)
 
 // BundleDir is the canonical extracted-bundle directory for an app version:
 // <appsDir>/<slug>/versions/<version>. The single source of truth for this path,
@@ -24,4 +28,21 @@ func pythonInstallDir(bundleDir string) string {
 		return filepath.Join(filepath.Dir(parent), "uv-python")
 	}
 	return filepath.Join(bundleDir, ".uv-python")
+}
+
+// buildCacheDir is the app's build cache for builds and hooks running against
+// bundleDir: <appsDir>/<slug>/build-cache, next to uv-python, so it outlives
+// the version it was filled by and goes with the slug dir on delete. A bundle
+// outside the server layout has none (""), and its builds keep their caches in
+// the bundle.
+func buildCacheDir(bundleDir string) string {
+	if parent := filepath.Dir(bundleDir); filepath.Base(parent) == "versions" {
+		return filepath.Join(filepath.Dir(parent), storage.BuildCacheDirName)
+	}
+	return ""
+}
+
+// appBuildCacheDir is buildCacheDir for an app that is known by its slug.
+func appBuildCacheDir(appsDir, slug string) string {
+	return filepath.Join(appsDir, slug, storage.BuildCacheDirName)
 }

@@ -22,7 +22,7 @@ func archiveTree(t *testing.T, root string) map[string][]byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := addTree(tw, root, "app-data/", original); err != nil {
+	if err := addTree(tw, root, "app-data/", original, nil); err != nil {
 		t.Fatalf("addTree: %v", err)
 	}
 	if err := tw.Close(); err != nil {
@@ -129,7 +129,7 @@ func TestAddTreeStillFailsWhenTheRootVanishes(t *testing.T) {
 	if err := os.Remove(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := addTree(tar.NewWriter(io.Discard), root, "app-data/", original); !errors.Is(err, fs.ErrNotExist) {
+	if err := addTree(tar.NewWriter(io.Discard), root, "app-data/", original, nil); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("err = %v, want not-exist", err)
 	}
 }
@@ -152,7 +152,7 @@ func TestAddTreeFailsWhenTheRootVanishesMidWalk(t *testing.T) {
 	}
 	testHookAfterFileHeader = func(string) { _ = os.RemoveAll(root) }
 	t.Cleanup(func() { testHookAfterFileHeader = nil })
-	if err := addTree(tar.NewWriter(io.Discard), root, "app-data/", original); !errors.Is(err, fs.ErrNotExist) {
+	if err := addTree(tar.NewWriter(io.Discard), root, "app-data/", original, nil); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("err = %v, want not-exist", err)
 	}
 }

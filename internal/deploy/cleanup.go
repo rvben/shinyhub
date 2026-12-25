@@ -11,7 +11,8 @@ import (
 )
 
 // PruneOldVersions removes extracted version directories and bundle ZIPs beyond
-// the newest `keep` entries for the given app. The activeDir and every
+// the newest `keep` entries for the given app, and drops the app's build cache
+// when it has outgrown its bound (see trimBuildCache). The activeDir and every
 // pinnedDir are never deleted, even outside the retention window, and never
 // count against `keep`: a pinned entry is kept in addition to the newest
 // `keep` unpinned ones, not in place of one of them.
@@ -71,7 +72,10 @@ func PruneOldVersions(appsDir, slug string, keep int, activeDir string, inFlight
 	if err := pruneDir(versionsDir, keep, pinnedVersions, false); err != nil {
 		return err
 	}
-	return pruneDir(bundlesDir, keep, pinnedBundles, true)
+	if err := pruneDir(bundlesDir, keep, pinnedBundles, true); err != nil {
+		return err
+	}
+	return trimBuildCache(appBuildCacheDir(appsDir, slug), activeDir)
 }
 
 // pruneDir removes old entries in dir, keeping the newest `keep` unpinned

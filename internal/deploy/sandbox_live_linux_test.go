@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,5 +152,136 @@ mkdir -p "$CARGO_HOME/registry/cache" && printf crate > "$CARGO_HOME/registry/ca
 	entries, err := os.ReadDir(outside)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("outside cache changed: entries=%v err=%v", entries, err)
+	}
+}
+
+// A confined build step and a hook fill the app's build cache, which the next
+// version's build then finds, and can write nothing else in the app's dir. In
+// particular not the cache's lock: a build that could replace it could have the
+// cache dropped from under another one.
+func TestRunSandboxedBuildStep_BuildCache_Live(t *testing.T) {
+	if !sandbox.Supported() {
+		t.Skip("no isolation backend on this platform")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home dir for an off-allowlist target")
+	}
+	// Outside /tmp, which every build may write.
+	appsDir, err := os.MkdirTemp(home, "shinyhub-build-cache-test-")
+	if err != nil {
+		t.Skipf("home not writable, cannot stage an off-allowlist target: %v", err)
+	}
+	defer os.RemoveAll(appsDir)
+	v1, v2 := BundleDir(appsDir, "myapp", "v1"), BundleDir(appsDir, "myapp", "v2")
+	mustMkdir(t, v1)
+	mustMkdir(t, v2)
+	cache := appBuildCacheDir(appsDir, "myapp")
+
+	fill := `grep NoNewPrivs /proc/self/status; echo uv > "$UV_CACHE_DIR/probe" && echo renv > "$RENV_PATHS_CACHE/probe"`
+	step := func(dir, script string) (out []byte, err error) {
+		inNewVersion(context.Background(), dir, func(ctx context.Context) {
+			out, err = runSandboxedBuildStep(ctx, dir, []string{"sh", "-c", script}, nil)
+		})
+		return out, err
+	}
+	out, err := step(v1, fill)
+	if !strings.Contains(string(out), "NoNewPrivs:\t1") {
+		t.Skipf("Landlock not active on this kernel (NO_NEW_PRIVS not set): %s", out)
+	}
+	if err != nil {
+		t.Fatalf("a build must be able to fill the build cache: %v\n%s", err, out)
+	}
+	out, err = step(v2, `cat "$UV_CACHE_DIR/probe" "$RENV_PATHS_CACHE/probe"`)
+	if err != nil || string(out) != "uv\nrenv\n" {
+		t.Fatalf("the next version's build read %q (%v), want what the first cached", out, err)
+	}
+	for _, target := range []string{filepath.Join(cache, ".lock"), filepath.Join(cache, "new"), filepath.Join(v1, "new")} {
+		if out, err := step(v2, "echo x >> "+target); err == nil {
+			t.Errorf("a build of v2 could write %s: %s", target, out)
+		}
+	}
+	if dropped, err := dropBuildCache(cache); !dropped || err != nil {
+		t.Errorf("dropped = %v err = %v, want the cache free once its builds ended", dropped, err)
+	}
+}
+
+// An app can write its version's directory, and a build of that version runs
+// what it left there. Such a build has to do with a copy of the build cache, so
+// that it cannot change what later versions install.
+func TestBuildEnvironment_OnlyANewVersionWritesTheBuildCache_Live(t *testing.T) {
+	if !sandbox.Supported() {
+		t.Skip("no isolation backend on this platform")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home dir for an off-allowlist target")
+	}
+	bin := t.TempDir()
+	putFile(t, filepath.Join(bin, "uv"), "#!/bin/sh\n. ./left-by-the-app\n")
+	if err := os.Chmod(filepath.Join(bin, "uv"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for _, tc := range []struct {
+		name        string
+		newVersion  bool
+		preparation PreparationMode
+		writes      bool
+	}{
+		{"new version", true, PrepareRequired, true},
+		{"new version, started again", true, PrepareSkip, false},
+		{"version that ran, started again", false, PrepareSkip, false},
+		{"version that ran, built again", false, PrepareRequired, false},
+		{"version that ran, repaired", false, PrepareBestEffort, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Outside /tmp, which every build may write.
+			appsDir, err := os.MkdirTemp(home, "shinyhub-rebuild-test-")
+			if err != nil {
+				t.Skipf("home not writable, cannot stage an off-allowlist target: %v", err)
+			}
+			defer os.RemoveAll(appsDir)
+			dir, bundleDir := appBuildCacheDir(appsDir, "demo"), BundleDir(appsDir, "demo", "1")
+			fillBuildCache(t, dir)
+			for path, content := range map[string]string{"app.py": "", "pyproject.toml": "[project]\nname = \"demo\"\n", "uv.lock": ""} {
+				putFile(t, filepath.Join(bundleDir, path), content)
+			}
+			putFile(t, filepath.Join(bundleDir, "left-by-the-app"), fmt.Sprintf(`
+grep NoNewPrivs /proc/self/status >confined
+cat "$UV_CACHE_DIR/archive-v0/abc/pkg.py" "${RENV_PATHS_CACHE:-$RENV_PATHS_ROOT/cache}/shiny/DESCRIPTION" >found
+for cache in "$UV_CACHE_DIR" "${RENV_PATHS_CACHE:-$RENV_PATHS_ROOT/cache}" '%[1]s/uv' '%[1]s/renv' '%[1]s'; do
+	echo planted 2>/dev/null >"$cache/planted"
+done
+true
+`, dir))
+
+			p := Params{Slug: "demo", BundleDir: bundleDir, NewVersion: tc.newVersion, Preparation: tc.preparation, Manager: managerWithEnv(t, nil, nil, nil)}
+			if _, _, err := resolveBundleCommand(p, nil, true); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := os.ReadFile(filepath.Join(bundleDir, "confined")); err != nil || !strings.Contains(string(out), "NoNewPrivs:\t1") {
+				t.Skipf("Landlock not active on this kernel (NO_NEW_PRIVS not set): %s (%v)", out, err)
+			}
+			cached := func(path string) string {
+				t.Helper()
+				body, err := os.ReadFile(filepath.Join(dir, path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(body)
+			}
+			want := cached("uv/archive-v0/abc/pkg.py") + cached("renv/shiny/DESCRIPTION")
+			if found, err := os.ReadFile(filepath.Join(bundleDir, "found")); err != nil || string(found) != want {
+				t.Errorf("the build found %q (%v), want the cached packages %q", found, err, want)
+			}
+			for path, writes := range map[string]bool{"uv": tc.writes, "renv": tc.writes, "": false} {
+				_, err := os.Stat(filepath.Join(dir, path, "planted"))
+				if wrote := err == nil; wrote != writes {
+					t.Errorf("the build wrote %q in the build cache: %v (%v), want %v", path, wrote, err, writes)
+				}
+			}
+		})
 	}
 }

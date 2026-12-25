@@ -73,9 +73,14 @@ func deployRespKeptStopped(t *testing.T, rec *httptest.ResponseRecorder) bool {
 // appended to the deploy URL verbatim (e.g. "?start=true").
 func postStoppedTestBundle(t *testing.T, srv *Server, token, slug, query string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, ctype := buildMultiFileBundleUpload(t, map[string]string{
+	return postTestBundleFiles(t, srv, token, slug, query, map[string]string{
 		"app.py": "from shiny import App\n",
 	})
+}
+
+func postTestBundleFiles(t *testing.T, srv *Server, token, slug, query string, files map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, ctype := buildMultiFileBundleUpload(t, files)
 	req := httptest.NewRequest("POST", "/api/apps/"+slug+"/deploy"+query, body)
 	req.Header.Set("Content-Type", ctype)
 	req.Header.Set("Authorization", "Bearer "+token)

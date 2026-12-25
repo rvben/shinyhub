@@ -130,6 +130,33 @@ func TestSeparatePackageFiles_LinkedInsideAndOutside(t *testing.T) {
 	}
 }
 
+// SeparateFiles is for what a command linked anywhere in the version, also after
+// SeparatePackageFiles is done with it.
+func TestSeparateFiles(t *testing.T) {
+	dir, _, shared := linkedVersion(t)
+	SeparatePackageFiles(dir)
+	hidden := filepath.Join(dir, "vendor", "pkg.py")
+	mustMkdirAll(t, filepath.Dir(hidden))
+	mustLink(t, shared, hidden)
+	own, ownLink := filepath.Join(dir, "own.txt"), filepath.Join(dir, "sub", "own.txt")
+	writeOwnFile(t, own, "own", 0o644)
+	mustMkdirAll(t, filepath.Dir(ownLink))
+	mustLink(t, own, ownLink)
+
+	if err := SeparateFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	if sameFile(t, hidden, shared) {
+		t.Error("a file outside the package directories is still shared")
+	}
+	if body, err := os.ReadFile(hidden); err != nil || string(body) != "shared = 1\n" {
+		t.Errorf("copy = %q (%v), want the content of the shared file", body, err)
+	}
+	if !sameFile(t, own, ownLink) {
+		t.Error("two names of the version's own file were separated")
+	}
+}
+
 func TestSeparatePackageFiles_RetriesAfterFailure(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can write to a read-only directory")

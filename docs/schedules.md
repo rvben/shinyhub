@@ -53,7 +53,9 @@ shinyhub schedule add fetch \
 > the command starts. ShinyHub first runs the same `uv run` options with the
 > server's `true` in place of the command and `--offline`, so an environment
 > uv already cached (by the deploy's build, the deploy's producer check, or an
-> earlier run) needs no package index. Only when the cache lacks it does the
+> earlier run) needs no package index. When the bundle's own uv cache lacks it,
+> ShinyHub adds the packages from the app's [build
+> cache](isolation.md#build-cache) and tries again. Only when that fails too does the
 > setup go through the index, and the log says so; the offline setup then runs
 > again to confirm the cache now serves it. The command runs with `--offline`
 > once an offline setup has succeeded. When the cache still cannot serve the
