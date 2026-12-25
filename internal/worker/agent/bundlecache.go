@@ -19,23 +19,24 @@ import (
 // FetchFunc streams the bundle zip for a digest from the control plane.
 type FetchFunc func(ctx context.Context, digest string) (io.ReadCloser, error)
 
-// inflightPull tracks an in-progress fetch so concurrent Ensure calls for the
-// same digest wait for the primary puller and share its result.
-type inflightPull struct {
+// inflight tracks work in progress on one cache path so concurrent callers wait
+// for the first one and share its result.
+type inflight struct {
 	done chan struct{}
-	dir  string
 	err  error
 }
 
-// BundleCache stores extracted bundles on local disk keyed by content digest.
-// A digest's extracted tree lives at <root>/<sanitized-digest>; the directory is
-// created by atomic rename so a partial extraction is never seen as a hit.
+// BundleCache stores app bundles on local disk. The verified zip is kept once
+// per content digest at <root>/zips/<digest>.zip. Every app gets its own tree,
+// extracted from that zip, at <root>/apps/<app>/<digest>: a replica can write to
+// the tree it runs from, so apps with identical content must not share one.
+// Both are put in place by atomic rename, so partial content is never a hit.
 type BundleCache struct {
 	root  string
 	fetch FetchFunc
 
 	mu   sync.Mutex
-	keys map[string]*inflightPull // in-flight pulls, to dedup concurrent Ensure
+	keys map[string]*inflight // work in progress, by path
 
 	// testHookAfterStatMiss, when non-nil, runs after the initial cache stat
 	// misses but before the coordination lock is taken. Tests use it to force
@@ -44,83 +45,115 @@ type BundleCache struct {
 }
 
 func NewBundleCache(root string, fetch FetchFunc) *BundleCache {
-	return &BundleCache{root: root, fetch: fetch, keys: map[string]*inflightPull{}}
+	return &BundleCache{root: root, fetch: fetch, keys: map[string]*inflight{}}
 }
 
-// dirFor maps a digest to its cache directory, replacing the ':' that "sha256:"
-// digests carry so the path is portable. It rejects digests whose joined path
-// would escape the cache root (path-traversal guard).
-func (c *BundleCache) dirFor(digest string) (string, error) {
-	dir := filepath.Join(c.root, strings.ReplaceAll(digest, ":", "_"))
-	if dir != c.root && !strings.HasPrefix(dir, c.root+string(filepath.Separator)) {
-		return "", fmt.Errorf("invalid digest %q: escapes cache root", digest)
+// cacheName maps an app key or digest to a single path element, replacing the
+// ':' that "sha256:" digests carry so the path is portable. It rejects a value
+// that would name anything but a direct child of its parent directory.
+func cacheName(value string) (string, error) {
+	name := strings.ReplaceAll(value, ":", "_")
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("invalid cache key %q", value)
+	}
+	return name, nil
+}
+
+func (c *BundleCache) paths(app, digest string) (dir, zipPath string, err error) {
+	appName, err := cacheName(app)
+	if err != nil {
+		return "", "", err
+	}
+	digestName, err := cacheName(digest)
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.Join(c.root, "apps", appName, digestName),
+		filepath.Join(c.root, "zips", digestName+".zip"), nil
+}
+
+// Ensure returns app's own extracted bundle dir for digest, pulling and
+// verifying the bundle when no app on this worker has needed it before.
+func (c *BundleCache) Ensure(ctx context.Context, app, digest string) (string, error) {
+	dir, zipPath, err := c.paths(app, digest)
+	if err != nil {
+		return "", err
+	}
+	hit, err := c.once(ctx, dir, func() error {
+		pulled, err := c.once(ctx, zipPath, func() error { return c.pull(ctx, digest, zipPath) })
+		if err != nil {
+			return err
+		}
+		if !pulled {
+			slog.Info("bundle: pulled", "digest", digest)
+		}
+		return extractInto(zipPath, dir)
+	})
+	if err != nil {
+		return "", err
+	}
+	if hit {
+		slog.Info("bundle: cache hit", "app", app, "digest", digest)
 	}
 	return dir, nil
 }
 
-// Ensure returns the local extracted bundle dir for digest, pulling + verifying
-// + extracting on a miss. Concurrent Ensure calls for the same digest share one pull.
-func (c *BundleCache) Ensure(ctx context.Context, digest string) (retDir string, retErr error) {
-	cacheDir, err := c.dirFor(digest)
-	if err != nil {
-		return "", err
-	}
-	if _, err := os.Stat(cacheDir); err == nil {
-		slog.Info("bundle: cache hit", "digest", digest)
-		return cacheDir, nil
+// once makes path exist by running create unless it is already there, and
+// reports whether it was. Concurrent calls for the same path share one create.
+func (c *BundleCache) once(ctx context.Context, path string, create func() error) (hit bool, retErr error) {
+	if _, err := os.Stat(path); err == nil {
+		return true, nil
 	}
 
 	if c.testHookAfterStatMiss != nil {
 		c.testHookAfterStatMiss()
 	}
 
-	// Coordinate concurrent pulls for the same digest.
 	c.mu.Lock()
-	if p, ok := c.keys[digest]; ok {
+	if p, ok := c.keys[path]; ok {
 		c.mu.Unlock()
 		select {
 		case <-p.done:
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return false, ctx.Err()
 		}
-		// p.dir and p.err were written by the primary puller before close(p.done),
-		// so the channel close provides the happens-before guarantee -- safe to read.
-		return p.dir, p.err
+		// p.err was written before close(p.done), so the channel close provides
+		// the happens-before guarantee and it is safe to read.
+		return true, p.err
 	}
-	// Re-check the cache while holding the lock. A primary puller renames the
-	// extracted tree into cacheDir before deleting its inflight entry, so once
-	// the entry is gone the directory is already in place. Between our initial
-	// os.Stat miss above and acquiring this lock, such a winner could have
-	// finished; re-checking here turns that into a hit instead of a redundant
-	// second fetch (the os.Stat is brief and pulls are infrequent, so holding
-	// the lock across it is fine).
-	if _, err := os.Stat(cacheDir); err == nil {
+	// Re-check while holding the lock. The first caller renames its result into
+	// place before deleting its inflight entry, so once the entry is gone the
+	// path exists. Between the stat miss above and acquiring this lock, such a
+	// winner could have finished; re-checking here turns that into a hit instead
+	// of redundant work (the os.Stat is brief and misses are infrequent, so
+	// holding the lock across it is fine).
+	if _, err := os.Stat(path); err == nil {
 		c.mu.Unlock()
-		slog.Info("bundle: cache hit", "digest", digest)
-		return cacheDir, nil
+		return true, nil
 	}
-	p := &inflightPull{done: make(chan struct{})}
-	c.keys[digest] = p
+	p := &inflight{done: make(chan struct{})}
+	c.keys[path] = p
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
-		delete(c.keys, digest)
-		// Write result fields before closing the channel so waiters observe them
-		// only after the happens-before edge from close(p.done).
-		p.dir = retDir
+		delete(c.keys, path)
 		p.err = retErr
 		close(p.done)
 		c.mu.Unlock()
 	}()
 
-	if err := os.MkdirAll(c.root, 0o755); err != nil {
-		return "", fmt.Errorf("cache root: %w", err)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return false, fmt.Errorf("cache dir: %w", err)
 	}
+	return false, create()
+}
 
-	// Stream the zip to a temp file so we can both digest-verify and extract it.
-	tmpZip, err := os.CreateTemp(c.root, "pull-*.zip")
+// pull streams the bundle zip for digest from the control plane and installs it
+// at zipPath once its content matches the digest.
+func (c *BundleCache) pull(ctx context.Context, digest, zipPath string) error {
+	tmpZip, err := os.CreateTemp(filepath.Dir(zipPath), "pull-*")
 	if err != nil {
-		return "", fmt.Errorf("temp zip: %w", err)
+		return fmt.Errorf("temp zip: %w", err)
 	}
 	tmpZipPath := tmpZip.Name()
 	defer os.Remove(tmpZipPath)
@@ -128,50 +161,51 @@ func (c *BundleCache) Ensure(ctx context.Context, digest string) (retDir string,
 	rc, err := c.fetch(ctx, digest)
 	if err != nil {
 		tmpZip.Close()
-		return "", fmt.Errorf("fetch %s: %w", digest, err)
+		return fmt.Errorf("fetch %s: %w", digest, err)
 	}
 	if _, err := io.Copy(tmpZip, rc); err != nil {
 		rc.Close()
 		tmpZip.Close()
-		return "", fmt.Errorf("write pulled bundle: %w", err)
+		return fmt.Errorf("write pulled bundle: %w", err)
 	}
 	rc.Close()
 	if err := tmpZip.Close(); err != nil {
-		return "", fmt.Errorf("close temp zip: %w", err)
+		return fmt.Errorf("close temp zip: %w", err)
 	}
 
 	// Verify the content digest matches before trusting the bundle.
 	zr, err := zip.OpenReader(tmpZipPath)
 	if err != nil {
-		return "", fmt.Errorf("open pulled zip: %w", err)
+		return fmt.Errorf("open pulled zip: %w", err)
 	}
 	got, derr := bundle.DigestZipReader(&zr.Reader)
 	zr.Close()
 	if derr != nil {
-		return "", fmt.Errorf("digest pulled bundle: %w", derr)
+		return fmt.Errorf("digest pulled bundle: %w", derr)
 	}
 	if got != digest {
-		return "", fmt.Errorf("bundle digest mismatch: got %s want %s", got, digest)
+		return fmt.Errorf("bundle digest mismatch: got %s want %s", got, digest)
 	}
+	if err := os.Rename(tmpZipPath, zipPath); err != nil {
+		return fmt.Errorf("install bundle zip: %w", err)
+	}
+	return nil
+}
 
-	// Extract into a temp dir, then atomically rename into the digest-keyed dir.
-	tmpDir, err := os.MkdirTemp(c.root, "extract-*")
+// extractInto extracts zipPath into a temp dir beside dir and renames it into
+// place.
+func extractInto(zipPath, dir string) error {
+	tmpDir, err := os.MkdirTemp(filepath.Dir(dir), "extract-*")
 	if err != nil {
-		return "", fmt.Errorf("temp extract dir: %w", err)
+		return fmt.Errorf("temp extract dir: %w", err)
 	}
-	if err := deploy.ExtractBundle(tmpZipPath, tmpDir); err != nil {
+	if err := deploy.ExtractBundle(zipPath, tmpDir); err != nil {
 		os.RemoveAll(tmpDir)
-		return "", fmt.Errorf("extract bundle: %w", err)
+		return fmt.Errorf("extract bundle: %w", err)
 	}
-	if err := os.Rename(tmpDir, cacheDir); err != nil {
-		// A concurrent winner may have created cacheDir first; that is fine.
-		if _, statErr := os.Stat(cacheDir); statErr == nil {
-			os.RemoveAll(tmpDir)
-			return cacheDir, nil
-		}
+	if err := os.Rename(tmpDir, dir); err != nil {
 		os.RemoveAll(tmpDir)
-		return "", fmt.Errorf("install bundle dir: %w", err)
+		return fmt.Errorf("install bundle dir: %w", err)
 	}
-	slog.Info("bundle: pulled", "digest", digest)
-	return cacheDir, nil
+	return nil
 }

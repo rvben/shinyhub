@@ -39,13 +39,13 @@ type replicaRecord struct {
 	activeConns atomic.Int64
 }
 
-// BundleEnsurer makes an app bundle present on the worker's local disk,
-// keyed by content digest, and returns the extracted bundle directory.
+// BundleEnsurer makes an app bundle present on the worker's local disk, keyed
+// by content digest, and returns an extracted directory that only app uses.
 // It is an interface rather than the concrete *agent.BundleCache because
 // the agent package imports this one; depending on the concrete type
 // would create an import cycle.
 type BundleEnsurer interface {
-	Ensure(ctx context.Context, digest string) (string, error)
+	Ensure(ctx context.Context, app, digest string) (string, error)
 }
 
 // ReplicaServerConfig configures a replicaServer. AllocatePort is injectable
@@ -222,7 +222,9 @@ func (s *replicaServer) buildStartParams(ctx context.Context, reqBody api.Replic
 		if reqBody.ContentDigest == "" {
 			return process.StartParams{}, fmt.Errorf("remote replica start for %q missing content digest", reqBody.Slug)
 		}
-		dir, err := s.bundles.Ensure(ctx, reqBody.ContentDigest)
+		// The app id keeps a recreated slug away from its predecessor's directory.
+		app := fmt.Sprintf("%s-%d", reqBody.Slug, reqBody.AppID)
+		dir, err := s.bundles.Ensure(ctx, app, reqBody.ContentDigest)
 		if err != nil {
 			return process.StartParams{}, fmt.Errorf("ensure bundle %s: %w", reqBody.ContentDigest, err)
 		}

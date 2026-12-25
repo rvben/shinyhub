@@ -361,13 +361,14 @@ func TestReplicaServer_DataPlaneProxiesToHostPort(t *testing.T) {
 // called with and returns a fixed directory path.
 type fakeEnsurer struct {
 	called bool
+	app    string
 	digest string
 	dir    string
 }
 
-func (f *fakeEnsurer) Ensure(_ context.Context, digest string) (string, error) {
+func (f *fakeEnsurer) Ensure(_ context.Context, app, digest string) (string, error) {
 	f.called = true
-	f.digest = digest
+	f.app, f.digest = app, digest
 	return f.dir, nil
 }
 
@@ -445,7 +446,7 @@ func TestBuildStartParams_BundleCacheWired(t *testing.T) {
 
 	// Happy path: content digest present, ensurer called, params.Dir set.
 	params, err := srv.buildStartParams(context.Background(), api.ReplicaStartRequest{
-		Slug: "app", Index: 0, BindPort: 8000, ContentDigest: "sha256:deadbeef",
+		Slug: "app", AppID: 7, Index: 0, BindPort: 8000, ContentDigest: "sha256:deadbeef",
 	}, 49001)
 	if err != nil {
 		t.Fatalf("buildStartParams: %v", err)
@@ -455,6 +456,9 @@ func TestBuildStartParams_BundleCacheWired(t *testing.T) {
 	}
 	if fe.digest != "sha256:deadbeef" {
 		t.Errorf("Ensure called with digest %q, want sha256:deadbeef", fe.digest)
+	}
+	if fe.app != "app-7" {
+		t.Errorf("Ensure called for app %q, want app-7", fe.app)
 	}
 	if params.Dir != ensureDir {
 		t.Errorf("params.Dir = %q, want %q", params.Dir, ensureDir)

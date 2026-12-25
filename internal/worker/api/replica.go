@@ -6,6 +6,7 @@ package api
 // reachable tunnel URL in ReplicaResult.
 type ReplicaStartRequest struct {
 	Slug             string            `json:"slug"`
+	AppID            int64             `json:"app_id,omitempty"`
 	Index            int               `json:"index"`
 	Tier             string            `json:"tier"`
 	ContentDigest    string            `json:"content_digest"`

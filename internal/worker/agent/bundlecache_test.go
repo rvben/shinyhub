@@ -54,7 +54,7 @@ func TestBundleCacheVerifiesAndExtracts(t *testing.T) {
 	}
 	cache := NewBundleCache(t.TempDir(), fetch)
 
-	dir, err := cache.Ensure(context.Background(), digest)
+	dir, err := cache.Ensure(context.Background(), "app-1", digest)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestBundleCacheVerifiesAndExtracts(t *testing.T) {
 	}
 
 	// Second Ensure is a cache hit: no extra fetch.
-	if _, err := cache.Ensure(context.Background(), digest); err != nil {
+	if _, err := cache.Ensure(context.Background(), "app-1", digest); err != nil {
 		t.Fatalf("ensure 2: %v", err)
 	}
 	if fetches != 1 {
@@ -77,7 +77,7 @@ func TestBundleCacheRejectsDigestMismatch(t *testing.T) {
 		return io.NopCloser(bytes.NewReader(zipBytes)), nil
 	}
 	cache := NewBundleCache(t.TempDir(), fetch)
-	_, err := cache.Ensure(context.Background(), "sha256:not-the-real-digest")
+	_, err := cache.Ensure(context.Background(), "app-1", "sha256:not-the-real-digest")
 	if err == nil {
 		t.Fatal("expected digest-mismatch error, got nil")
 	}
@@ -92,11 +92,10 @@ func TestBundleCacheRejectsUnsafeDigest(t *testing.T) {
 	}
 	cache := NewBundleCache(cacheRoot, fetch)
 
-	// "../escape" has no colon, so ReplaceAll leaves it unchanged; filepath.Join
-	// then resolves it to the parent directory -- a genuine traversal.
-	_, err := cache.Ensure(context.Background(), "../escape")
-	if err == nil {
-		t.Fatal("expected path-traversal error, got nil")
+	for _, key := range [][2]string{{"app-1", "../escape"}, {"app-1", ".."}, {"app-1", ""}, {"../escape", "sha256:x"}, {"..", "sha256:x"}, {"", "sha256:x"}} {
+		if _, err := cache.Ensure(context.Background(), key[0], key[1]); err == nil {
+			t.Fatalf("app %q digest %q: expected path-traversal error, got nil", key[0], key[1])
+		}
 	}
 
 	// Nothing should have been created outside the cache root.
@@ -129,7 +128,7 @@ func TestBundleCacheDedupsConcurrentPulls(t *testing.T) {
 	for i := range N {
 		go func(i int) {
 			defer wg.Done()
-			dirs[i], errs[i] = cache.Ensure(context.Background(), digest)
+			dirs[i], errs[i] = cache.Ensure(context.Background(), "app-1", digest)
 		}(i)
 	}
 
@@ -152,6 +151,41 @@ func TestBundleCacheDedupsConcurrentPulls(t *testing.T) {
 	}
 }
 
+// A replica can write to the directory it runs from. Two apps deployed from
+// identical content must not see each other's changes, and an app that needs the
+// content later must start from what was deployed.
+func TestBundleCacheKeepsAppsApart(t *testing.T) {
+	zipBytes, digest := makeZip(t, map[string]string{"app.py": "original"})
+	var fetches int
+	cache := NewBundleCache(t.TempDir(), func(context.Context, string) (io.ReadCloser, error) {
+		fetches++
+		return io.NopCloser(bytes.NewReader(zipBytes)), nil
+	})
+
+	first, err := cache.Ensure(context.Background(), "one-1", digest)
+	if err != nil {
+		t.Fatalf("ensure one: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(first, "app.py"), []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, app := range []string{"two-2", "one-3"} {
+		dir, err := cache.Ensure(context.Background(), app, digest)
+		if err != nil {
+			t.Fatalf("ensure %s: %v", app, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "app.py")); err != nil || string(got) != "original" {
+			t.Errorf("%s runs from %q (%v), want the deployed content", app, got, err)
+		}
+	}
+	if again, err := cache.Ensure(context.Background(), "one-1", digest); err != nil || again != first {
+		t.Errorf("second start of the first app runs from %q (%v), want its own dir %q", again, err, first)
+	}
+	if fetches != 1 {
+		t.Errorf("fetches = %d, want 1 shared by the apps", fetches)
+	}
+}
+
 // TestBundleCacheRechecksCacheUnderLock guards the stat-miss-then-lock TOCTOU:
 // when a concurrent puller installs the cache dir after our initial stat miss
 // but before we take the coordination lock, Ensure must re-check under the lock
@@ -168,9 +202,9 @@ func TestBundleCacheRechecksCacheUnderLock(t *testing.T) {
 	}
 	cache := NewBundleCache(t.TempDir(), fetch)
 
-	cacheDir, err := cache.dirFor(digest)
+	cacheDir, _, err := cache.paths("app-1", digest)
 	if err != nil {
-		t.Fatalf("dirFor: %v", err)
+		t.Fatalf("paths: %v", err)
 	}
 	// A winning puller renames its extracted tree into cacheDir before deleting
 	// its inflight entry, so model that by creating the dir in the race window.
@@ -180,7 +214,7 @@ func TestBundleCacheRechecksCacheUnderLock(t *testing.T) {
 		}
 	}
 
-	dir, err := cache.Ensure(context.Background(), digest)
+	dir, err := cache.Ensure(context.Background(), "app-1", digest)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}

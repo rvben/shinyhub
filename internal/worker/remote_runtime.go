@@ -232,6 +232,7 @@ func toStartRequest(p process.StartParams) api.ReplicaStartRequest {
 	}
 	return api.ReplicaStartRequest{
 		Slug:             p.Slug,
+		AppID:            p.AppID,
 		Index:            p.Index,
 		Tier:             p.Tier,
 		ContentDigest:    p.ContentDigest,
