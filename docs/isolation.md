@@ -143,6 +143,13 @@ binary build can take minutes to compile. It holds:
 - uv's package cache and renv's cache of installed packages. Only the dependency
   build and post-deploy hooks of a newly uploaded version can write them; under
   `standard` isolation the running app and its scheduled jobs cannot.
+- The package index of the repositories an R app installs from. renv 1.2 and newer
+  look every package up in it, also the ones in the cache, and fetching it takes
+  seconds. A restore reuses the saved index when the app's last restore succeeded
+  with the same `renv.lock`. A package that `renv.lock` has no version for
+  therefore stays at the version it got until `renv.lock` changes. Setting
+  `RENV_PATHS_INDEX` or `R_AVAILABLE_PACKAGES_CACHE_CONTROL_MAX_AGE` in the app's
+  own variables turns this off.
 - Compiled Python modules. After a build, ShinyHub compiles the modules that the
   app's previous version had imported, so the new version does not compile them
   while it starts. Builds and hooks cannot write these either.

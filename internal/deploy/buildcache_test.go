@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -137,6 +138,121 @@ func TestBuildConfinement_KeepsAChosenRenvCache(t *testing.T) {
 		t.Setenv("RENV_PATHS_CACHE", "/srv/renv")
 		check(t, nil)
 	})
+}
+
+// A restore uses the repository index the last one saved only when that one
+// succeeded with the same lockfile. A restore can fail over what is in the
+// index, so the next must not get that one, whatever its lockfile.
+func TestReuseRepositoryIndex(t *testing.T) {
+	_, dir, bundleDir := newBuildCache(t)
+	cache, err := openBuildCacheAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.close()
+	lockfile := filepath.Join(bundleDir, "renv.lock")
+	saved := filepath.Join(dir, "renv", "repository-index", "linux", "index.json")
+
+	for _, restore := range []struct {
+		lock    string
+		reuses  bool
+		success bool
+	}{
+		{lock: "a", reuses: false, success: true},
+		{lock: "a", reuses: true, success: true},
+		{lock: "b", reuses: false, success: true},
+		{lock: "b", reuses: true, success: false},
+		{lock: "b", reuses: false, success: false},
+		{lock: "b", reuses: false, success: true},
+		{lock: "a", reuses: false, success: false},
+		{lock: "b", reuses: false, success: true},
+		{lock: "b", reuses: true, success: true},
+	} {
+		putFile(t, lockfile, restore.lock)
+		env, restored := cache.reuseRepositoryIndex(lockfile, nil)
+		if got := findEnv(env, "RENV_PATHS_INDEX"); got != filepath.Join(dir, "renv", "repository-index") {
+			t.Fatalf("RENV_PATHS_INDEX = %q (env = %q)", got, env)
+		}
+		// renv drops an index that is older than this many seconds.
+		if age, err := strconv.Atoi(findEnv(env, "R_AVAILABLE_PACKAGES_CACHE_CONTROL_MAX_AGE")); err != nil || age < 365*24*3600 {
+			t.Errorf("a saved index is used for %d seconds (%v), want years", age, err)
+		}
+		if _, err := os.Stat(saved); (err == nil) != restore.reuses {
+			t.Errorf("%+v: saved index is there: %v", restore, err == nil)
+		}
+		putFile(t, saved, "{}")
+		if restore.success {
+			restored()
+		}
+	}
+	if !buildCacheFilled(t, dir) {
+		t.Error("the package cache was dropped with an index")
+	}
+}
+
+func TestReuseRepositoryIndex_LeavesAChosenIndexAlone(t *testing.T) {
+	_, dir, bundleDir := newBuildCache(t)
+	cache, err := openBuildCacheAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.close()
+	lockfile := filepath.Join(bundleDir, "renv.lock")
+	putFile(t, lockfile, "{}")
+	for _, chosen := range []string{"RENV_PATHS_INDEX=/srv/index", "R_AVAILABLE_PACKAGES_CACHE_CONTROL_MAX_AGE=60"} {
+		env, restored := cache.reuseRepositoryIndex(lockfile, []string{chosen})
+		if len(env) != 0 {
+			t.Errorf("with %s: env = %q, want none", chosen, env)
+		}
+		restored()
+	}
+	env, restored := (*buildCache)(nil).reuseRepositoryIndex(lockfile, nil)
+	if len(env) != 0 {
+		t.Errorf("without a build cache: env = %q, want none", env)
+	}
+	restored()
+}
+
+// A running app can replace the lockfile of its own version. Reading it must not
+// block the server or take up its memory.
+func TestReuseRepositoryIndex_RefusesWhatIsNoLockfile(t *testing.T) {
+	_, dir, bundleDir := newBuildCache(t)
+	cache, err := openBuildCacheAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.close()
+	for name, plant := range map[string]func(path string) error{
+		"pipe":   func(path string) error { return unix.Mkfifo(path, 0o600) },
+		"device": func(path string) error { return os.Symlink("/dev/null", path) },
+		"huge file": func(path string) error {
+			f, err := os.Create(path)
+			if err != nil {
+				return err
+			}
+			return errors.Join(f.Truncate(lockfileMaxBytes+1), f.Close())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lockfile := filepath.Join(bundleDir, "renv.lock")
+			if err := errors.Join(os.RemoveAll(lockfile), plant(lockfile)); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan []string, 1)
+			go func() {
+				env, _ := cache.reuseRepositoryIndex(lockfile, nil)
+				done <- env
+			}()
+			select {
+			case env := <-done:
+				if len(env) != 0 {
+					t.Errorf("env = %q, want none", env)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("still reading the lockfile after 10 s")
+			}
+		})
+	}
 }
 
 // Dropping the cache takes all of it, but never from under a running build, and

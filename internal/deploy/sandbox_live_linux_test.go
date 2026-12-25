@@ -286,6 +286,45 @@ true
 	}
 }
 
+// A redeploy with the same renv.lock restores with the repository index that
+// the restore before it saved in the build cache. After a restore that failed,
+// the index is fetched again.
+func TestSandboxedRSync_ReusesTheRepositoryIndex_Live(t *testing.T) {
+	if !sandbox.Supported() {
+		t.Skip("no isolation backend on this platform")
+	}
+	bin := t.TempDir()
+	putFile(t, filepath.Join(bin, "Rscript"), `#!/bin/sh
+if [ -e "$RENV_PATHS_INDEX/saved" ]; then echo reused; else mkdir -p "$RENV_PATHS_INDEX" && echo x > "$RENV_PATHS_INDEX/saved" && echo fetched; fi > index.txt
+[ ! -e fail ]
+`)
+	if err := os.Chmod(filepath.Join(bin, "Rscript"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	appsDir := t.TempDir()
+
+	for i, deploy := range []struct {
+		fails bool
+		want  string
+	}{{false, "fetched"}, {false, "reused"}, {true, "reused"}, {false, "fetched"}, {false, "reused"}} {
+		dir := BundleDir(appsDir, "myapp", fmt.Sprintf("v%d", i+1))
+		putFile(t, filepath.Join(dir, "renv.lock"), `{"Packages":{}}`)
+		if deploy.fails {
+			putFile(t, filepath.Join(dir, "fail"), "")
+		}
+		inNewVersion(context.Background(), dir, func(ctx context.Context) {
+			if err := sandboxedRSync(ctx, dir, nil); (err != nil) != deploy.fails {
+				t.Fatalf("deploy %d: err = %v, want a failure: %v", i+1, err, deploy.fails)
+			}
+		})
+		got, err := os.ReadFile(filepath.Join(dir, "index.txt"))
+		if err != nil || strings.TrimSpace(string(got)) != deploy.want {
+			t.Errorf("deploy %d: the index was %q (%v), want %s", i+1, got, err, deploy.want)
+		}
+	}
+}
+
 func precompileNewVersion(dir string) {
 	inNewVersion(context.Background(), dir, func(ctx context.Context) { precompileModules(ctx, dir) })
 }

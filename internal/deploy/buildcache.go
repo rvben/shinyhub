@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -53,8 +54,15 @@ const (
 	// buildCacheFailed is there while the app's last deploy is a failed one
 	// (NoteDeployOutcome).
 	buildCacheFailed = ".deploy-failed"
-	buildCacheTrash  = ".trash-"
+	// buildCacheRestored holds the hash of the renv.lock that was restored last,
+	// when that succeeded (reuseRepositoryIndex).
+	buildCacheRestored = ".renv-restored"
+	buildCacheTrash    = ".trash-"
 )
+
+// repositoryIndexDir is where renv keeps the indexes of the package
+// repositories, in its part of the build cache.
+const repositoryIndexDir = "repository-index"
 
 // buildCacheMinBound is the size below which a build cache is never trimmed.
 const buildCacheMinBound = 512 * MiB
@@ -62,6 +70,7 @@ const buildCacheMinBound = 512 * MiB
 // buildCache is an app's build cache, held open for one build step or hook.
 // The nil value means the step has none and keeps its caches in the bundle.
 type buildCache struct {
+	dir                string
 	uv, renv, bytecode string
 	release            func()
 }
@@ -135,6 +144,7 @@ func openBuildCacheAt(dir string) (*buildCache, error) {
 		return nil, err
 	}
 	cache := &buildCache{
+		dir:      dir,
 		uv:       filepath.Join(dir, buildCacheUV),
 		renv:     filepath.Join(dir, buildCacheRenv),
 		bytecode: filepath.Join(dir, buildCacheBytecode),
@@ -483,6 +493,59 @@ func copyRootFile(src, dst *os.Root, from, to string) error {
 	return err
 }
 
+// reuseRepositoryIndex lets renv::restore use the package repositories' indexes
+// that the app's last restore saved, when that one succeeded with the same
+// lockfile. renv 1.2 and newer look every package up in them, also the ones in
+// the package cache, and fetching them takes seconds. renv itself trusts a saved
+// index for an hour, but its age does not matter for a package that the lockfile
+// has a version for: renv takes a version that has left a repository's index
+// from the repository's archive. Any other package stays at the version it got
+// until the lockfile changes.
+//
+// The index of any other restore is not used, because a restore can fail over
+// what is in it, such as a mirror that did not have a package version yet.
+//
+// It returns the environment for the restore, and what to call when the restore
+// has succeeded. When the restore's environment has either variable already, the
+// index is left to whoever set it.
+func (c *buildCache) reuseRepositoryIndex(lockfile string, appEnv []string) (env []string, restored func()) {
+	const dirVar, maxAgeVar = "RENV_PATHS_INDEX", "R_AVAILABLE_PACKAGES_CACHE_CONTROL_MAX_AGE"
+	set := append(process.SanitizedEnv(), appEnv...)
+	if c == nil || envSets(set, dirVar) || envSets(set, maxAgeVar) {
+		return nil, func() {}
+	}
+	index := filepath.Join(c.renv, repositoryIndexDir)
+	marker := filepath.Join(c.dir, buildCacheRestored)
+	hash, err := func() (string, error) {
+		hash, err := hashLockfile(lockfile)
+		if err != nil {
+			return "", err
+		}
+		last, err := os.ReadFile(marker)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		// Gone until this restore has succeeded, however it ends.
+		if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if string(last) == hash {
+			return hash, nil
+		}
+		return hash, fsx.RemoveAll(index)
+	}()
+	if err != nil {
+		slog.Warn("package repository index is fetched again for this restore", "dir", c.dir, "err", err)
+		return nil, func() {}
+	}
+	const tenYears = "315360000"
+	return []string{dirVar + "=" + index, maxAgeVar + "=" + tenYears}, func() {
+		if err := os.WriteFile(marker, []byte(hash), 0o640); err != nil {
+			slog.Warn("package repository index is not kept for the next restore", "dir", c.dir, "err", err)
+		}
+	}
+}
+
 // buildSandboxApplies reports whether dependency builds and hooks run in this
 // server's own build sandbox.
 func buildSandboxApplies() bool {
@@ -495,4 +558,34 @@ func envSets(env []string, name string) bool {
 		v, ok := strings.CutPrefix(kv, name+"=")
 		return ok && v != ""
 	})
+}
+
+// lockfileMaxBytes is far above the size of any real lockfile.
+const lockfileMaxBytes = 64 * MiB
+
+// hashLockfile returns the hash of a lockfile in a version directory. A running
+// app can write there, so what it finds may be a pipe or a device, which would
+// block the server or never end.
+func hashLockfile(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(f, lockfileMaxBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if n > lockfileMaxBytes {
+		return "", fmt.Errorf("%s is too large for a lockfile", path)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }

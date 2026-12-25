@@ -435,10 +435,11 @@ func sandboxedRSync(ctx context.Context, dir string, appEnv []string) error {
 		return err
 	}
 	argv := process.RenvRestoreArgv(lib)
+	indexEnv, restored := stepBuildCache(ctx).reuseRepositoryIndex(lockfile, appEnv)
 	// The plain-output policy goes after the app's own env so an app-set
 	// NO_COLOR cannot re-enable renv's escape sequences in output this function
 	// embeds in a structured error (os/exec is last-occurrence-wins).
-	buildEnv := append(append([]string{}, appEnv...), process.RenvPlainOutputEnv()...)
+	buildEnv := slices.Concat(appEnv, indexEnv, process.RenvPlainOutputEnv())
 	out, err := buildStepRunner(ctx, dir, argv, buildEnv)
 	if err != nil {
 		switch ctx.Err() {
@@ -449,6 +450,7 @@ func sandboxedRSync(ctx context.Context, dir string, appEnv []string) error {
 		}
 		return fmt.Errorf("%w\n%s", err, process.StripANSI(out))
 	}
+	restored()
 	return nil
 }
 
