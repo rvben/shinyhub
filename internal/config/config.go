@@ -1398,9 +1398,10 @@ type SnapshotConfig struct {
 	// MaxSuspended caps concurrently suspended replicas (GC evicts the oldest
 	// beyond it). Defaults to 16; a value <= 0 falls back to the default.
 	MaxSuspended int
-	// ReclaimMinFraction is the minimum fraction of a replica's pre-suspend RSS
-	// that must be reclaimed for the freeze to count as "freed"; below it the
-	// replica falls back to Stop. Must be in (0, 1]; defaults to 0.8.
+	// ReclaimMinFraction is the minimum fraction of a replica's memory that must
+	// be out of RAM for the freeze to count as "freed"; below it the replica falls
+	// back to Stop. A freeze aims to leave half of the remainder in RAM, which
+	// keeps the pages the next wake needs. Must be in (0, 1]; defaults to 0.8.
 	ReclaimMinFraction float64
 	// RestoreOnStartup re-boots and re-freezes apps that were hibernated before a
 	// server restart, so their next access is a warm resume instead of a cold

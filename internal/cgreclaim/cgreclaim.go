@@ -33,6 +33,11 @@ type Memory struct{ RAM, Swap uint64 }
 // minFraction of it is out of RAM, and returns the memory before and after. freed
 // is false when the RAM stopped shrinking short of that, or the time ran out.
 //
+// It aims to leave half of what minFraction allows in RAM. The kernel evicts the
+// least recently used pages first, so what stays is what the app's last requests
+// touched, and the next wake finds those pages in place. Evicting them too saves
+// a few MB and makes every wake read them back one page fault at a time.
+//
 // One request is not enough: a page on its way to swap stays charged until its
 // write completes, so the first pass returns with much of the memory still
 // counted, and a later pass collects it.
@@ -53,10 +58,14 @@ func untilFreed(minFraction float64, read func() (Memory, error), reclaim func(u
 	}
 	after = before
 	total := before.RAM + before.Swap
+	keep := uint64(float64(total) * (1 - minFraction) / 2)
+	if total > 0 && before.RAM <= keep {
+		return before, after, true, nil
+	}
 	start := time.Now()
 	progressAt := start
 	for {
-		if err = reclaim(after.RAM); err != nil {
+		if err = reclaim(after.RAM - keep); err != nil {
 			return before, after, false, fmt.Errorf("reclaim: %w", err)
 		}
 		now, err := read()

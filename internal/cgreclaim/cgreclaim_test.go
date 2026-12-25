@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -67,6 +68,7 @@ func TestUntilFreed(t *testing.T) {
 		// Woken and barely used: 80% of 15 MB cannot be reclaimed, but 87% of the
 		// app was out of RAM before the freeze began.
 		{"most of it in swap already", []Memory{{15 * mb, 99 * mb}, {14 * mb, 99 * mb}}, true, 1},
+		{"no more in RAM than a freeze leaves there", []Memory{{9 * mb, 99 * mb}}, true, 0},
 		{"just below the bar", []Memory{{100 * mb, 0}, {21 * mb, 79 * mb}}, false, 21},
 	}
 	for _, c := range cases {
@@ -85,6 +87,24 @@ func TestUntilFreed(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Every pass asks for what is above half of the share that may stay in RAM. Asking
+// for more evicts the pages the app's next request needs.
+func TestUntilFreed_LeavesRecentPagesInRAM(t *testing.T) {
+	for _, c := range []struct {
+		minFraction float64
+		want        []uint64
+	}{{0.8, []uint64{900, 300}}, {0.5, []uint64{750}}, {1, []uint64{1000, 400}}} {
+		cg := &fakeCgroup{readings: []Memory{{RAM: 1000}, {RAM: 400, Swap: 600}, {RAM: 0, Swap: 1000}}}
+		if _, _, freed, err := untilFreed(c.minFraction, cg.read, cg.reclaim); !freed || err != nil {
+			t.Fatalf("min fraction %v: freed = %v, %v", c.minFraction, freed, err)
+		}
+		// The share is a floating point product, so allow a byte of rounding.
+		if !slices.EqualFunc(cg.requests, c.want, func(got, want uint64) bool { return got-want+1 <= 2 }) {
+			t.Errorf("min fraction %v: requests = %v, want %v", c.minFraction, cg.requests, c.want)
+		}
 	}
 }
 

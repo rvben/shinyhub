@@ -70,8 +70,8 @@ func TestReadCgroupProcs(t *testing.T) {
 // TestNativeAppCgroup_Integration exercises the per-app cgroup helpers
 // (setupAppCgroup, teardownAppCgroup) and NativeRuntime.Suspend end to end against
 // a hand-built delegated subtree with a 200MB anon hog, asserting that Suspend
-// frees the RAM, frees it again for an app that was woken and barely used,
-// and that teardown removes the cgroup. It deliberately does NOT call ensureDelegatedBase
+// frees the RAM, frees it again for an app that was woken and barely used without
+// evicting the memory that app keeps using, and that teardown removes the cgroup. It deliberately does NOT call ensureDelegatedBase
 // (which would move the test runner's own cgroup); the self-move is verified in a
 // systemd-service context (N5).
 //
@@ -97,7 +97,8 @@ func TestNativeAppCgroup_Integration(t *testing.T) {
 		t.Fatalf("enable +memory on base: %v (root cgroup may not delegate memory)", err)
 	}
 
-	// A python3 hog that parks on stdin, then allocates + touches 200MB. Parking
+	// A python3 hog that parks on stdin, allocates + touches 200MB, and from then on
+	// uses the first 4MB, the way an app uses the same pages for every page view. Parking
 	// first lets us move it into the app cgroup BEFORE it allocates, so the RAM is
 	// charged to the app cgroup (not wherever the test runner lives).
 	const hogPy = `
@@ -107,7 +108,11 @@ b = bytearray(200*1024*1024)
 for i in range(0, len(b), 4096):
     b[i] = 1
 sys.stdout.write('ready\n'); sys.stdout.flush()
-time.sleep(60)
+end = time.time() + 60
+while time.time() < end:
+    for i in range(0, 4*1024*1024, 4096):
+        b[i] = 1
+    time.sleep(0.02)
 `
 	cmd := exec.Command("python3", "-u", "-c", hogPy)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // isolate the signal group
@@ -138,7 +143,15 @@ time.sleep(60)
 	r.SetSnapshot(true, 0.8)
 	r.cgroupBaseReady = true
 	r.appCgroups[pid] = dir
-	for _, round := range []string{"first freeze", "frozen again right after a wake"} {
+	majorFaults := func() uint64 {
+		t.Helper()
+		n, err := cgreclaim.Stat(dir, "pgmajfault")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for i, round := range []string{"first freeze", "frozen again right after a wake"} {
 		pre, err := cgreclaim.Read(dir)
 		if err != nil {
 			t.Fatalf("%s: read memory (pre): %v", round, err)
@@ -155,8 +168,17 @@ time.sleep(60)
 			t.Fatalf("%s: read memory (post): %v", round, err)
 		}
 		t.Logf("%s: ram %dMB -> %dMB, swap %dMB -> %dMB", round, pre.RAM>>20, post.RAM>>20, pre.Swap>>20, post.Swap>>20)
+		faults := majorFaults()
 		if _, err := r.Resume(context.Background(), RunHandle{PID: pid}); err != nil {
 			t.Fatalf("%s: Resume: %v", round, err)
+		}
+		time.Sleep(time.Second) // let it use its 4MB again
+		faults = majorFaults() - faults
+		t.Logf("%s: %d page reads from swap after the wake", round, faults)
+		// 4MB is 1024 pages. After the first freeze the kernel cannot tell them from
+		// the rest yet; once a wake has used them, they must stay.
+		if i > 0 && faults > 50 {
+			t.Errorf("%s: the wake read %d pages back from swap; the app's recently used memory was evicted", round, faults)
 		}
 		if st := settledProcState(pid); st == 'T' {
 			t.Fatalf("%s: process still stopped after Resume", round)
