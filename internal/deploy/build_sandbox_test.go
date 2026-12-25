@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rvben/shinyhub/internal/sandbox"
 )
 
 // findEnv returns the value of name in env ("NAME=value" entries), or "".
@@ -156,8 +158,9 @@ func TestRequirementsAppBuildsOnlyThroughTheConfinedRunner(t *testing.T) {
 	}
 	want := []string{
 		"uv init --bare --name shinyhub-app",
-		"uv add --requirements requirements.txt",
-		"uv add pydantic",
+		"uv venv",
+		"uv add --no-sync --requirements requirements.txt",
+		"uv add --no-sync pydantic",
 		"uv sync",
 	}
 	if !slices.Equal(steps, want) {
@@ -165,5 +168,40 @@ func TestRequirementsAppBuildsOnlyThroughTheConfinedRunner(t *testing.T) {
 	}
 	if _, err := os.Stat(started); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("uv ran outside the confined runner (%v)", err)
+	}
+}
+
+// A build or post-deploy hook in a version that an earlier release installed
+// must not start with package files the version shares with other apps.
+func TestSandboxedCommand_SeparatesPackageFiles(t *testing.T) {
+	if !sandbox.Supported() {
+		t.Skip("no build sandbox on this platform")
+	}
+	t.Setenv("UV_PYTHON_INSTALL_DIR", "")
+	base := t.TempDir()
+	dir := filepath.Join(base, "demo", "versions", "v1")
+	shared := filepath.Join(base, "cache", "pkg.py")
+	pkg := filepath.Join(dir, ".venv", "lib", "pkg.py")
+	for _, d := range []string{filepath.Dir(shared), filepath.Dir(pkg)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(shared, []byte("x = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(shared, pkg); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := sandboxedCommand(dir, []string{"sh", "-c", "true"}); err != nil {
+		t.Fatal(err)
+	}
+	a, errA := os.Stat(shared)
+	b, errB := os.Stat(pkg)
+	if errA != nil || errB != nil {
+		t.Fatal(errA, errB)
+	}
+	if os.SameFile(a, b) {
+		t.Error("the step starts with a package file the version shares with other apps")
 	}
 }

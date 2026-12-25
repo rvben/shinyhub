@@ -118,6 +118,7 @@ func sandboxedCommandFor(dir string, argv []string, confinement func(string) (sa
 	if err != nil {
 		return nil, nil, none, fmt.Errorf("resolve command %q: %w", argv[0], err)
 	}
+	process.SeparatePackageFiles(absDir)
 	spec, extraEnv = confinement(absDir)
 	return append([]string{bin}, argv[1:]...), extraEnv, spec, nil
 }
@@ -249,8 +250,9 @@ func runSandboxedBuildStepWith(ctx context.Context, dir string, argv []string, a
 	// sandbox's redirects go last so they always win under os/exec's
 	// last-occurrence-wins dedup. The host build interpreter policy goes after
 	// all of them so it is authoritative over an app-set UV_PYTHON_* (its keys
-	// are disjoint from the sandbox redirects).
-	env := process.WithBuildInterpreterPolicy(append(append(process.SanitizedEnv(), appEnv...), extraEnv...))
+	// are disjoint from the sandbox redirects). UVCopyPackages is as final: a step
+	// without a sandbox installs from the uv cache that all apps share.
+	env := append(process.WithBuildInterpreterPolicy(append(append(process.SanitizedEnv(), appEnv...), extraEnv...)), process.UVCopyPackages)
 	cmd.Env = env
 	release, err := confine(cmd, spec)
 	if err != nil {
@@ -285,6 +287,9 @@ func runSandboxedBuildStepWith(ctx context.Context, dir string, argv []string, a
 // Both install a shipped uv.lock as-is (--frozen) unless it is stale against
 // pyproject.toml; see process.LockSyncFlags. A newly uploaded bundle never
 // gets here with a stale lock: the deploy handler refuses it first.
+//
+// A requirements.txt-only app becomes a project first, through
+// sandboxedEnsureProject.
 func sandboxedPythonSync(ctx context.Context, dir string, appEnv []string) error {
 	if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); os.IsNotExist(err) {
 		return nil
@@ -307,9 +312,9 @@ func sandboxedPythonSync(ctx context.Context, dir string, appEnv []string) error
 	return nil
 }
 
-// sandboxedEnsureProject is ensureProjectFn's production default: the
-// conversion of a requirements.txt-only app into a uv project, with each of its
-// uv steps confined like the `uv sync` that follows it.
+// sandboxedEnsureProject is ensureProjectFn's production default. It runs the uv
+// steps of the conversion as build steps, with the sync's uv cache (see
+// process.EnsureProject).
 func sandboxedEnsureProject(ctx context.Context, dir string, appEnv []string) error {
 	return process.EnsureProject(ctx, dir, appEnv, func(ctx context.Context, dir string, argv, env []string) ([]byte, error) {
 		return buildStepRunner(ctx, dir, argv, env)

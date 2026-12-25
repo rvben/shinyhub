@@ -169,3 +169,81 @@ func TestEnsureProject_RealUVFailureMasksExpandedSecrets(t *testing.T) {
 		t.Errorf("error lost uv's masked output: %v", err)
 	}
 }
+
+// Two requirements.txt apps installed from the same uv cache must not share
+// package files: an app can write to its own .venv, and through a hardlink
+// that write would land in the other app and in the cache. The bundle asks
+// for hardlinks in its uv.toml, and so does the environment.
+//
+// The conversion must not install anything: a cached file that was altered
+// through such a link would reach the next app with it. It leaves an
+// environment with the Python it found, which a sandboxed sync cannot find.
+func TestEnsureProject_RealUVAppsShareNoPackageFiles(t *testing.T) {
+	if _, err := exec.LookPath("uv"); err != nil {
+		t.Skip("uv not installed")
+	}
+	const dist = "shinyhub-link-probe"
+	wheelName, wheel := probeWheel(t, dist, "1.0")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimSuffix(r.URL.Path, "/") {
+		case "/simple/" + dist:
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprintf(w, `<html><body><a href="/files/%s">%s</a></body></html>`, wheelName, wheelName)
+		case "/files/" + wheelName:
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(wheel)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	for _, k := range []string{"UV_DEFAULT_INDEX", "UV_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	// One parent for the cache and the apps keeps them on one filesystem,
+	// where hardlinks are possible.
+	root := t.TempDir()
+	t.Setenv("UV_CACHE_DIR", filepath.Join(root, "cache"))
+	t.Setenv("UV_LINK_MODE", "hardlink")
+
+	var installed []string
+	for _, app := range []string{"one", "two"} {
+		dir := filepath.Join(root, app)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeBundleFile(t, dir, "requirements.txt", "--index-url "+srv.URL+"/simple\n"+dist+"\n")
+		writeBundleFile(t, dir, "uv.toml", "link-mode = \"hardlink\"\n")
+		if err := process.EnsureProject(context.Background(), dir, []string{"UV_LINK_MODE=hardlink"}, process.RunBuildStepOnHost); err != nil {
+			t.Fatalf("EnsureProject(%s): %v", app, err)
+		}
+		module := filepath.Join(dir, ".venv", "lib", "python*", "site-packages", "shinyhub_link_probe.py")
+		if found, err := filepath.Glob(module); err != nil || len(found) != 0 {
+			t.Fatalf("the conversion of %s installed %v (%v)", app, found, err)
+		}
+		if out, err := exec.Command(filepath.Join(dir, ".venv", "bin", "python"), "-V").CombinedOutput(); err != nil {
+			t.Fatalf("the conversion of %s left no working Python: %v\n%s", app, err, out)
+		}
+		if err := process.Sync(context.Background(), dir); err != nil {
+			t.Fatalf("Sync(%s): %v", app, err)
+		}
+		found, err := filepath.Glob(module)
+		if err != nil || len(found) != 1 {
+			t.Fatalf("installed module in %s: %v, %v", app, found, err)
+		}
+		installed = append(installed, found[0])
+	}
+
+	if err := os.WriteFile(installed[0], []byte("VALUE = 666\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.ReadFile(installed[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(other) != "VALUE = 42\n" {
+		t.Errorf("writing a package file in one app changed the other's: %q", other)
+	}
+}

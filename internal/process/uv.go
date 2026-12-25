@@ -2,7 +2,9 @@ package process
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -26,12 +28,24 @@ func CheckUV() error {
 // is scrubbed of server secrets via SanitizedEnv; env (the app's own variables
 // and its requirements index configuration, see ReadRequirementsBuild) is
 // layered on top, and the host build interpreter policy stays authoritative.
+//
+// These commands use the service user's uv cache, which every app on the host
+// shares, so UVCopyPackages comes last: neither the app's variables nor a
+// uv.toml in the bundle can turn package hardlinks back on.
 func uvBuildCmd(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "uv", args...)
 	cmd.Dir = dir
-	cmd.Env = WithBuildInterpreterPolicy(append(SanitizedEnv(), env...))
+	cmd.Env = append(WithBuildInterpreterPolicy(append(SanitizedEnv(), env...)), UVCopyPackages)
 	return cmd
 }
+
+// UVCopyPackages makes uv install packages as files of their own instead of
+// hardlinks into its cache. The build sandbox and the app sandbox check paths,
+// not inodes: an app may write anywhere in its own .venv, and a write to a
+// hardlinked file there also changes the cache entry and the .venv of every
+// app installed from it. On a filesystem with reflinks the copy shares its
+// blocks with the cache until one of them is written.
+const UVCopyPackages = "UV_LINK_MODE=copy"
 
 // uvSyncCmd builds the `uv sync` command.
 func uvSyncCmd(ctx context.Context, dir string, env, flags []string) *exec.Cmd {
@@ -139,11 +153,11 @@ func uvAddRequirementsArgv(flags []string) []string {
 	// uv parses the requirements file (including its grammar) and writes the
 	// resolved deps into pyproject.toml plus a native uv.lock. It does not
 	// apply the file's index options, which arrive through env and flags.
-	return append([]string{"uv", "add", "--requirements", "requirements.txt"}, flags...)
+	return append([]string{"uv", "add", "--no-sync", "--requirements", "requirements.txt"}, flags...)
 }
 
 func uvAddArgv(flags []string, pkgs ...string) []string {
-	return append(append([]string{"uv", "add"}, flags...), pkgs...)
+	return append(append([]string{"uv", "add", "--no-sync"}, flags...), pkgs...)
 }
 
 // requirementDistName extracts the lowercased distribution name from one
@@ -182,16 +196,21 @@ func requirementsImplyPydantic(requirements string) bool {
 // EnsureProject converts a requirements.txt-only Python app into a uv project so
 // it gains a native uv.lock (fully pinned, hashed, requires-python-aware) and
 // launches in project mode. Reproducibility then comes from one mechanism -
-// uv.lock - for both author-provided and requirements-based apps.
+// uv.lock - for both author-provided and requirements-based apps. It installs
+// no packages; the `uv sync` that follows does.
+//
+// run runs every uv step, because each can run code the deployer controls: uv
+// executes the Python that the bundle or the app's environment names, and `uv
+// add` may have to run a source package's build backend to learn its
+// dependencies. A server passes the runner that confines its builds. It has to be
+// the one the sync uses: uv does not record the credentials of a Git requirement
+// in the project, and the sync can install it only because the uv cache they
+// share holds the repository.
 //
 // It is a no-op when a pyproject.toml is already present (the author's, or a
 // prior conversion) or when there is no requirements.txt to convert. When it
 // fails it removes the half-built project, so nothing takes an incomplete one
 // for the author's.
-//
-// Every uv step goes through run: resolving and adding requirements builds the
-// source distributions and local packages among them, so `uv add` executes
-// their build backends just as `uv sync` does.
 //
 // appEnv is the app's own environment, which the conversion sees as the app
 // process does (private index credentials are commonly stored there). The
@@ -201,20 +220,28 @@ func EnsureProject(ctx context.Context, dir string, appEnv []string, run BuildSt
 	if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); err == nil {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(dir, "requirements.txt")); err != nil {
+	// Read before uv runs: a build backend can write to the bundle.
+	requirements, err := os.ReadFile(filepath.Join(dir, "requirements.txt"))
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read requirements.txt: %w", err)
 	}
 	build, err := ReadRequirementsBuild(dir, appEnv)
 	if err != nil {
 		return err
 	}
-	// Read before uv runs: a build backend can write to the bundle.
-	requirements, err := os.ReadFile(filepath.Join(dir, "requirements.txt"))
-	if err != nil {
-		return fmt.Errorf("read requirements.txt: %w", err)
-	}
 	if out, err := run(ctx, dir, uvInitArgv(), build.Env); err != nil {
 		return fmt.Errorf("uv init: %w\n%s", err, build.Output(out))
+	}
+	// `uv init` and `uv venv` choose the app's Python. The later steps use the
+	// environment's.
+	if _, err := os.Stat(filepath.Join(dir, ".venv")); errors.Is(err, fs.ErrNotExist) {
+		if out, err := run(ctx, dir, []string{"uv", "venv"}, build.Env); err != nil {
+			removeSynthesizedProject(dir)
+			return fmt.Errorf("uv venv: %w\n%s", err, build.Output(out))
+		}
 	}
 	if out, err := run(ctx, dir, uvAddRequirementsArgv(build.Flags), build.Env); err != nil {
 		removeSynthesizedProject(dir)

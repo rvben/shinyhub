@@ -135,6 +135,29 @@ func TestDependencySetupCmdsScrubServerSecrets(t *testing.T) {
 	}
 }
 
+// uv installs from a cache all apps share, and the app sandbox checks paths
+// rather than inodes, so a hardlinked package file would let one app rewrite
+// another's. The app's own environment must not be able to ask for links.
+func TestUVBuildCmdsNeverHardlinkFromTheSharedCache(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	appEnv := []string{"UV_LINK_MODE=hardlink"}
+	cmds := map[string]*exec.Cmd{
+		"uv sync": uvSyncCmd(ctx, dir, appEnv, nil),
+		"uv add":  uvBuildCmd(ctx, dir, appEnv, "add", "shiny"),
+	}
+	for name, cmd := range cmds {
+		var effective string
+		for _, e := range cmd.Env {
+			if v, ok := strings.CutPrefix(e, "UV_LINK_MODE="); ok {
+				effective = v // os/exec keeps the last value of a repeated key
+			}
+		}
+		if effective != "copy" {
+			t.Errorf("%s: effective UV_LINK_MODE = %q, want \"copy\"", name, effective)
+		}
+	}
+}
+
 // TestNativeChildEnvIncludesSecretEnv verifies the native runtime concatenates
 // SecretEnv into the child process environment after Env, so secret env vars
 // still reach the app exactly as plaintext env (no behavior change vs a single

@@ -13,9 +13,7 @@ Per-app env vars reach every code path the app controls: the app process, the
 host-side dependency build (`uv sync` / `renv::restore`), and post-deploy
 hooks. The build and hooks see the same variables the app sees at start, so a
 private package-index credential stored as a secret env var works during
-dependency resolution. (One exception: the best-effort conversion of a
-requirements.txt-only bundle into a uv project sees only the service
-environment, not per-app vars.)
+dependency resolution.
 
 ## When to use env vars vs persistent data
 

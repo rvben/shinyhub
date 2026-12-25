@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,6 +100,46 @@ func TestEnsureProject_AppliesRequirementsIndex(t *testing.T) {
 		if strings.Contains(strings.Join(c.args, " "), "s3cret") {
 			t.Errorf("credential in argv: %v", c.args)
 		}
+	}
+}
+
+// The conversion records packages without installing them, and creates the
+// environment with the Python it found unless the project already has one, as
+// under `shinyhub dev`. Every step can run code of the bundle, so each goes to
+// the build step runner.
+func TestEnsureProject_PreparesTheEnvironmentWithoutPackages(t *testing.T) {
+	for name, want := range map[string][]string{
+		"new":      {"run: init", "run: venv", "run: add --no-sync", "run: add --no-sync"},
+		"existing": {"run: init", "run: add --no-sync", "run: add --no-sync"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := installFakeUV(t)
+			dir := t.TempDir()
+			writeBundleFile(t, dir, "requirements.txt", "shiny\n")
+			if name == "existing" {
+				writeBundleFile(t, filepath.Join(dir, ".venv"), "pyvenv.cfg", "")
+			}
+			run := func(ctx context.Context, dir string, argv, env []string) ([]byte, error) {
+				return process.RunBuildStepOnHost(ctx, dir, argv, append(env, "UV_TEST_RUNNER=1"))
+			}
+			if err := process.EnsureProject(context.Background(), dir, nil, run); err != nil {
+				t.Fatalf("EnsureProject: %v", err)
+			}
+			var got []string
+			for _, c := range calls() {
+				step := c.args[0]
+				if step == "add" {
+					step += " " + c.args[1]
+				}
+				if c.env["UV_TEST_RUNNER"] != "" {
+					step = "run: " + step
+				}
+				got = append(got, step)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("uv steps = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

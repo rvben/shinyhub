@@ -367,7 +367,8 @@ func (r *NativeRuntime) launchCommand(p StartParams) (*exec.Cmd, *sandbox.Launch
 
 // sandboxed resolves the isolation of p's command: the policy, the argv with an
 // absolute executable, and the extra env the app needs under it. It creates the
-// app's private temp dir. When isolation is off or unsupported it returns the
+// app's private temp dir and makes sure the version shares no package files with
+// other apps. When isolation is off or unsupported it returns the
 // command unchanged and a policy that restricts nothing.
 func (r *NativeRuntime) sandboxed(p StartParams) (argv, extraEnv []string, spec sandbox.Spec, err error) {
 	none := sandbox.Spec{Level: sandbox.LevelOff}
@@ -410,6 +411,7 @@ func (r *NativeRuntime) sandboxed(p StartParams) (argv, extraEnv []string, spec 
 			return nil, nil, none, fmt.Errorf("resolve app cache dir %q: %w", p.AppCachePath, err)
 		}
 	}
+	SeparatePackageFiles(appDir)
 	spec = sandbox.ComputeSpec(r.isolation, appDir, dataDir, cacheDir)
 	// A private TMPDIR inside the app dir (already writable) gives a well-behaved
 	// app an isolated temp area. If it cannot be created (e.g. a read-only

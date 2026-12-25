@@ -41,6 +41,10 @@ func TestEnsureProject_ShinyAppGetsPydantic(t *testing.T) {
 		t.Fatalf("pydantic missing from uv.lock after EnsureProject for a shiny app")
 	}
 
+	if err := Sync(context.Background(), dir); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
 	// The .venv must be able to import shiny.ui (which loads shinychat -> pydantic).
 	cmd := exec.Command("uv", "run", "--frozen", "--no-sync", "python", "-c", "import shiny.ui")
 	cmd.Dir = dir
