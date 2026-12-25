@@ -403,3 +403,32 @@ func TestCleanupUploadTemp_RemovesOldEntries(t *testing.T) {
 		t.Errorf("fresh file should remain: %v", err)
 	}
 }
+
+// Only the hub's own upload directory at the top of the data dir is left out of
+// the size. A directory of that name deeper down is the app's and counts.
+func TestDataSizeCountsANestedDirectoryNamedLikeTheUploadDir(t *testing.T) {
+	dir := t.TempDir()
+	for _, rel := range []string{UploadTempDir + "/partial", "a/" + UploadTempDir + "/kept"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, UploadTempDir, "partial"), []byte("123"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if size, err := DirSize(dir); err != nil || size != 0 {
+		t.Fatalf("size with an upload in progress = %d (%v), want 0", size, err)
+	}
+	if found, err := HasAnyFile(dir); err != nil || found {
+		t.Fatalf("has files with an upload in progress = %v (%v), want false", found, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", UploadTempDir, "kept"), []byte("12345"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if size, err := DirSize(dir); err != nil || size != 5 {
+		t.Errorf("size = %d (%v), want the 5 bytes of the nested file", size, err)
+	}
+	if found, err := HasAnyFile(dir); err != nil || !found {
+		t.Errorf("has files = %v (%v), want true", found, err)
+	}
+}

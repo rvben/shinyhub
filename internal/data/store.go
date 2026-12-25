@@ -316,12 +316,14 @@ func Delete(dataDir, rel string) error {
 }
 
 // DirSize returns the total byte size of all regular files under dataDir,
-// excluding the UploadTempDir subtree. Files the app deletes during the walk
-// count as gone; a missing dataDir is empty.
+// excluding the UploadTempDir directly under dataDir. A directory of that name
+// deeper in the tree is the app's own data and counts. Files the app deletes
+// during the walk count as gone; a missing dataDir is empty.
 func DirSize(dataDir string) (int64, error) {
 	var total int64
+	uploadTemp := filepath.Join(dataDir, UploadTempDir)
 	err := fsx.WalkLive(dataDir, func(p string, d os.DirEntry) error {
-		if d.IsDir() && d.Name() == UploadTempDir && p != dataDir {
+		if d.IsDir() && p == uploadTemp {
 			return filepath.SkipDir
 		}
 		if !d.Type().IsRegular() {
@@ -338,7 +340,7 @@ func DirSize(dataDir string) (int64, error) {
 }
 
 // HasAnyFile reports whether dataDir contains at least one regular file,
-// excluding the UploadTempDir subtree, stopping at the first one found instead
+// excluding the UploadTempDir directly under dataDir, stopping at the first one found instead
 // of visiting every entry the way DirSize does. Callers that only need to know
 // whether an app has any data at all (rather than how much) should use this
 // instead of DirSize(dataDir) > 0: on a data dir with many files, or one
@@ -347,8 +349,9 @@ func DirSize(dataDir string) (int64, error) {
 // found. A missing dataDir is "no data", not an error, matching DirSize.
 func HasAnyFile(dataDir string) (bool, error) {
 	var found bool
+	uploadTemp := filepath.Join(dataDir, UploadTempDir)
 	err := fsx.WalkLive(dataDir, func(p string, d os.DirEntry) error {
-		if d.IsDir() && d.Name() == UploadTempDir && p != dataDir {
+		if d.IsDir() && p == uploadTemp {
 			return filepath.SkipDir
 		}
 		if d.Type().IsRegular() {
