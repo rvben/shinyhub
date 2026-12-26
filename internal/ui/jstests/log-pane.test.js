@@ -115,6 +115,20 @@ test('onerror reports a status without closing the stream (native EventSource re
   assert.equal(status.hidden, false);
 });
 
+test('a refused reconnect says that the stream ended, not that it is reconnecting', () => {
+  const { doc, pane } = setup();
+  pane.open({ titleText: 'Logs: demo', url: '/api/apps/demo/logs' });
+  const es = FakeEventSource.instances[0];
+  es.readyState = 0;
+  es.error();
+  const status = doc.getElementById('log-pane-status');
+  assert.match(status.textContent, /reconnecting/);
+  es.readyState = 2;
+  es.error();
+  assert.match(status.textContent, /ended/);
+  assert.doesNotMatch(status.textContent, /reconnecting/);
+});
+
 test('onopen clears the disconnected status after a reconnect', () => {
   const { doc, pane } = setup();
   pane.open({ titleText: 'Logs: demo', url: '/api/apps/demo/logs' });

@@ -851,7 +851,13 @@ func runAppsLogs(cmd *cobra.Command, args []string, f *appsLogsFlags) error {
 		return nil
 	}
 	// SSE stream: strip framing before handing each line to the writer.
-	return eachEventLine(resp.Body, sw.WriteLine)
+	if err := eachEventLine(resp.Body, sw.WriteLine); err != nil {
+		return err
+	}
+	// A followed log has no end of its own: the server closed the stream, as it
+	// does when it restarts and when the credential expires or loses access.
+	fmt.Fprintln(cmd.ErrOrStderr(), "Note: the server ended the log stream; run the command again to continue")
+	return nil
 }
 
 func fetchAppLogSources(cfg *cliConfig, slug string) ([]appLogSource, error) {

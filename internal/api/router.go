@@ -215,6 +215,9 @@ type Server struct {
 	// authorization.
 	dataLockWait func(slug string)
 
+	// logHeartbeat is the heartbeat interval of followed logs; tests shorten it.
+	logHeartbeat time.Duration
+
 	// appMutationAuthorized, when set, is called once a request that changes
 	// an app has been authorized for it, before it writes. Tests use it to
 	// hold a mutation in that window.
@@ -343,6 +346,7 @@ func New(cfg *config.Config, store *db.Store, manager *process.Manager, prx *pro
 		tokenLimiter:            newKeyedRateLimiter(20, time.Minute),
 		dataLimiter:             newKeyedRateLimiter(120, time.Minute),
 		actionLimiter:           newKeyedRateLimiter(30, time.Minute),
+		logHeartbeat:            logHeartbeatInterval,
 		oauthLimiter:            newKeyedRateLimiter(20, time.Minute),
 		oidcLoginLimiter:        newKeyedRateLimiter(600, time.Minute),
 		oidcCallbackLimiter:     newKeyedRateLimiter(600, time.Minute),

@@ -674,6 +674,30 @@ func TestAppsLogs_Piped_EmitsNDJSON(t *testing.T) {
 	}
 }
 
+// A followed log that the server ends says so, so that it cannot pass for an
+// app that has gone quiet, and is not requested again.
+func TestAppsLogs_SaysThatTheServerEndedTheStream(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "id: 5\ndata: hello\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	if err := saveConfig(&cliConfig{Host: srv.URL, Token: "shk_test"}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := execCLI(t, "apps", "logs", "demo", "--follow", "-o", "table")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "hello") || !strings.Contains(out, "server ended the log stream") || requests != 1 {
+		t.Errorf("%d requests, output:\n%s", requests, out)
+	}
+}
+
 // TestAppsLogs_NonInteractive_DefaultsToOneShot verifies that when stdout is
 // not a terminal (the default in tests), apps logs sends ?follow=false without
 // requiring an explicit --no-follow flag. This is the CI-safe default.

@@ -1272,6 +1272,15 @@ func (s *Server) handleScheduleRunLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	if follow {
 		run = s.awaitRunLog(r.Context(), run)
+		// The log may have taken a while to appear, so the caller is authorized
+		// for it as a new request would be.
+		if credentialExpired(r.Context(), time.Now()) {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if app, ok = s.rereadAuthorizedApp(w, r, app.Slug, app.ID); !ok {
+			return
+		}
 	}
 	if run.LogPath == "" {
 		writeError(w, http.StatusNotFound, "not found")
@@ -1292,10 +1301,12 @@ func (s *Server) handleScheduleRunLogs(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		safego.Go("run log completion watch", func() { s.cancelWhenRunDone(ctx, cancel, runID) })
-		streamLogFile(w, r.WithContext(ctx), run.LogPath, true)
+		if !streamLogFile(w, r.WithContext(ctx), run.LogPath, s.followLog(r, app)) {
+			return
+		}
 	} else {
 		// Finished run: a one-shot SSE dump of the static log, then close.
-		streamLogFile(w, r, run.LogPath, false)
+		streamLogFile(w, r, run.LogPath, nil)
 	}
 	// EventSource treats an ordinary EOF as a dropped connection and retries.
 	// Only a terminal run may finish the viewer; disconnects and follower

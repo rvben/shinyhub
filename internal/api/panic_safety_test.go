@@ -225,7 +225,7 @@ func TestStreamLogReader_FollowPanicEndsStream(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		streamLogReader(rec, req, panicFollowReader{}, 0, true)
+		streamLogReader(rec, req, panicFollowReader{}, 0, &logFollow{heartbeat: logHeartbeatInterval, allowed: func() bool { return true }})
 	}()
 	select {
 	case <-done:

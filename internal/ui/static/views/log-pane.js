@@ -15,8 +15,10 @@
 //     blip into a silently dead stream. Only a status line (a plain
 //     role="status" region, not a stream of appended lines) reflects the
 //     disconnected/reconnected state, so screen readers get one throttled
-//     announcement instead of one per log line.
-import { MAX_RENDERED_LOG_ENTRIES, appendBoundedLogEntry } from './logs-ui.js';
+//     announcement instead of one per log line. The browser does not retry a
+//     reconnect the server refuses (signed out, access removed, app deleted):
+//     the stream is then CLOSED, and the status says that it ended.
+import { MAX_RENDERED_LOG_ENTRIES, STREAM_CLOSED, appendBoundedLogEntry } from './logs-ui.js';
 
 export { MAX_RENDERED_LOG_ENTRIES };
 
@@ -57,6 +59,12 @@ export function createLogPane(opts) {
     status.textContent = text || '';
     status.hidden = !text;
     status.className = cls ? `log-pane-status ${cls}` : 'log-pane-status';
+  }
+
+  function disconnectedStatus(stream) {
+    return stream.readyState === STREAM_CLOSED
+      ? ['Log stream ended. Open the log again to retry.', 'is-ended']
+      : ['Log stream disconnected, reconnecting…', 'is-reconnecting'];
   }
 
   function appendLine(text) {
@@ -106,7 +114,7 @@ export function createLogPane(opts) {
     const stream = es;
     es.onopen = () => { if (es === stream) setStatus('', ''); };
     es.onmessage = (event) => { if (es === stream) appendLine(event.data); };
-    es.onerror = () => { if (es === stream) setStatus('Log stream disconnected, reconnecting…', 'is-reconnecting'); };
+    es.onerror = () => { if (es === stream) setStatus(...disconnectedStatus(stream)); };
     completeListener = () => {
       if (es !== stream) return;
       stopStream();

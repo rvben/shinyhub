@@ -3,6 +3,8 @@
 
 export const MAX_RENDERED_LOG_ENTRIES = 2500;
 const MAX_CONCURRENT_PROVIDER_READS = 3;
+// EventSource.CLOSED, readable without an EventSource global.
+export const STREAM_CLOSED = 2;
 
 // Matches internal/api/logs.go's defaultLogTail/maxLogTail: a static source's
 // first fetch pulls this many lines, and Load older lines can grow the
@@ -812,10 +814,13 @@ export function createLogsViewer({
     const availableTotal = followable.length + inlineProvider.length;
     const totalDegraded = degradedCount + providerDegradedCount;
     const disconnectedCount = availableTotal - availableCount;
+    // The browser gives up on a stream whose reconnect the server refuses.
+    const endedCount = followable.filter((source) => streams.get(source.source_id)?.readyState === STREAM_CLOSED).length;
+    const reconnectingCount = disconnectedCount - endedCount;
     status.classList.toggle('is-connected', !paused && !discoveryFailed && availableTotal > 0 && availableCount === availableTotal && totalDegraded === 0);
     status.classList.toggle('is-paused', paused);
     status.classList.toggle('is-degraded', totalDegraded > 0);
-    status.classList.toggle('is-reconnecting', totalDegraded === 0 && disconnectedCount > 0);
+    status.classList.toggle('is-reconnecting', totalDegraded === 0 && reconnectingCount > 0);
     pauseButton.disabled = !paused && availableTotal === 0;
     if (paused) {
       statusText.textContent = pendingWhilePaused
@@ -836,11 +841,13 @@ export function createLogsViewer({
     } else if (availableTotal === 0) {
       statusText.textContent = `${live.length} live source${live.length === 1 ? '' : 's'} · application logs external`;
     } else if (totalDegraded > 0) {
-      statusText.textContent = `Delayed · ${totalDegraded} live source${totalDegraded === 1 ? '' : 's'} waiting for log storage${disconnectedCount ? ` · ${disconnectedCount} reconnecting` : ''}`;
+      statusText.textContent = `Delayed · ${totalDegraded} live source${totalDegraded === 1 ? '' : 's'} waiting for log storage${reconnectingCount ? ` · ${reconnectingCount} reconnecting` : ''}`;
     } else if (availableCount === availableTotal) {
       statusText.textContent = inlineProvider.length === availableTotal
         ? `Live · ${availableCount} ${logProviderLabel} source${availableCount === 1 ? '' : 's'} connected`
         : `Live · ${availableCount} connected source${availableCount === 1 ? '' : 's'}${inlineProvider.length ? ` · ${inlineProvider.length} via ${logProviderLabel}` : ''}${external ? ` · ${external} external` : ''}`;
+    } else if (reconnectingCount === 0) {
+      statusText.textContent = `Disconnected · ${availableCount} of ${availableTotal} available live sources connected · reload the page to try again`;
     } else {
       statusText.textContent = `Reconnecting · ${availableCount} of ${availableTotal} available live sources connected`;
     }

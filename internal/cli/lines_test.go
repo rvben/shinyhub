@@ -61,7 +61,7 @@ func TestAppsLogsShowALineOfAnyLength(t *testing.T) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprintf(w, "data: %s\n\n: heartbeat\n\ndata: after\n\n", longLine)
 			})
-			out, err := execCLI(t, "apps", "logs", "demo", mode, "-o", "table")
+			out, _, err := execCLISplit(t, "apps", "logs", "demo", mode, "-o", "table")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -19,7 +19,8 @@ const waitFor = async (description, predicate, timeoutMs = 5000) => {
 // jsdom does not implement EventSource. This small browser-faithful adapter
 // deliberately uses fetch so the viewer still crosses a real HTTP boundary.
 // It preserves the last SSE id across reconnects, matching the native browser
-// behavior on which the production endpoint's durable-cursor resume relies.
+// behavior on which the production endpoint's durable-cursor resume relies, and
+// like a browser it gives up for good when the server refuses a request.
 function fetchEventSourceClass(origin, reconnectDelayMs = 100) {
   return class FetchEventSource {
     constructor(path) {
@@ -27,6 +28,7 @@ function fetchEventSourceClass(origin, reconnectDelayMs = 100) {
       this.listeners = new Map();
       this.lastEventID = '';
       this.closed = false;
+      this.readyState = 0;
       this.controller = null;
       this.run();
     }
@@ -86,14 +88,22 @@ function fetchEventSourceClass(origin, reconnectDelayMs = 100) {
             headers,
             signal: this.controller.signal,
           });
-          if (!response.ok || !response.body) throw new Error(`SSE HTTP ${response.status}`);
           if (this.closed) return;
+          if (!response.ok || !response.body) {
+            this.closed = true;
+            this.readyState = 2;
+            this.onerror?.({ type: 'error' });
+            return;
+          }
+          this.readyState = 1;
           this.onopen?.({ type: 'open' });
           await this.consume(response.body);
           if (this.closed) return;
+          this.readyState = 0;
           this.onerror?.({ type: 'error' });
         } catch (error) {
           if (this.closed) return;
+          this.readyState = 0;
           this.onerror?.({ type: 'error', error });
         }
         await new Promise((resolve) => setTimeout(resolve, reconnectDelayMs));
@@ -264,4 +274,54 @@ test('app-detail logs cross HTTP for replicas, history, switching, and cursor-sa
     0,
     `runtime log viewer accessibility violations: ${accessibility.violations.map((violation) => violation.id).join(', ')}`,
   );
+});
+
+test('a live stream whose reconnect is refused is shown as disconnected and is not retried', async (t) => {
+  let streams = 0;
+  const server = createServer((request, response) => {
+    if (request.url.startsWith('/api/apps/demo/logs/sources')) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ sources: [{
+        source_id: 'live-0', run_id: 'live-0', replica: 0, status: 'running',
+        current: true, has_log: true, tier: 'local',
+      }] }));
+      return;
+    }
+    streams++;
+    if (streams === 1) {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.end('id: 7\ndata: before the credential ran out\n\n');
+      return;
+    }
+    response.writeHead(401, { 'Content-Type': 'application/json' });
+    response.end('{"error":"unauthorized"}');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const dom = new JSDOM('<main><section id="panel" aria-label="Logs"></section></main>', {
+    url: `${origin}/apps/demo/logs`, pretendToBeVisual: true,
+  });
+  const panel = dom.window.document.querySelector('#panel');
+  const reconnectDelayMs = 20;
+  const cleanup = createLogsViewer({
+    panel,
+    app: { slug: 'demo' },
+    api: (path) => fetch(new URL(path, origin)),
+    EventSourceClass: fetchEventSourceClass(origin, reconnectDelayMs),
+    refreshEveryMs: 60_000,
+  });
+  t.after(async () => {
+    cleanup();
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    dom.window.close();
+  });
+
+  const status = () => panel.querySelector('.logs-status-text').textContent;
+  await waitFor('a disconnected state', () => status().startsWith('Disconnected · 0 of 1'));
+  assert.equal(panel.querySelector('.logs-stream-status').classList.contains('is-reconnecting'), false);
+  assert.match(panel.querySelector('#detail-logs-body').textContent, /before the credential ran out/);
+  await new Promise((resolve) => setTimeout(resolve, 10 * reconnectDelayMs));
+  assert.equal(streams, 2);
 });

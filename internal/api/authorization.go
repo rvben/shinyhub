@@ -78,14 +78,25 @@ func (s *Server) canUseAppsManagement(u *auth.ContextUser) bool {
 // group manager grants. It is used for presentation capabilities only; every
 // mutation endpoint still performs its own authorization check.
 func (s *Server) effectiveCanManageApp(u *auth.ContextUser, app *db.App) bool {
+	ok, err := s.managesApp(u, app)
+	return err == nil && ok
+}
+
+// managesApp reports whether u may manage app: through their role, by owning
+// it, or with a manager grant of their own or of one of their groups.
+func (s *Server) managesApp(u *auth.ContextUser, app *db.App) (bool, error) {
 	if canManageApp(u, app) {
-		return true
+		return true, nil
 	}
-	if u != nil && u.IsServiceAccount() {
-		return false
+	// A service credential that failed the role+scope check above must not fall
+	// through to account-level membership: every credential shares the same
+	// service-account user ID, so doing so would let a viewer borrow a sibling's
+	// manager grant.
+	if u == nil || app == nil || u.IsServiceAccount() || !u.AppInScope(app.Slug) {
+		return false, nil
 	}
 	role, ok, err := s.effectiveAppMemberRole(u, app)
-	return err == nil && ok && role == "manager"
+	return ok && role == "manager", err
 }
 
 // appManagementLookup answers effectiveCanManageApp for a page of apps the
@@ -342,26 +353,14 @@ func (s *Server) authorizeManageApp(w http.ResponseWriter, r *http.Request, slug
 	if !ok {
 		return nil, false
 	}
-	if canManageApp(u, app) {
-		return app, true
-	}
-	// A service credential that failed the role+scope check above must not fall
-	// through to account-level membership: every credential shares the same
-	// service-account user ID, so doing so would let a viewer borrow a sibling's
-	// manager grant.
-	if u.IsServiceAccount() {
-		writeError(w, http.StatusForbidden, "forbidden")
-		return nil, false
-	}
-	// A member OR group rule with role "manager" may also manage the app.
-	role, ok, err := s.effectiveAppMemberRole(u, app)
+	ok, err := s.managesApp(u, app)
 	if err != nil {
 		writeInternal(w, r, "internal server error", err)
 		return nil, false
 	}
-	if ok && role == "manager" {
-		return app, true
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return nil, false
 	}
-	writeError(w, http.StatusForbidden, "forbidden")
-	return nil, false
+	return app, true
 }

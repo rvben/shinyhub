@@ -569,7 +569,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		writeLogsPlain(w, lr, tail)
 		return
 	}
-	streamLogReader(w, r, lr, tail, true)
+	streamLogReader(w, r, lr, tail, s.followLog(r, app))
 }
 
 // writeLogsDownload emits a byte-exact retained snapshot. Unlike the plain
@@ -607,8 +607,8 @@ func writeLogsPlain(w http.ResponseWriter, lr appLogReader, tail int) {
 }
 
 // streamLogFile is a path-based wrapper used by per-run schedule log streaming.
-func streamLogFile(w http.ResponseWriter, r *http.Request, path string, follow bool) {
-	streamLogReader(w, r, process.NewLogReader(path), defaultLogTail, follow)
+func streamLogFile(w http.ResponseWriter, r *http.Request, path string, follow *logFollow) bool {
+	return streamLogReader(w, r, process.NewLogReader(path), defaultLogTail, follow)
 }
 
 // writeLogFilePlain is a path-based wrapper for a one-shot plain-text dump of a
@@ -621,13 +621,16 @@ func writeLogFilePlain(w http.ResponseWriter, path string, tail int) {
 // then output strictly after that snapshot. EventSource automatically sends the
 // last received id as Last-Event-ID when reconnecting, so resumed requests skip
 // the initial tail and continue without gaps or replay.
-// When follow is false, the tail is flushed and the connection is closed
-// immediately — suitable for completed schedule runs whose log files are static.
-func streamLogReader(w http.ResponseWriter, r *http.Request, lr appLogReader, tail int, follow bool) {
+// When follow is nil, the tail is flushed and the connection is closed
+// immediately, which suits completed schedule runs whose log files are static.
+//
+// It returns false when the response ended because the reader may no longer read
+// the log. The reconnect of the client is then answered like any new request.
+func streamLogReader(w http.ResponseWriter, r *http.Request, lr appLogReader, tail int, follow *logFollow) bool {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming not supported")
-		return
+		return true
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -649,11 +652,11 @@ func streamLogReader(w http.ResponseWriter, r *http.Request, lr appLogReader, ta
 	}
 	flusher.Flush()
 
-	if !follow {
-		return
+	if follow == nil {
+		return true
 	}
 
-	// Follow new output until the client disconnects.
+	// Follow new output until the client disconnects or loses access.
 	ch := make(chan logstream.Record, 64)
 	// followDone ends the response if the follower stops on its own, which it
 	// does only after a contained panic (on the normal path it returns when the
@@ -666,19 +669,22 @@ func streamLogReader(w http.ResponseWriter, r *http.Request, lr appLogReader, ta
 		lr.FollowFrom(r.Context(), cursor, ch)
 	})
 
-	heartbeat := time.NewTicker(15 * time.Second)
+	heartbeat := time.NewTicker(follow.heartbeat)
 	defer heartbeat.Stop()
 
 	for {
 		select {
 		case <-r.Context().Done():
-			return
+			return true
 		case <-followDone:
-			return
+			return true
 		case record := <-ch:
 			writeLogEvent(w, record)
 			flusher.Flush()
 		case <-heartbeat.C:
+			if !follow.allowed() {
+				return false
+			}
 			fmt.Fprintf(w, ": heartbeat\n\n")
 			flusher.Flush()
 		}
