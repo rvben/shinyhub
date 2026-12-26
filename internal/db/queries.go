@@ -643,15 +643,28 @@ func insertAPIKey(ctx context.Context, tx writeTx, p CreateAPIKeyParams) (int64,
 // report the lifecycle of the credential used for this specific request; the
 // secret hash never leaves this query.
 func (s *Store) AuthenticateAPIKey(hash string) (*User, APIKeyInfo, error) {
-	row := s.db.QueryRow(`
+	return scanAPIKeyOwner(s.db.QueryRow(selectAPIKeyOwner+`
+		WHERE k.key_hash = ? AND (k.expires_at IS NULL OR k.expires_at > ?)`,
+		hash, time.Now().UTC()))
+}
+
+// GetAPIKeyOwner resolves an API key by ID to its owning user, for a request
+// that key has already authenticated. An expired key resolves too: the caller
+// asks whether the key was withdrawn, not whether it could start a new request.
+// Returns ErrNotFound when the key was deleted.
+func (s *Store) GetAPIKeyOwner(id int64) (*User, APIKeyInfo, error) {
+	return scanAPIKeyOwner(s.db.QueryRow(selectAPIKeyOwner+` WHERE k.id = ?`, id))
+}
+
+const selectAPIKeyOwner = `
 		SELECT u.id, u.username, u.password_hash, u.role, u.display_name, u.email, u.created_at, u.token_epoch,
 		       u.principal_type, u.service_account_key, u.managed_by,
 		       k.id, k.name, k.created_at, k.expires_at, k.last_used_at,
 		       k.credential_type, k.credential_role, k.app_scope, k.unrestricted,
 		       k.created_by_user_id, k.external_id
-		FROM users u JOIN api_keys k ON k.user_id = u.id
-		WHERE k.key_hash = ? AND (k.expires_at IS NULL OR k.expires_at > ?)`,
-		hash, time.Now().UTC())
+		FROM users u JOIN api_keys k ON k.user_id = u.id`
+
+func scanAPIKeyOwner(row *sql.Row) (*User, APIKeyInfo, error) {
 	var u User
 	var key APIKeyInfo
 	var expires, lastUsed sql.NullTime

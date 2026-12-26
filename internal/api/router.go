@@ -965,23 +965,47 @@ func (s *Server) SetTracer(t *servertrace.Tracer) { s.tracer = t }
 // production startup paths sync the environment token into api_keys; the
 // adapter remains for compatibility tests and embedders using SetDeployToken.
 func (s *Server) keyLookup(keyHash string) (*auth.ContextUser, *auth.CredentialInfo, error) {
-	if s.deployToken != nil && s.deployToken.Matches(keyHash) {
-		u := s.deployToken.User()
-		if u == nil {
-			return nil, nil, fmt.Errorf("deploy token has no associated user")
-		}
-		// SetDeployToken predates explicit principals, so callers may provide a
-		// legacy ContextUser. The credential kind itself is authoritative here:
-		// it always represents the platform deployment service account.
-		u.PrincipalType = "service_account"
-		u.ServiceAccountKey = "deployment"
-		u.ManagedBy = "platform"
-		return u, &auth.CredentialInfo{Type: "deploy_token", ManagedBy: "configuration"}, nil
+	if s.deployToken.Matches(keyHash) {
+		return s.deployTokenIdentity()
 	}
 	u, key, err := s.store.AuthenticateAPIKey(keyHash)
 	if err != nil {
 		return nil, nil, err
 	}
+	contextUser, credential, err := s.apiKeyIdentity(u, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Refresh the usage stamp at most about once a minute per key: coarse
+	// enough to keep the write off the auth hot path, fresh enough for a
+	// credential inventory. Best-effort - a failed touch never fails auth.
+	if key.LastUsedAt == nil || time.Since(*key.LastUsedAt) >= time.Minute {
+		if err := s.store.TouchAPIKey(key.ID, time.Now().UTC()); err != nil {
+			slog.Warn("api key touch failed", "key_id", key.ID, "err", err)
+		}
+	}
+	return contextUser, credential, nil
+}
+
+// deployTokenIdentity returns the identity of the legacy in-memory deploy
+// token, which the caller has matched.
+func (s *Server) deployTokenIdentity() (*auth.ContextUser, *auth.CredentialInfo, error) {
+	u := s.deployToken.User()
+	if u == nil {
+		return nil, nil, fmt.Errorf("deploy token has no associated user")
+	}
+	// SetDeployToken predates explicit principals, so callers may provide a
+	// legacy ContextUser. The credential kind itself is authoritative here:
+	// it always represents the platform deployment service account.
+	u.PrincipalType = "service_account"
+	u.ServiceAccountKey = "deployment"
+	u.ManagedBy = "platform"
+	return u, &auth.CredentialInfo{Type: "deploy_token", ManagedBy: "configuration"}, nil
+}
+
+// apiKeyIdentity returns the identity a stored credential authenticates as. An
+// error means the credential authenticates nobody.
+func (s *Server) apiKeyIdentity(u *db.User, key db.APIKeyInfo) (*auth.ContextUser, *auth.CredentialInfo, error) {
 	var publisher, fingerprint string
 	if strings.HasPrefix(key.ExternalID, "trusted:") {
 		publisher = s.trustedCredentialPublisher(key)
@@ -996,14 +1020,6 @@ func (s *Server) keyLookup(keyHash string) (*auth.ContextUser, *auth.CredentialI
 		}
 	} else if key.CredentialType != "personal" {
 		return nil, nil, fmt.Errorf("service credential is not owned by a service account")
-	}
-	// Refresh the usage stamp at most about once a minute per key: coarse
-	// enough to keep the write off the auth hot path, fresh enough for a
-	// credential inventory. Best-effort - a failed touch never fails auth.
-	if key.LastUsedAt == nil || time.Since(*key.LastUsedAt) >= time.Minute {
-		if err := s.store.TouchAPIKey(key.ID, time.Now().UTC()); err != nil {
-			slog.Warn("api key touch failed", "key_id", key.ID, "err", err)
-		}
 	}
 	contextUser := u.ContextUser()
 	credentialType := "api_key"
@@ -1125,15 +1141,15 @@ func (s *Server) buildRouter() chi.Router {
 		// without a limit it is an unthrottled guessing oracle against a
 		// bearer-authenticated session. Reuses the existing per-user action
 		// limiter rather than adding a new one.
-		r.With(rateLimitByUser(s.userLimiter)).Patch("/api/auth/me", s.handlePatchMe) // self-service profile: photo, display name, and own password
+		r.With(rateLimitByUser(s.userLimiter), s.callerAfterBody).Patch("/api/auth/me", s.handlePatchMe) // self-service profile: photo, display name, and own password
 		r.Get("/api/apps", s.handleListApps)
-		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/fleet/runs", s.handleRegisterFleetRun)
+		r.With(rateLimitByUser(s.actionLimiter), s.callerAfterBody).Post("/api/fleet/runs", s.handleRegisterFleetRun)
 		r.Get("/api/fleet/runs/{id}", s.handleGetFleetRun)
-		r.With(rateLimitByUser(s.actionLimiter)).Patch("/api/fleet/runs/{id}", s.handleUpdateFleetRun)
+		r.With(rateLimitByUser(s.actionLimiter), s.callerAfterBody).Patch("/api/fleet/runs/{id}", s.handleUpdateFleetRun)
 		// Per-user rate limit on app creation so a developer cannot cheaply grow
 		// the apps table (and degrade every user's list-view latency). Uses the
 		// shared per-user action limiter (30/min) - generous for fleet apply.
-		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/apps", s.handleCreateApp)
+		r.With(rateLimitByUser(s.actionLimiter), s.callerAfterBody).Post("/api/apps", s.handleCreateApp)
 		// Static metrics routes are registered before the "{slug}" wildcard so chi
 		// does not treat "metrics" as an app slug.
 		r.Get("/api/apps/metrics", s.handleBatchMetrics)
@@ -1142,8 +1158,8 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/api/runtime-capabilities", s.handleRuntimeCapabilities)
 		r.Get("/api/apps/{slug}/capabilities", s.handleRuntimeCapabilities)
 		r.Get("/api/apps/{slug}/publisher-policy", s.handlePublisherPolicy)
-		r.Put("/api/apps/{slug}/publisher-policy", s.handlePublisherPolicy)
-		r.Post("/api/apps/{slug}/deploy-preflight", s.handleDeployPreflight)
+		r.With(s.callerAfterBody).Put("/api/apps/{slug}/publisher-policy", s.handlePublisherPolicy)
+		r.With(s.callerAfterBody).Post("/api/apps/{slug}/deploy-preflight", s.handleDeployPreflight)
 		r.Patch("/api/apps/{slug}", s.handlePatchApp)
 		r.Delete("/api/apps/{slug}", s.handleDeleteApp)
 		withPolicy(r, PolicyUpload).With(rateLimitByUser(s.deployLimiter)).Post("/api/apps/{slug}/deploy", s.handleDeployApp)
@@ -1154,9 +1170,9 @@ func (s *Server) buildRouter() chi.Router {
 		r.With(rateLimitByUser(s.deployLimiter)).Post("/api/apps/{slug}/drafts/{draftID}/promote", s.handlePromoteDraft)
 		r.Post("/api/apps/{slug}/development-sessions/{sessionID}/heartbeat", s.handleHeartbeatDevelopmentSession)
 		r.Post("/api/apps/{slug}/development-sessions/{sessionID}/end", s.handleEndDevelopmentSession)
-		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/rollback", s.handleRollbackApp)
+		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter), s.authorizeAfterBody).Post("/api/apps/{slug}/rollback", s.handleRollbackApp)
 		// Keep PUT for backwards compatibility.
-		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter)).Put("/api/apps/{slug}/rollback", s.handleRollbackApp)
+		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter), s.authorizeAfterBody).Put("/api/apps/{slug}/rollback", s.handleRollbackApp)
 		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/restart", s.handleRestartApp)
 		withPolicy(r, PolicyLongOperation).With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/stop", s.handleStopApp)
 		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/apps/{slug}/sleep", s.handleSleepApp)
@@ -1212,8 +1228,8 @@ func (s *Server) buildRouter() chi.Router {
 		r.With(s.fenceAppMutation).Delete("/api/apps/{slug}/cache", s.handleClearAppCache)
 
 		r.Get("/api/projects", s.handleListProjects)
-		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/projects", s.handleCreateProject)
-		r.Patch("/api/projects/{slug}", s.handlePatchProject)
+		r.With(rateLimitByUser(s.actionLimiter), s.callerAfterBody).Post("/api/projects", s.handleCreateProject)
+		r.With(s.callerAfterBody).Patch("/api/projects/{slug}", s.handlePatchProject)
 		r.Delete("/api/projects/{slug}", s.handleDeleteProject)
 
 		r.Get("/api/apps/{slug}/icon", s.handleGetAppIcon)
@@ -1241,45 +1257,45 @@ func (s *Server) buildRouter() chi.Router {
 		r.With(s.authorizeAfterBody).Post("/api/apps/{slug}/shared-data", s.handleGrantSharedData)
 		r.Delete("/api/apps/{slug}/shared-data/{source_slug}", s.handleRevokeSharedData)
 
-		r.With(rateLimitByUser(s.tokenLimiter)).Post("/api/tokens", s.handleCreateToken)
-		r.With(rateLimitByUser(s.tokenLimiter)).Post("/api/auth/cli-connect/approve", s.handleApproveCLIConnect)
-		r.With(rateLimitByUser(s.tokenLimiter)).Post("/api/auth/cli-connect/desktop-approve", s.handleApproveDesktopCLI)
+		r.With(rateLimitByUser(s.tokenLimiter), s.callerAfterBody).Post("/api/tokens", s.handleCreateToken)
+		r.With(rateLimitByUser(s.tokenLimiter), s.callerAfterBody).Post("/api/auth/cli-connect/approve", s.handleApproveCLIConnect)
+		r.With(rateLimitByUser(s.tokenLimiter), s.callerAfterBody).Post("/api/auth/cli-connect/desktop-approve", s.handleApproveDesktopCLI)
 		r.Get("/api/tokens", s.handleListTokens)
 		r.Delete("/api/tokens/{id}", s.handleDeleteToken)
 		r.Get("/api/service-accounts", s.handleListServiceAccounts)
 		r.Get("/api/service-accounts/{key}", s.handleGetServiceAccount)
 		r.Get("/api/service-accounts/{key}/credentials", s.handleListServiceCredentials)
-		r.With(rateLimitByUser(s.tokenLimiter)).Post("/api/service-accounts/{key}/credentials", s.handleCreateServiceCredential)
+		r.With(rateLimitByUser(s.tokenLimiter), s.callerAfterBody).Post("/api/service-accounts/{key}/credentials", s.handleCreateServiceCredential)
 		r.Delete("/api/service-accounts/{key}/credentials/{id}", s.handleDeleteServiceCredential)
 		r.Get("/api/user-invitations", s.handleListUserInvitations)
-		r.With(rateLimitByUser(s.userLimiter)).Post("/api/user-invitations", s.handleCreateUserInvitation)
+		r.With(rateLimitByUser(s.userLimiter), s.callerAfterBody).Post("/api/user-invitations", s.handleCreateUserInvitation)
 		r.Delete("/api/user-invitations/{id}", s.handleRevokeUserInvitation)
 		r.With(rateLimitByUser(s.userLimiter)).Post("/api/user-invitations/{id}/replace", s.handleReplaceUserInvitation)
-		r.Get("/api/users", s.handleListUsers)                                        // admin: list all users
-		r.Get("/api/users/{id}/automatic-role", s.handleAutomaticUserRole)            // admin: preview group/default role
-		r.With(rateLimitByUser(s.userLimiter)).Post("/api/users", s.handleCreateUser) // admin: create user
-		r.Get("/api/users/{username}", s.handleGetUser)                               // any auth: lookup by username
-		r.Patch("/api/users/{id}", s.handlePatchUser)                                 // admin: update role
-		r.Patch("/api/users/{id}/password", s.handlePatchUserPassword)                // admin: reset password
-		r.Post("/api/users/{id}/link-oidc", s.handleLinkOIDCUser)                     // admin: preserve an existing SSO account
-		r.Post("/api/users/{id}/revoke-sessions", s.handleRevokeUserSessions)         // admin: force-logout all sessions
-		r.Delete("/api/users/{id}", s.handleDeleteUser)                               // admin: delete user
+		r.Get("/api/users", s.handleListUsers)                                                           // admin: list all users
+		r.Get("/api/users/{id}/automatic-role", s.handleAutomaticUserRole)                               // admin: preview group/default role
+		r.With(rateLimitByUser(s.userLimiter), s.callerAfterBody).Post("/api/users", s.handleCreateUser) // admin: create user
+		r.Get("/api/users/{username}", s.handleGetUser)                                                  // any auth: lookup by username
+		r.With(s.callerAfterBody).Patch("/api/users/{id}", s.handlePatchUser)                            // admin: update role
+		r.With(s.callerAfterBody).Patch("/api/users/{id}/password", s.handlePatchUserPassword)           // admin: reset password
+		r.With(s.callerAfterBody).Post("/api/users/{id}/link-oidc", s.handleLinkOIDCUser)                // admin: preserve an existing SSO account
+		r.Post("/api/users/{id}/revoke-sessions", s.handleRevokeUserSessions)                            // admin: force-logout all sessions
+		r.Delete("/api/users/{id}", s.handleDeleteUser)                                                  // admin: delete user
 		r.Get("/api/users/{id}/support-apps", s.handleListSupportSessionApps)
-		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/support-sessions", s.handleCreateSupportSession)
+		r.With(rateLimitByUser(s.actionLimiter), s.callerAfterBody).Post("/api/support-sessions", s.handleCreateSupportSession)
 		r.Get("/api/support-sessions/current", s.handleGetCurrentSupportSession)
 		r.Delete("/api/support-sessions/current", s.handleDeleteCurrentSupportSession)
 
 		r.Get("/api/announcements", s.handleListAnnouncements)
 		r.Get("/api/announcements/{id}", s.handleGetAnnouncement)
-		r.With(rateLimitByUser(s.actionLimiter)).Post("/api/announcements", s.handleSaveAnnouncement)
-		r.With(rateLimitByUser(s.actionLimiter)).Patch("/api/announcements/{id}", s.handleSaveAnnouncement)
+		r.With(rateLimitByUser(s.actionLimiter), s.callerAfterBody).Post("/api/announcements", s.handleSaveAnnouncement)
+		r.With(rateLimitByUser(s.actionLimiter), s.callerAfterBody).Patch("/api/announcements/{id}", s.handleSaveAnnouncement)
 		r.Get("/api/audit/feed/v1", s.handleAuditFeed)
 		r.Get("/api/audit", s.handleListAuditEvents) // admin: audit log
 
 		r.Get("/api/workers", s.handleListWorkers)                      // admin: list joined workers
 		r.Post("/api/workers/{node_id}/revoke", s.handleRevokeWorker)   // admin: revoke a worker
 		r.Get("/api/workers/join-tokens", s.handleListWorkerJoinTokens) // admin: list one-use worker join tokens
-		r.With(rateLimitByUser(s.tokenLimiter)).Post("/api/workers/join-tokens", s.handleCreateWorkerJoinToken)
+		r.With(rateLimitByUser(s.tokenLimiter), s.callerAfterBody).Post("/api/workers/join-tokens", s.handleCreateWorkerJoinToken)
 		r.Delete("/api/workers/join-tokens/{id}", s.handleRevokeWorkerJoinToken)
 		r.Get("/api/fleet/health", s.handleFleetHealth)                   // admin: aggregate fleet health
 		r.Get("/api/fleet/schedules/status", s.handleFleetScheduleStatus) // admin+operator: per-schedule freshness, scope-filtered

@@ -4615,11 +4615,15 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 // upload has arrived, and authorizes the caller for it again. It answers 404
 // unless the row is still the app authorized as authorizedID: the slug alone
 // does not pin identity, since the app may have been deleted and another
-// created under the same slug while the request waited. A caller who was
-// removed from the app, or handed it over, meanwhile is refused as on a new
-// request. Like requireManageApp it refuses a mutation of an app the deletion
-// has tombstoned in the meantime.
+// created under the same slug while the request waited. A caller who meanwhile
+// was removed from the app, handed it over, lost their role or was signed out
+// is refused as on a new request, and r carries the caller's live identity from
+// here on (see refreshCaller). Like requireManageApp it refuses a mutation of an
+// app the deletion has tombstoned in the meantime.
 func (s *Server) rereadAuthorizedApp(w http.ResponseWriter, r *http.Request, slug string, authorizedID int64) (*db.App, bool) {
+	if !s.refreshCaller(w, r) {
+		return nil, false
+	}
 	app, err := s.store.GetAppBySlug(slug)
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		writeInternal(w, r, "internal server error", err)

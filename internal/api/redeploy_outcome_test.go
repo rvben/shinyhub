@@ -599,11 +599,8 @@ func TestRollback_BootsSettingsCommittedWhileQueued(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The rollback reads its body after the authorization read and before
-	// the deploy lock; holding the body there lets the PATCH commit in
-	// between, as one queued ahead of it on the lock would.
-	body := &blockingBody{entered: make(chan struct{}), resume: make(chan struct{})}
-	req := httptest.NewRequest("POST", "/api/apps/rbqueued/rollback", body)
+	release := h.srv.acquireDeployLock("rbqueued")
+	req := httptest.NewRequest("POST", "/api/apps/rbqueued/rollback", nil)
 	req.Header.Set("Authorization", "Bearer "+h.token)
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -611,8 +608,9 @@ func TestRollback_BootsSettingsCommittedWhileQueued(t *testing.T) {
 		h.srv.Router().ServeHTTP(rec, req)
 		done <- rec
 	}()
-	<-body.entered
+	waitForGoroutineIn(t, done, "(*Server).handleRollbackApp", "(*Server).acquireDeployLock")
 	patched, err := h.store.PatchAppSettings(db.PatchAppSettingsParams{Slug: "rbqueued", SetReplicas: true, Replicas: 3, ArmRedeploy: true})
+	release()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +618,6 @@ func TestRollback_BootsSettingsCommittedWhileQueued(t *testing.T) {
 		t.Fatalf("setup: PATCH armed no redeploy (%+v)", patched)
 	}
 	seq := patched.RedeploySeq
-	close(body.resume)
 	if rec := <-done; rec.Code != http.StatusOK {
 		t.Fatalf("rollback: %d %s", rec.Code, rec.Body.String())
 	}
@@ -703,16 +700,6 @@ func TestRollback_AsksAgainWhenADeployFinishedWhileItWaited(t *testing.T) {
 			}
 		})
 	}
-}
-
-// blockingBody signals when a handler starts reading it and returns EOF only
-// once resumed.
-type blockingBody struct{ entered, resume chan struct{} }
-
-func (b *blockingBody) Read([]byte) (int, error) {
-	close(b.entered)
-	<-b.resume
-	return 0, io.EOF
 }
 
 var queuedActivationHandlers = []struct{ name, frame string }{

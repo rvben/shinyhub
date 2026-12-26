@@ -42,8 +42,8 @@ func doHeld(t *testing.T, srv *api.Server, method, path, contentType, token stri
 	return rec
 }
 
-// A caller who loses the app while their request is still arriving changes
-// nothing with it.
+// A caller who loses the app, or their role or sessions, while their request is
+// still arriving changes nothing with it.
 func TestMutationsAuthorizeAfterTheBodyArrived(t *testing.T) {
 	bundle, bundleType := buildBundleUpload(t, "app.py", "print('late')\n")
 	const jsonType = "application/json"
@@ -60,7 +60,7 @@ func TestMutationsAuthorizeAfterTheBodyArrived(t *testing.T) {
 		{"entitlement", http.MethodPut, "/api/apps/b/entitlements/late", jsonType, []byte(`{"description":"late"}`)},
 		{"data file", http.MethodPut, "/api/apps/b/data/late.txt", "application/octet-stream", []byte("late")},
 	}
-	for _, lose := range []string{"removed as member", "transferred the app"} {
+	for _, lose := range []string{"removed as member", "transferred the app", "signed out everywhere", "demoted from admin"} {
 		for _, tc := range requests {
 			t.Run(lose+"/"+tc.name, func(t *testing.T) {
 				dataDir := t.TempDir()
@@ -95,8 +95,27 @@ func TestMutationsAuthorizeAfterTheBodyArrived(t *testing.T) {
 					}
 				}
 
+				signedOut := lose == "signed out everywhere"
+				switch lose {
+				case "signed out everywhere":
+					loseApp = func() {
+						if err := store.BumpTokenEpoch(ownerID); err != nil {
+							t.Error(err)
+						}
+					}
+				case "demoted from admin":
+					adminID, admin := mkUser(t, store, "admin", "admin")
+					mkUser(t, store, "other-admin", "admin")
+					actor, loseApp = admin, func() {
+						if err := store.SetManualRole(adminID, "developer"); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+
 				rec := doHeld(t, srv, tc.method, tc.path, tc.contentType, actor, tc.body, loseApp)
-				if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+				if (rec.Code == http.StatusUnauthorized) != signedOut ||
+					!signedOut && rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
 					t.Errorf("answered %d %s, want a refusal", rec.Code, rec.Body)
 				}
 				app, err := store.GetAppBySlug("b")

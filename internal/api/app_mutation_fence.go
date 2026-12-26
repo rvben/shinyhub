@@ -68,7 +68,8 @@ func (s *Server) precheckManageApp(w http.ResponseWriter, r *http.Request, slug 
 // fenceAppMutationFor runs a request on /api/apps/{slug}/... under the read
 // side of the slug's appMutationFence, authorization included, for a route
 // that accepts a body of at most limit bytes and whose handler authorizes as
-// precheck does. The body is read first, so a client that sends it slowly
+// precheck does. The handler runs under the caller's live identity (see
+// refreshCaller). The body is read first, so a client that sends it slowly
 // does not keep a deletion waiting with the app already stopped. Before that,
 // precheck refuses a request its handler would refuse, so a caller who may
 // not change the app, or names none, is answered without the server holding
@@ -89,7 +90,7 @@ func (s *Server) fenceAppMutationFor(limit int64, tooLarge string, precheck appM
 				writeError(w, http.StatusServiceUnavailable, "request timeout")
 				return
 			}
-			next.ServeHTTP(w, r)
+			s.withCurrentCaller(next).ServeHTTP(w, r)
 		}))
 	}
 }
@@ -98,7 +99,15 @@ func (s *Server) fenceAppMutationFor(limit int64, tooLarge string, precheck appM
 // of at most MaxJSONBody bytes and whose handler requires the caller to manage
 // the app.
 func (s *Server) authorizeAfterBody(next http.Handler) http.Handler {
-	return s.bodyBeforeAuthorization(MaxJSONBody, "request body too large", s.precheckManageApp)(next)
+	return s.bodyBeforeAuthorization(MaxJSONBody, "request body too large", s.precheckManageApp)(s.withCurrentCaller(next))
+}
+
+// callerAfterBody reads a JSON body of at most MaxJSONBody bytes before a
+// handler that authorizes by the caller's role or acts on the caller's own
+// account, and then runs it under the caller's live identity.
+func (s *Server) callerAfterBody(next http.Handler) http.Handler {
+	anyCaller := func(http.ResponseWriter, *http.Request, string) bool { return true }
+	return s.bodyBeforeAuthorization(MaxJSONBody, "request body too large", anyCaller)(s.withCurrentCaller(next))
 }
 
 // bodyBeforeAuthorization reads the request body before the handler runs, so
@@ -107,7 +116,8 @@ func (s *Server) authorizeAfterBody(next http.Handler) http.Handler {
 // a caller who loses the app meanwhile must not change it with a request that
 // was already open. A handler that takes the deploy lock also does not hold it
 // for as long as a client cares to keep sending. See fenceAppMutationFor for
-// precheck, limit and tooLarge.
+// precheck, limit and tooLarge. The handler needs withCurrentCaller around it,
+// inside any lock the route takes, to authorize the caller as they are then.
 func (s *Server) bodyBeforeAuthorization(limit int64, tooLarge string, precheck appMutationPrecheck) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

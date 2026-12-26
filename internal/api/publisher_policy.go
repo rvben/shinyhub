@@ -11,13 +11,21 @@ import (
 	"github.com/rvben/shinyhub/internal/slug"
 )
 
-func (s *Server) handlePublisherPolicy(w http.ResponseWriter, r *http.Request) {
+func requirePublisherPolicyAdmin(w http.ResponseWriter, r *http.Request) (*auth.ContextUser, bool) {
 	u, ok := requireAdmin(w, r)
 	if !ok {
-		return
+		return nil, false
 	}
 	if u.IsServiceAccount() || u.HasAppScopeRestriction() {
 		writeError(w, 403, "publisher policy requires a human administrator")
+		return nil, false
+	}
+	return u, true
+}
+
+func (s *Server) handlePublisherPolicy(w http.ResponseWriter, r *http.Request) {
+	u, ok := requirePublisherPolicyAdmin(w, r)
+	if !ok {
 		return
 	}
 	appSlug := chi.URLParam(r, "slug")
@@ -46,6 +54,13 @@ func (s *Server) handlePublisherPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	release := s.acquireDeployLock(appSlug)
 	defer release()
+	// The lock may have been held by a whole deployment.
+	if !s.refreshCaller(w, r) {
+		return
+	}
+	if u, ok = requirePublisherPolicyAdmin(w, r); !ok {
+		return
+	}
 	audit := db.AuditEventParams{UserID: &u.ID, IPAddress: s.ClientIP(r)}
 	requestAuditCredential(r, &audit)
 	if err := s.store.SetTrustedPublisherRequired(r.Context(), appSlug, *data.Required, audit); err != nil {
