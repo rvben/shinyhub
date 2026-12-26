@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/rvben/shinyhub/internal/auth"
+	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/history"
 )
 
@@ -34,7 +35,8 @@ const overviewHistoryWindow = 15 * time.Minute
 // window/interval so the UI can hide the Trends card.
 func (s *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
-	if _, _, ok := s.requireViewApp(w, r, slug); !ok {
+	app, _, ok := s.requireViewApp(w, r, slug)
+	if !ok {
 		return
 	}
 	if s.history == nil {
@@ -46,8 +48,16 @@ func (s *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
 		WindowSeconds:   s.history.WindowSeconds(),
 		IntervalSeconds: s.history.IntervalSeconds(),
 		GeneratedAt:     now,
-		Series:          s.history.Series(slug, now.Unix()),
+		Series:          ownHistory(app, s.history.Series(slug, now.Unix())),
 	})
+}
+
+// ownHistory drops the samples of an earlier app that used the same slug. Every
+// instance samples on its own, so an app deleted on one leaves its samples on
+// the others. Both sides are whole seconds, and an app has no replica to sample
+// in the second it is created in, so a sample of that second is not its own.
+func ownHistory(app *db.App, series history.Series) history.Series {
+	return series.After(app.CreatedAt.Unix())
 }
 
 // handleBatchMetricsHistory returns the same bounded in-memory series as the
@@ -81,7 +91,7 @@ func (s *Server) handleBatchMetricsHistory(w http.ResponseWriter, r *http.Reques
 	for _, app := range apps {
 		series := history.EmptySeries()
 		if s.history != nil {
-			series = s.history.SeriesWindow(app.Slug, now.Unix(), window)
+			series = ownHistory(app, s.history.SeriesWindow(app.Slug, now.Unix(), window))
 		}
 		resp.History[app.Slug] = series
 	}

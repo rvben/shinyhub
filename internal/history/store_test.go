@@ -224,3 +224,25 @@ func eqInt(a, b []int) bool {
 	}
 	return true
 }
+
+func TestSeriesAfterCutsEveryColumn(t *testing.T) {
+	s := NewStore(time.Hour, 15*time.Second)
+	now := int64(1_000_000)
+	s.Append("demo", sample(now-30, 10, 100, 1, 1))
+	s.Append("demo", sample(now-15, 20, 200, 2, 2))
+	s.Append("demo", sample(now, 30, 300, 3, 3))
+	series := s.Series("demo", now)
+
+	for ts, want := range map[int64]int{0: 3, now - 31: 3, now - 30: 2, now - 1: 1, now: 0} {
+		got := series.After(ts)
+		if len(got.TS) != want || len(got.CPU) != want || len(got.RSS) != want || len(got.Sessions) != want || len(got.Instances) != want {
+			t.Fatalf("After(%d) = %+v, want %d samples in every column", ts, got, want)
+		}
+		if want > 0 && (got.TS[want-1] != now || *got.CPU[want-1] != 30 || got.RSS[want-1] != 300 || got.Sessions[want-1] != 3 || got.Instances[want-1] != 3) {
+			t.Errorf("After(%d) does not end with the newest sample: %+v", ts, got)
+		}
+		if got.TS == nil || got.CPU == nil || got.RSS == nil || got.Sessions == nil || got.Instances == nil {
+			t.Errorf("After(%d) has a nil column, which marshals as null", ts)
+		}
+	}
+}

@@ -35,10 +35,25 @@ type Series struct {
 	Instances []int      `json:"instances"`
 }
 
-// Store holds one bounded ring buffer per app slug. It is safe for one writer
-// (the collector) and many concurrent readers (HTTP handlers): the collector
-// mutates under Lock; readers copy out the requested window under RLock so JSON
-// marshaling never races the writer.
+// After returns the samples taken later than ts, a unix time in seconds. The
+// arrays keep their shape: a series without such samples has empty ones.
+func (s Series) After(ts int64) Series {
+	from := len(s.TS)
+	for from > 0 && s.TS[from-1] > ts {
+		from--
+	}
+	return Series{
+		TS: s.TS[from:], CPU: s.CPU[from:], RSS: s.RSS[from:],
+		Sessions: s.Sessions[from:], Instances: s.Instances[from:],
+	}
+}
+
+// Store holds one bounded ring buffer per app slug. A slug can be reused by
+// another app, so a reader cuts the series at its app's creation with
+// Series.After. The store is safe for one writer (the collector) and many
+// concurrent readers (HTTP handlers): the collector mutates under Lock; readers
+// copy out the requested window under RLock so JSON marshaling never races the
+// writer.
 type Store struct {
 	mu         sync.RWMutex
 	rings      map[string]*ring

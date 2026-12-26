@@ -35,6 +35,9 @@ func seedHistoryApp(t *testing.T, store *db.Store) (token string) {
 	store.CreateUser(db.CreateUserParams{Username: "owner", PasswordHash: hash, Role: "developer"})
 	u, _ := store.GetUserByUsername("owner")
 	store.CreateApp(db.CreateAppParams{Slug: "myapp", Name: "My App", OwnerID: u.ID})
+	if _, err := store.DB().Exec("UPDATE apps SET created_at = '2025-01-01 00:00:00' WHERE slug = 'myapp'"); err != nil {
+		t.Fatal(err)
+	}
 	token, _ = auth.IssueJWT(u.ID, "owner", "developer", "test-secret")
 	return token
 }
@@ -172,5 +175,61 @@ func TestGetMetricsHistory_NotFound(t *testing.T) {
 	srv.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404 for unknown app, got %d", rec.Code)
+	}
+}
+
+// The samples are kept per slug and per server instance, so deleting an app
+// leaves them behind. The app that takes the slug next must not show them.
+func TestMetricsHistoryStartsWithTheApp(t *testing.T) {
+	srv, store := newTestServer(t)
+	token := seedHistoryApp(t, store)
+	st := history.NewStore(12*time.Hour, 15*time.Second)
+	srv.SetHistory(st)
+
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, authedRequest(t, "DELETE", "/api/apps/myapp", nil, token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	owner, err := store.GetUserByUsername("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateApp(db.CreateAppParams{Slug: "myapp", Name: "Next", OwnerID: owner.ID}); err != nil {
+		t.Fatal(err)
+	}
+	app, err := store.GetAppBySlug("myapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if age := time.Since(app.CreatedAt).Abs(); age > time.Hour {
+		t.Fatalf("created_at reads as %v, %v away from now", app.CreatedAt, age)
+	}
+
+	created := app.CreatedAt.Unix()
+	for sessions, ts := range []int64{created - 60, created, created + 1} {
+		st.Append("myapp", history.Sample{TS: ts, Sessions: int64(sessions + 1), Instances: 1})
+	}
+
+	rec = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, authedRequest(t, "GET", "/api/apps/myapp/metrics/history", nil, token))
+	var one historyResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil {
+		t.Fatalf("%v: %s", err, rec.Body)
+	}
+	if got := one.Series.Sessions; len(got) != 1 || got[0] != 3 {
+		t.Errorf("app history has sessions %v, want only the app's own sample 3", got)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, authedRequest(t, "GET", "/api/apps/metrics/history?slugs=myapp", nil, token))
+	var batch struct {
+		History map[string]history.Series `json:"history"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &batch); err != nil {
+		t.Fatalf("%v: %s", err, rec.Body)
+	}
+	if got := batch.History["myapp"].Sessions; len(got) != 1 || got[0] != 3 {
+		t.Errorf("batch history has sessions %v, want only the app's own sample 3", got)
 	}
 }
