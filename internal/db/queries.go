@@ -4737,63 +4737,49 @@ func (s *Store) PruneAuditEvents(retention time.Duration) (int64, error) {
 // LatestAutoscaleEvent returns the most-recent autoscale_scale_up or
 // autoscale_scale_down audit event for the named app slug, or a zero-value
 // AuditEvent and false if no such event exists.
-//
-// The lookup index on (resource_type, resource_id, action, created_at DESC)
-// narrows the scan to this app's two autoscale actions. Each action is its own
-// index range, so the newest row across both is picked by a sort over those
-// matches, not read straight off the index.
 func (s *Store) LatestAutoscaleEvent(slug string) (AuditEvent, bool, error) {
-	row := s.db.QueryRow(`
-		SELECT ae.id, ae.user_id, u.username,
-		       ae.action, ae.resource_type, ae.resource_id,
-		       ae.detail, ae.ip_address, ae.created_at
-		FROM audit_events ae
-		LEFT JOIN users u ON u.id = ae.user_id
-		WHERE ae.resource_type = 'app'
-		  AND ae.resource_id   = ?
-		  AND ae.action IN ('autoscale_scale_up', 'autoscale_scale_down')
-		ORDER BY ae.created_at DESC, ae.id DESC
-		LIMIT 1`, slug)
-	var ev AuditEvent
-	err := row.Scan(
-		&ev.ID, &ev.UserID, &ev.Username,
-		&ev.Action, &ev.ResourceType, &ev.ResourceID,
-		&ev.Detail, &ev.IPAddress, &ev.CreatedAt,
-	)
-	if err == sql.ErrNoRows {
-		return AuditEvent{}, false, nil
-	}
+	events, err := s.LatestAutoscaleEventForSlugs([]string{slug})
 	if err != nil {
 		return AuditEvent{}, false, fmt.Errorf("latest autoscale event: %w", err)
 	}
-	return ev, true, nil
+	ev, ok := events[slug]
+	return ev, ok, nil
 }
 
 // LatestAutoscaleEventForSlugs returns the single most recent autoscale event
-// per slug in one query (greatest-n-per-group via a window function; supported
-// on SQLite >= 3.25 and Postgres). It is the batch form of LatestAutoscaleEvent
-// for the metrics endpoint. Slugs with no autoscale events are absent from the
+// per slug in one query. Slugs with no autoscale events are absent from the
 // map.
+//
+// Open dashboards poll this, and an autoscaled app collects events for as long
+// as it lives. Each slug and action is therefore looked up on its own, which
+// reads one row off the (resource_type, resource_id, action, created_at DESC)
+// index. Ranking the events of several actions reads all of them, and asking
+// for the first row by (created_at, id) lets SQLite prefer the index that has
+// that order for the action of every app.
 func (s *Store) LatestAutoscaleEventForSlugs(slugs []string) (map[string]AuditEvent, error) {
-	ph, args := inPlaceholders(slugs)
-	if ph == "" {
+	if len(slugs) == 0 {
 		return nil, nil
 	}
+	args := make([]any, len(slugs))
+	for i, slug := range slugs {
+		args[i] = slug
+	}
+	newest := func(action string) string {
+		match := "resource_type = 'app' AND resource_id = w.slug AND action = '" + action + "'"
+		return `SELECT (SELECT MAX(id) FROM audit_events WHERE ` + match + `
+			AND created_at = (SELECT MAX(created_at) FROM audit_events WHERE ` + match + `)) FROM wanted w`
+	}
+	// Oldest first, so the newer of a slug's two candidates is the one that
+	// stays in the map.
 	rows, err := s.db.Query(`
-		SELECT id, user_id, username, action, resource_type, resource_id,
-		       detail, ip_address, created_at
-		FROM (
-			SELECT ae.id, ae.user_id, u.username, ae.action, ae.resource_type,
-			       ae.resource_id, ae.detail, ae.ip_address, ae.created_at,
-			       ROW_NUMBER() OVER (PARTITION BY ae.resource_id
-			                          ORDER BY ae.created_at DESC, ae.id DESC) AS rn
-			FROM audit_events ae
-			LEFT JOIN users u ON u.id = ae.user_id
-			WHERE ae.resource_type = 'app'
-			  AND ae.resource_id IN (`+ph+`)
-			  AND ae.action IN ('autoscale_scale_up', 'autoscale_scale_down')
-		) t
-		WHERE t.rn = 1`, args...)
+		WITH wanted(slug) AS (VALUES `+strings.TrimSuffix(strings.Repeat("(?),", len(slugs)), ",")+`),
+		newest(id) AS (`+newest("autoscale_scale_up")+` UNION ALL `+newest("autoscale_scale_down")+`)
+		SELECT ae.id, ae.user_id, u.username, ae.action, ae.resource_type,
+		       ae.resource_id, ae.detail, ae.ip_address, ae.created_at
+		FROM newest
+		JOIN audit_events ae ON ae.id = newest.id
+		LEFT JOIN users u ON u.id = ae.user_id
+		ORDER BY ae.created_at, ae.id`, args...)
 	if err != nil {
 		return nil, err
 	}

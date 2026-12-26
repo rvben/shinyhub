@@ -589,24 +589,28 @@ func (s *Store) ListScheduleActivationsByApp(appID int64, limit int) ([]*Schedul
 
 // LatestScheduleActivationsByApp returns exactly the most relevant activation
 // for every schedule snapshot, including terminal history whose source
-// schedule was deleted. Unlike taking the first N app-wide history rows, a
-// high-cadence schedule cannot crowd a low-cadence schedule out of the UI.
+// schedule was deleted: the newest one that owns runtime work, or else the
+// newest one. Unlike taking the first N app-wide history rows, a high-cadence
+// schedule cannot crowd a low-cadence schedule out of the UI. Activations that
+// no schedule caused (rolling restarts) have nothing to be grouped by, so each
+// of them is returned.
 func (s *Store) LatestScheduleActivationsByApp(appID int64) ([]*ScheduleActivation, error) {
 	rows, err := s.db.Query(`SELECT `+prefixedActivationColumns("a")+`
 		FROM schedule_activations a
-		WHERE a.app_id = ? AND NOT EXISTS (
-			SELECT 1 FROM schedule_activations newer
-			WHERE newer.app_id = a.app_id AND newer.schedule_id = a.schedule_id AND (
-				CASE WHEN newer.status IN ('running', 'repairing') THEN 0 ELSE 1 END
-				< CASE WHEN a.status IN ('running', 'repairing') THEN 0 ELSE 1 END
-				OR (
-					CASE WHEN newer.status IN ('running', 'repairing') THEN 0 ELSE 1 END
-					= CASE WHEN a.status IN ('running', 'repairing') THEN 0 ELSE 1 END
-					AND newer.id > a.id
-				)
-			)
+		WHERE a.id IN (
+			SELECT COALESCE((
+				SELECT MAX(active.id) FROM schedule_activations active
+				WHERE active.app_id = ? AND active.schedule_id = newest.schedule_id
+				  AND active.status IN ('running', 'repairing')
+			), newest.id)
+			FROM (
+				SELECT schedule_id, MAX(id) AS id FROM schedule_activations
+				WHERE app_id = ? AND schedule_id IS NOT NULL GROUP BY schedule_id
+			) newest
+			UNION ALL
+			SELECT id FROM schedule_activations WHERE app_id = ? AND schedule_id IS NULL
 		)
-		ORDER BY a.id DESC`, appID)
+		ORDER BY a.id DESC`, appID, appID, appID)
 	if err != nil {
 		return nil, fmt.Errorf("list latest schedule activations: %w", err)
 	}

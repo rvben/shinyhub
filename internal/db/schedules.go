@@ -1611,6 +1611,9 @@ func (s *Store) ScheduleFreshnessByApp(appID int64) ([]ScheduleFreshness, error)
 
 // scheduleFreshness runs the freshness query with an optional WHERE clause.
 // The clause is a constant supplied by the callers above, never user input.
+//
+// Every history lookup asks for one status at a time so that it is a single
+// index seek. A list of statuses ordered by id reads and sorts all their runs.
 func (s *Store) scheduleFreshness(where string, args ...any) ([]ScheduleFreshness, error) {
 	rows, err := s.db.Query(`
 		SELECT sc.id, a.slug, sc.name, CASE WHEN sc.enabled = 1 THEN 1 ELSE 0 END,
@@ -1678,20 +1681,24 @@ func (s *Store) scheduleFreshness(where string, args ...any) ([]ScheduleFreshnes
 		  sa.capacity_deferred_at, sa.capacity_deferrals,
 		  CASE WHEN sa.last_error <> '' THEN sa.last_error ELSE sa.defer_reason END,
 		  (SELECT COUNT(*) FROM schedule_runs fr
-		   WHERE fr.schedule_id=sc.id AND fr.status IN ('failed','timed_out')
+		   WHERE fr.schedule_id=sc.id AND (fr.status = 'failed' OR fr.status = 'timed_out')
 		     AND fr.id > COALESCE((SELECT MAX(ok.id) FROM schedule_runs ok
 		                           WHERE ok.schedule_id=sc.id AND ok.status='succeeded'), 0)),
-		  (SELECT finished_at FROM schedule_runs
-		   WHERE schedule_id=sc.id AND status IN ('failed','timed_out') ORDER BY id DESC LIMIT 1),
+		  (SELECT finished_at FROM schedule_runs WHERE id = (
+		     SELECT MAX(newest.id) FROM (
+		       SELECT MAX(id) AS id FROM schedule_runs WHERE schedule_id=sc.id AND status='failed'
+		       UNION ALL
+		       SELECT MAX(id) AS id FROM schedule_runs WHERE schedule_id=sc.id AND status='timed_out'
+		     ) newest)),
 		  (SELECT finished_at FROM schedule_runs
 		   WHERE schedule_id=sc.id AND status='interrupted' ORDER BY id DESC LIMIT 1),
 		  `+scheduleDataRefreshSQL+`
 		FROM app_schedules sc JOIN apps a ON a.id = sc.app_id
-		LEFT JOIN schedule_activations sa ON sa.id = (
-			SELECT id FROM schedule_activations
-			WHERE schedule_id = sc.id
-			ORDER BY CASE WHEN status IN ('running', 'repairing') THEN 0 ELSE 1 END, id DESC
-			LIMIT 1
+		LEFT JOIN schedule_activations sa ON sa.id = COALESCE(
+			(SELECT MAX(id) FROM schedule_activations
+			 WHERE app_id = sc.app_id AND schedule_id = sc.id AND status IN ('running', 'repairing')),
+			(SELECT MAX(id) FROM schedule_activations
+			 WHERE app_id = sc.app_id AND schedule_id = sc.id)
 		)
 		`+where+`
 		ORDER BY a.slug, sc.name`, args...)
