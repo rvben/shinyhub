@@ -58,26 +58,41 @@ func cacheEnv(dir string, maxMB int) []string {
 	}
 }
 
-// sharedMountBase refuses a symlink at the platform-owned shared directory.
-// The parent data directory may itself be the intentional persistent-data link.
-func sharedMountBase(dataDir string, create bool) (string, bool, error) {
-	base := filepath.Join(dataDir, "shared")
+// openSharedMounts opens the platform-owned shared directory of an app's data
+// directory, and returns nil when there is none. It refuses a symlink there:
+// the app can write to its data directory at any time, so the links in shared
+// are only ever read, made and removed through the directory opened here. The
+// data directory itself may be the intentional persistent-data link.
+func openSharedMounts(dataDir string, create bool) (*os.Root, error) {
 	if create {
-		if err := os.MkdirAll(base, 0o750); err != nil {
-			return "", false, fmt.Errorf("mkdir data/shared: %w", err)
+		if err := os.MkdirAll(dataDir, 0o750); err != nil {
+			return nil, fmt.Errorf("mkdir data: %w", err)
 		}
 	}
-	info, err := os.Lstat(base)
-	if os.IsNotExist(err) {
-		return base, false, nil
+	data, err := os.OpenRoot(dataDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("inspect data/shared: %w", err)
+		return nil, fmt.Errorf("open data: %w", err)
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", false, errors.New("data/shared must be a directory, not a symlink")
+	defer data.Close()
+	open := fsx.OpenDirIn
+	if create {
+		open = func(parent *os.Root, name string) (*os.Root, error) {
+			return fsx.EnsureDirIn(parent, name, 0o750)
+		}
 	}
-	return base, true, nil
+	shared, err := open(data, "shared")
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case errors.Is(err, fsx.ErrNotDirectory):
+		return nil, errors.New("data/shared must be a directory, not a symlink")
+	case err != nil:
+		return nil, fmt.Errorf("open data/shared: %w", err)
+	}
+	return shared, nil
 }
 
 func validSharedSource(slug string) bool {
@@ -91,12 +106,16 @@ func RemoveSharedMountLink(dataDir, sourceSlug string) error {
 	if !validSharedSource(sourceSlug) {
 		return errors.New("invalid shared source slug")
 	}
-	base, exists, err := sharedMountBase(dataDir, false)
-	if err != nil || !exists {
+	shared, err := openSharedMounts(dataDir, false)
+	if err != nil || shared == nil {
 		return err
 	}
-	link := filepath.Join(base, sourceSlug)
-	info, err := os.Lstat(link)
+	defer shared.Close()
+	return removeSharedMountLink(shared, sourceSlug)
+}
+
+func removeSharedMountLink(shared *os.Root, sourceSlug string) error {
+	info, err := shared.Lstat(sourceSlug)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -106,7 +125,7 @@ func RemoveSharedMountLink(dataDir, sourceSlug string) error {
 	if info.Mode()&os.ModeSymlink == 0 {
 		return nil
 	}
-	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
+	if err := shared.Remove(sourceSlug); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove shared mount %s: %w", sourceSlug, err)
 	}
 	return nil
@@ -129,10 +148,17 @@ func keepDataEntryAbsent(p StartParams) func() error {
 		return func() error { return nil }
 	}
 	return func() error {
-		if info, err := os.Lstat(entry); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		// The launch ran app-supplied code in the bundle directory, so the
+		// entry is reached through the directory itself.
+		bundle, err := fsx.OpenDir(p.Dir)
+		if err != nil {
+			return fmt.Errorf("remove the data entry the environment setup created: %w", err)
+		}
+		defer bundle.Close()
+		if info, err := bundle.Lstat("data"); err != nil || info.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
-		if err := fsx.RemoveAll(entry); err != nil {
+		if err := fsx.RemoveAllIn(bundle, "data"); err != nil {
 			return fmt.Errorf("remove the data entry the environment setup created: %w", err)
 		}
 		return nil
@@ -156,14 +182,8 @@ func applySharedMounts(p StartParams) error {
 		if err := os.MkdirAll(dataDir, 0o750); err != nil {
 			return err
 		}
-		link := filepath.Join(p.Dir, "data")
-		if err := os.Symlink(dataDir, link); err != nil {
-			if !errors.Is(err, os.ErrExist) {
-				return fmt.Errorf("link persistent data: %w", err)
-			}
-			if target, readErr := os.Readlink(link); readErr != nil || target != dataDir {
-				return errors.New("bundle data entry is not the expected persistent data symlink")
-			}
+		if err := linkPersistentData(p.Dir, dataDir); err != nil {
+			return err
 		}
 	}
 	desired := make(map[string]bool, len(p.SharedMounts))
@@ -173,17 +193,18 @@ func applySharedMounts(p StartParams) error {
 		}
 		desired[mount.SourceSlug] = true
 	}
-	base, exists, err := sharedMountBase(dataDir, len(desired) > 0)
-	if err != nil || !exists {
+	shared, err := openSharedMounts(dataDir, len(desired) > 0)
+	if err != nil || shared == nil {
 		return err
 	}
-	entries, err := os.ReadDir(base)
+	defer shared.Close()
+	entries, err := fs.ReadDir(shared.FS(), ".")
 	if err != nil {
 		return fmt.Errorf("read data/shared: %w", err)
 	}
 	for _, entry := range entries {
 		if !desired[entry.Name()] && entry.Type()&os.ModeSymlink != 0 {
-			if err := RemoveSharedMountLink(dataDir, entry.Name()); err != nil {
+			if err := removeSharedMountLink(shared, entry.Name()); err != nil {
 				return err
 			}
 		}
@@ -192,25 +213,44 @@ func applySharedMounts(p StartParams) error {
 		if err := os.MkdirAll(mount.HostPath, 0o750); err != nil {
 			return fmt.Errorf("mkdir source data %s: %w", mount.HostPath, err)
 		}
-		link := filepath.Join(base, mount.SourceSlug)
-		switch info, err := os.Lstat(link); {
+		link := mount.SourceSlug
+		switch info, err := shared.Lstat(link); {
 		case err == nil:
 			if info.Mode()&os.ModeSymlink != 0 {
-				if existing, err := os.Readlink(link); err == nil && existing == mount.HostPath {
+				if existing, err := shared.Readlink(link); err == nil && existing == mount.HostPath {
 					continue
 				}
 			}
 			return fmt.Errorf("data/shared/%s exists and is not a matching symlink (%s)", mount.SourceSlug, info.Mode())
 		case !os.IsNotExist(err):
-			return fmt.Errorf("lstat %s: %w", link, err)
+			return fmt.Errorf("lstat data/shared/%s: %w", link, err)
 		}
-		if err := os.Symlink(mount.HostPath, link); err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("symlink %s: %w", link, err)
+		if err := shared.Symlink(mount.HostPath, link); err != nil && !errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("symlink data/shared/%s: %w", link, err)
 		} else if errors.Is(err, os.ErrExist) {
 			// Concurrent replicas may have installed the same link.
-			if target, readErr := os.Readlink(link); readErr != nil || target != mount.HostPath {
+			if target, readErr := shared.Readlink(link); readErr != nil || target != mount.HostPath {
 				return fmt.Errorf("shared mount %s changed during startup", mount.SourceSlug)
 			}
+		}
+	}
+	return nil
+}
+
+// linkPersistentData makes the data entry of the bundle at bundleDir a symlink
+// to dataDir, accepting one that is there already.
+func linkPersistentData(bundleDir, dataDir string) error {
+	bundle, err := fsx.OpenDir(bundleDir)
+	if err != nil {
+		return fmt.Errorf("link persistent data: %w", err)
+	}
+	defer bundle.Close()
+	if err := bundle.Symlink(dataDir, "data"); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("link persistent data: %w", err)
+		}
+		if target, readErr := bundle.Readlink("data"); readErr != nil || target != dataDir {
+			return errors.New("bundle data entry is not the expected persistent data symlink")
 		}
 	}
 	return nil

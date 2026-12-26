@@ -3,6 +3,7 @@ package process
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -202,9 +203,7 @@ func EnsureProject(ctx context.Context, dir string, appEnv []string) error {
 		return fmt.Errorf("uv init: %w\n%s", err, build.Output(out))
 	}
 	if out, err := HostCombinedOutput(ctx, uvAddRequirementsCmd(ctx, dir, build.Env, build.Flags)); err != nil {
-		_ = os.Remove(filepath.Join(dir, "pyproject.toml"))
-		_ = os.Remove(filepath.Join(dir, "uv.lock"))
-		_ = fsx.RemoveAll(filepath.Join(dir, ".venv"))
+		removeSynthesizedProject(dir)
 		return fmt.Errorf("uv add requirements: %w\n%s", err, build.Output(out))
 	}
 	// shiny's UI imports shinychat, which imports pydantic unconditionally while
@@ -212,14 +211,42 @@ func EnsureProject(ctx context.Context, dir string, appEnv []string) error {
 	// do not crash on `import shiny.ui`. See requirementsImplyPydantic.
 	if reqs, rerr := os.ReadFile(filepath.Join(dir, "requirements.txt")); rerr == nil && requirementsImplyPydantic(string(reqs)) {
 		if out, err := HostCombinedOutput(ctx, uvAddCmd(ctx, dir, build.Env, build.Flags, "pydantic")); err != nil {
-			_ = os.Remove(filepath.Join(dir, "pyproject.toml"))
-			_ = os.Remove(filepath.Join(dir, "uv.lock"))
-			_ = fsx.RemoveAll(filepath.Join(dir, ".venv"))
+			removeSynthesizedProject(dir)
 			return fmt.Errorf("uv add pydantic (shiny chat dependency): %w\n%s", err, build.Output(out))
 		}
 	}
-	_ = os.WriteFile(filepath.Join(dir, SynthesizedProjectMarker), []byte("1\n"), 0o644)
+	// Dependency builds have run in dir, so whatever they left at the marker's
+	// name is replaced rather than written to.
+	if err := writeSynthesizedMarker(dir); err != nil {
+		removeSynthesizedProject(dir)
+		return fmt.Errorf("mark the generated project: %w", err)
+	}
 	return nil
+}
+
+func writeSynthesizedMarker(dir string) error {
+	bundle, err := fsx.OpenDir(dir)
+	if err != nil {
+		return err
+	}
+	defer bundle.Close()
+	return fsx.WriteFile(bundle, SynthesizedProjectMarker, []byte("1\n"), 0o644)
+}
+
+// removeSynthesizedProject removes what a failed conversion left in dir, so
+// the app falls back to requirements mode.
+func removeSynthesizedProject(dir string) {
+	bundle, err := fsx.OpenDir(dir)
+	if err != nil {
+		slog.Warn("could not remove an incomplete Python project", "dir", dir, "err", err)
+		return
+	}
+	defer bundle.Close()
+	for _, name := range []string{"pyproject.toml", "uv.lock", ".venv"} {
+		if err := fsx.RemoveAllIn(bundle, name); err != nil {
+			slog.Warn("could not remove part of an incomplete Python project", "dir", dir, "name", name, "err", err)
+		}
+	}
 }
 
 // IsSynthesizedProject reports whether the pyproject.toml in dir was generated

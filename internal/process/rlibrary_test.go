@@ -118,6 +118,16 @@ func TestEnsureInterposedRLibrary_CreatesDir(t *testing.T) {
 	}
 }
 
+func TestEnsureInterposedRLibrary_RefusesALinkAtTheLibrary(t *testing.T) {
+	dir := bundle(t, map[string]string{"app.R": "", "renv.lock": "{}"})
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, process.RProjectLibraryDir)); err != nil {
+		t.Fatal(err)
+	}
+	if lib, err := process.EnsureInterposedRLibrary(dir); err == nil {
+		t.Fatalf("EnsureInterposedRLibrary = %q, want an error for a link out of the bundle", lib)
+	}
+}
+
 // TestEnsureInterposedRLibrary_NoOpForRenvBundle keeps an renv-activated
 // bundle byte-identical to what it was before this feature existed.
 func TestEnsureInterposedRLibrary_NoOpForRenvBundle(t *testing.T) {

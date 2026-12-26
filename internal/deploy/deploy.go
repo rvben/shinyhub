@@ -19,11 +19,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/rvben/shinyhub/internal/bundle"
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/deployevent"
+	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/proxy"
 	"github.com/rvben/shinyhub/internal/sandbox"
@@ -1590,7 +1592,9 @@ func runManifestPostDeployHooks(p Params, hostDeps bool) (declared, run, skipped
 	}
 
 	logPath := filepath.Join(p.BundleDir, "deploy-hooks.log")
-	logFile, ferr := os.Create(logPath)
+	// Build code of the app has run in the bundle, so whatever it left at the
+	// log's name is replaced rather than opened.
+	logFile, ferr := createInBundle(p.BundleDir, filepath.Base(logPath))
 	if ferr != nil {
 		return declared, 0, 0, fmt.Errorf("create %s: %w", logPath, ferr)
 	}
@@ -1624,6 +1628,17 @@ func runManifestPostDeployHooks(p Params, hostDeps bool) (declared, run, skipped
 	e.Current, e.Total, e.ElapsedSeconds = len(hooks), len(hooks), int64(time.Since(started).Seconds())
 	p.report(e)
 	return declared, declared, 0, nil
+}
+
+// createInBundle creates a server-owned file at the top of a bundle directory,
+// replacing whatever has the name.
+func createInBundle(bundleDir, name string) (*os.File, error) {
+	bundle, err := fsx.OpenDir(bundleDir)
+	if err != nil {
+		return nil, err
+	}
+	defer bundle.Close()
+	return fsx.CreateFile(bundle, name, 0o644)
 }
 
 // planPoolWorkers maps each assignment's replica index to the worker the
@@ -2486,6 +2501,14 @@ func ExtractBundleWithLimits(src, destDir string, maxEntrySize, maxTotalSize int
 	if err != nil {
 		return sanitizeFSError("resolve extraction directory", err)
 	}
+	// Entries are created through the open directory. Under per-app users,
+	// code of a running version can write to the directory that holds the
+	// versions, so a path would not keep naming the same directory.
+	root, err := fsx.OpenDir(absDestDir)
+	if err != nil {
+		return sanitizeFSError("open extraction directory", err)
+	}
+	defer root.Close()
 
 	rules := bundle.DefaultRules()
 	seen := make(map[string]struct{})
@@ -2529,7 +2552,7 @@ func ExtractBundleWithLimits(src, destDir string, maxEntrySize, maxTotalSize int
 		}
 
 		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0755); err != nil {
+			if err := makeBundleDir(root, rel); err != nil {
 				return sanitizeFSError(fmt.Sprintf("create directory for bundle entry %q", f.Name), err)
 			}
 			continue
@@ -2546,7 +2569,7 @@ func ExtractBundleWithLimits(src, destDir string, maxEntrySize, maxTotalSize int
 			return fmt.Errorf("%w: %q declared %d bytes", ErrBundleTooLarge, f.Name, f.UncompressedSize64)
 		}
 
-		written, err := extractFile(f, target, maxEntrySize)
+		written, err := extractFile(f, root, rel, maxEntrySize)
 		if err != nil {
 			return err
 		}
@@ -2566,13 +2589,23 @@ func invalidArchiveError(err error) bool {
 		errors.Is(err, zip.ErrChecksum) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &corrupt)
 }
 
-// extractFile streams f into dest, capped at maxEntrySize bytes. Returns the
-// number of bytes written. If the entry produces more bytes than the cap, the
-// copy is aborted and ErrBundleTooLarge is returned; the partially-written
-// file is removed so caller cleanup logic isn't needed.
-func extractFile(f *zip.File, dest string, maxEntrySize int64) (int64, error) {
+// makeBundleDir creates the directory name in root, and its parents. A file in
+// the way is reported as what it is not, which os.Root calls "file exists".
+func makeBundleDir(root *os.Root, name string) error {
+	err := root.MkdirAll(name, 0755)
+	if errors.Is(err, fs.ErrExist) {
+		return &fs.PathError{Op: "mkdir", Path: name, Err: syscall.ENOTDIR}
+	}
+	return err
+}
+
+// extractFile streams f into the file dest in root, capped at maxEntrySize
+// bytes. Returns the number of bytes written. If the entry produces more bytes
+// than the cap, the copy is aborted and ErrBundleTooLarge is returned; the
+// partially-written file is removed so caller cleanup logic isn't needed.
+func extractFile(f *zip.File, root *os.Root, dest string, maxEntrySize int64) (int64, error) {
 	entryLabel := fmt.Sprintf("write bundle entry %q", f.Name)
-	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+	if err := makeBundleDir(root, filepath.Dir(dest)); err != nil {
 		return 0, sanitizeFSError(fmt.Sprintf("create directory for bundle entry %q", f.Name), err)
 	}
 	rc, err := f.Open()
@@ -2583,7 +2616,7 @@ func extractFile(f *zip.File, dest string, maxEntrySize int64) (int64, error) {
 		return 0, sanitizeFSError(fmt.Sprintf("read bundle entry %q", f.Name), err)
 	}
 	defer rc.Close()
-	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, safeFileMode(f.Mode()))
+	out, err := root.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, safeFileMode(f.Mode()))
 	if err != nil {
 		return 0, sanitizeFSError(entryLabel, err)
 	}
@@ -2596,18 +2629,18 @@ func extractFile(f *zip.File, dest string, maxEntrySize int64) (int64, error) {
 	n, copyErr := io.Copy(out, src)
 	closeErr := out.Close()
 	if copyErr != nil {
-		os.Remove(dest)
+		root.Remove(dest)
 		if invalidArchiveError(copyErr) {
 			return 0, fmt.Errorf("%w: bundle entry %q is damaged; upload a valid ZIP bundle", ErrBundleRejected, f.Name)
 		}
 		return 0, sanitizeFSError(entryLabel, copyErr)
 	}
 	if closeErr != nil {
-		os.Remove(dest)
+		root.Remove(dest)
 		return 0, sanitizeFSError(entryLabel, closeErr)
 	}
 	if maxEntrySize > 0 && n > maxEntrySize {
-		os.Remove(dest)
+		root.Remove(dest)
 		return 0, fmt.Errorf("%w: %q expanded past %d bytes", ErrBundleTooLarge, f.Name, maxEntrySize)
 	}
 	return n, nil

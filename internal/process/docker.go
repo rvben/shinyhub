@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/rvben/shinyhub/internal/fsx"
 )
 
 // providerDocker is the provider name DockerRuntime reports for the replicas it
@@ -153,15 +155,37 @@ func addSharedMounts(cfg *containerConfig, mounts []SharedMount, dataHostPath st
 		if err := os.MkdirAll(m.HostPath, 0o750); err != nil {
 			return fmt.Errorf("mkdir source data %s: %w", m.HostPath, err)
 		}
-		targetHost := filepath.Join(dataHostPath, "shared", m.SourceSlug)
-		if err := os.MkdirAll(targetHost, 0o750); err != nil {
-			return fmt.Errorf("mkdir mount target %s: %w", targetHost, err)
+		if err := ensureMountTarget(dataHostPath, m.SourceSlug); err != nil {
+			return fmt.Errorf("mkdir mount target %s: %w", filepath.Join(dataHostPath, "shared", m.SourceSlug), err)
 		}
 		cfg.Mounts = append(cfg.Mounts, containerMount{
 			Source: filepath.Clean(m.HostPath),
 			Target: filepath.ToSlash(filepath.Join(cfg.WorkDir, "data", "shared", m.SourceSlug)),
 			Mode:   "ro",
 		})
+	}
+	return nil
+}
+
+// ensureMountTarget creates <dataHostPath>/shared/<slug> unless something has
+// that name already. Containers of the app write to dataHostPath, so a symlink
+// in place of the shared directory is refused rather than followed.
+func ensureMountTarget(dataHostPath, slug string) error {
+	if err := os.MkdirAll(dataHostPath, 0o750); err != nil {
+		return err
+	}
+	data, err := os.OpenRoot(dataHostPath)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+	shared, err := fsx.EnsureDirIn(data, "shared", 0o750)
+	if err != nil {
+		return err
+	}
+	defer shared.Close()
+	if err := shared.Mkdir(slug, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
 	}
 	return nil
 }

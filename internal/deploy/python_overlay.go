@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/process"
@@ -212,29 +214,43 @@ func buildPythonOverlay(ctx context.Context, bundleDir string, packages, appEnv 
 		return err
 	}
 	appPrefix := filepath.Dir(dir)
-	appInfo, err := os.Stat(appPrefix)
+	// Code of the app can replace anything below the bundle at any time.
+	// Entries are made, published and removed through the open directories.
+	venv, err := openVenv(bundleDir)
+	if err != nil {
+		return err
+	}
+	defer venv.Close()
+	appInfo, err := venv.Stat(".")
 	if err != nil {
 		return err
 	}
 	run := buildStepRunner
 	isolated := process.HostUserIsolationEnabled()
-	var buildDir string
+	staging, err := openOverlayStaging(bundleDir, venv, isolated)
+	if err != nil {
+		return err
+	}
+	defer staging.Close()
+	buildName := ".shinyhub-otel-build-" + rand.Text()
+	buildDir := filepath.Join(staging.path, buildName)
 	if isolated {
 		// The broker runs as the app user and only writes to that app's
 		// trees. Create the temporary directory under its identity with
 		// private group access for the controller that publishes it.
-		buildDir = filepath.Join(appPrefix, ".shinyhub-otel-build-"+rand.Text())
 		if out, err := run(ctx, bundleDir, []string{"mkdir", "-m", "0770", buildDir}, build.Env); err != nil {
 			return fmt.Errorf("create isolated instrumentation staging: %w\n%s", err, build.Output(out))
 		}
-	} else {
-		buildDir, err = os.MkdirTemp(appPrefix, ".shinyhub-otel-build-")
-		if err != nil {
-			return err
-		}
+	} else if err := staging.dir.Mkdir(buildName, 0o700); err != nil {
+		return err
 	}
-	defer fsx.RemoveAll(buildDir)
-	stage := buildDir
+	defer fsx.RemoveAllIn(staging.dir, buildName)
+	buildRoot, err := fsx.OpenDirIn(staging.dir, buildName)
+	if err != nil {
+		return err
+	}
+	defer buildRoot.Close()
+	stage, stageName := buildDir, buildName
 	if !isolated {
 		// The overlay only needs to write to staging. Resolve uv configuration
 		// from the original working directory with the base environment read-only.
@@ -248,8 +264,8 @@ func buildPythonOverlay(ctx context.Context, bundleDir string, packages, appEnv 
 			})
 		}
 		// Publish only the venv. Resolver caches belong to the staging tree.
-		stage = filepath.Join(stage, "environment")
-		if err := os.Mkdir(stage, 0o700); err != nil {
+		stage, stageName = filepath.Join(stage, "environment"), filepath.Join(buildName, "environment")
+		if err := buildRoot.Mkdir("environment", 0o700); err != nil {
 			return err
 		}
 	}
@@ -273,25 +289,133 @@ func buildPythonOverlay(ctx context.Context, bundleDir string, packages, appEnv 
 			return fmt.Errorf("%w\n%s", err, build.Output(out))
 		}
 	}
-	if err := os.WriteFile(filepath.Join(stage, "ready"), nil, 0o644); err != nil {
+	if err := markOverlayReady(buildRoot, isolated); err != nil {
 		return err
 	}
 	return publish(func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		current, err := os.Stat(appPrefix)
+		current, err := os.Lstat(appPrefix)
 		if err != nil {
 			return err
 		}
 		if !os.SameFile(appInfo, current) {
 			return fmt.Errorf("app Python environment was replaced during instrumentation preparation")
 		}
-		if err := os.Rename(stage, dir); err != nil && preparedInstrumenter(bundleDir, packages) == nil {
+		if err := staging.publish(stageName, filepath.Base(dir)); err != nil && preparedInstrumenter(bundleDir, packages) == nil {
 			return err
 		}
 		return nil
 	})
+}
+
+// overlayStaging is where instrumentation environments are built.
+type overlayStaging struct {
+	dir  *os.Root
+	path string // of dir
+	// publish moves the entry called name in dir into the bundle's virtual
+	// environment.
+	publish func(name, newName string) error
+	app     *os.Root // the app's directory when dir is outside the bundle
+}
+
+func (s *overlayStaging) Close() {
+	_ = s.dir.Close()
+	if s.app != nil {
+		_ = s.app.Close()
+	}
+}
+
+// openOverlayStaging picks the staging directory. The build steps write to it
+// by path and their sandbox is given that path, so a running app must not be
+// able to put something else there. In the server layout it is therefore a
+// sibling of versions/, which no process of the app can write.
+//
+// Two cases stage inside venv. With host-user isolation the steps run as the
+// app's own user, who can write no other app's directories. A bundle outside
+// the server layout is somebody's own project.
+func openOverlayStaging(bundleDir string, venv *os.Root, isolated bool) (*overlayStaging, error) {
+	abs, err := filepath.Abs(bundleDir)
+	if err != nil {
+		return nil, err
+	}
+	versions := filepath.Dir(abs)
+	if isolated || filepath.Base(versions) != "versions" {
+		dir, err := venv.OpenRoot(".")
+		if err != nil {
+			return nil, err
+		}
+		return &overlayStaging{dir: dir, path: filepath.Join(abs, ".venv"), publish: dir.Rename}, nil
+	}
+	const name = "instrumentation"
+	app, err := fsx.OpenDir(filepath.Dir(versions))
+	if err != nil {
+		return nil, err
+	}
+	dir, err := fsx.EnsureDirIn(app, name, 0o700)
+	if err != nil {
+		_ = app.Close()
+		return nil, err
+	}
+	removeAbandonedStaging(dir)
+	venvName := filepath.Join("versions", filepath.Base(abs), ".venv")
+	return &overlayStaging{
+		dir: dir, path: filepath.Join(filepath.Dir(versions), name), app: app,
+		// A link in venvName can only lead to another directory of this app,
+		// because the move does not leave the directory it starts from.
+		publish: func(from, to string) error {
+			return app.Rename(filepath.Join(name, from), filepath.Join(venvName, to))
+		},
+	}, nil
+}
+
+// abandonedStagingAge is far beyond what building an environment can take.
+const abandonedStagingAge = 24 * time.Hour
+
+// removeAbandonedStaging removes what a server that was killed during a build
+// left behind. Builds of other versions of the app can be under way.
+func removeAbandonedStaging(dir *os.Root) {
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		slog.Warn("list instrumentation staging", "dir", dir.Name(), "err", err)
+		return
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || time.Since(info.ModTime()) < abandonedStagingAge {
+			continue
+		}
+		if err := fsx.RemoveAllIn(dir, e.Name()); err != nil {
+			slog.Warn("remove abandoned instrumentation staging", "dir", dir.Name(), "name", e.Name(), "err", err)
+		}
+	}
+}
+
+// openVenv opens the bundle's virtual environment, which must be a directory
+// inside the bundle and not a symlink to one.
+func openVenv(bundleDir string) (*os.Root, error) {
+	bundle, err := fsx.OpenDir(bundleDir)
+	if err != nil {
+		return nil, err
+	}
+	defer bundle.Close()
+	return fsx.OpenDirIn(bundle, ".venv")
+}
+
+// markOverlayReady records that the environment staged in buildRoot is
+// complete. Build steps have written there, so the marker replaces whatever
+// has its name.
+func markOverlayReady(buildRoot *os.Root, isolated bool) error {
+	if isolated {
+		return fsx.WriteFile(buildRoot, "ready", nil, 0o644)
+	}
+	stage, err := fsx.OpenDirIn(buildRoot, "environment")
+	if err != nil {
+		return err
+	}
+	defer stage.Close()
+	return fsx.WriteFile(stage, "ready", nil, 0o644)
 }
 
 // InstrumentPythonCommand resolves schedule instrumentation before the job

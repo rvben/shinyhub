@@ -542,6 +542,23 @@ func TestAddSharedMounts_PreCreatesMountTargetHostSide(t *testing.T) {
 	}
 }
 
+// The app's containers can write to the data directory, so a link they put in
+// place of the shared directory must not make the server create directories
+// where it points.
+func TestAddSharedMounts_RefusesALinkInPlaceOfTheSharedDirectory(t *testing.T) {
+	data, other := t.TempDir(), t.TempDir()
+	if err := os.Symlink(other, filepath.Join(data, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &containerConfig{WorkDir: "/app"}
+	if err := addSharedMounts(cfg, []SharedMount{{SourceSlug: "fetch", HostPath: t.TempDir()}}, data); err == nil {
+		t.Error("addSharedMounts accepted a link in place of data/shared")
+	}
+	if entries, err := os.ReadDir(other); err != nil || len(entries) != 0 {
+		t.Errorf("the link's target holds %v, %v; want nothing", entries, err)
+	}
+}
+
 // TestDockerRuntime_AppBindHost_ByMode locks in the per-mode bind address:
 // host-network mode keeps the loopback boundary; bridge mode must bind
 // 0.0.0.0 so the published 127.0.0.1:port mapping actually routes.

@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rvben/shinyhub/internal/appenv"
+	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/safego"
 	"github.com/rvben/shinyhub/internal/storage"
 	"github.com/rvben/shinyhub/internal/tracing"
@@ -1704,13 +1705,22 @@ func (m *Manager) cancelPendingStart(slug string, key replicaKey, only *pendingS
 // same link between the check and the create; a link that already points at
 // the right target is the expected result either way, while anything else at
 // that path is refused because the platform reserves it.
+//
+// Code of the app may have run in the bundle before, so the link is made
+// through the bundle directory itself, which must not be a symlink.
 func linkBundleData(slug, linkPath, target string) error {
+	bundle, err := fsx.OpenDir(filepath.Dir(linkPath))
+	if err != nil {
+		return fmt.Errorf("open bundle: %w", err)
+	}
+	defer bundle.Close()
+	name := filepath.Base(linkPath)
 	for attempt := 0; attempt < 2; attempt++ {
-		info, err := os.Lstat(linkPath)
+		info, err := bundle.Lstat(name)
 		switch {
 		case err == nil:
 			if info.Mode()&os.ModeSymlink != 0 {
-				if existing, readErr := os.Readlink(linkPath); readErr == nil && existing == target {
+				if existing, readErr := bundle.Readlink(name); readErr == nil && existing == target {
 					return nil
 				}
 			}
@@ -1718,7 +1728,7 @@ func linkBundleData(slug, linkPath, target string) error {
 		case !os.IsNotExist(err):
 			return fmt.Errorf("stat %s: %w", linkPath, err)
 		}
-		err = os.Symlink(target, linkPath)
+		err = bundle.Symlink(target, name)
 		if err == nil {
 			return nil
 		}

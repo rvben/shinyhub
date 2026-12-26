@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/rvben/shinyhub/internal/fsx"
 )
 
 // RProjectLibraryDir is the bundle-relative library ShinyHub provisions for an
@@ -103,9 +105,16 @@ func EnsureInterposedRLibrary(bundleDir string) (string, error) {
 	if lib == "" {
 		return "", nil
 	}
-	if err := os.MkdirAll(filepath.Join(bundleDir, lib), 0o755); err != nil {
+	bundle, err := fsx.OpenDir(bundleDir)
+	if err != nil {
 		return "", fmt.Errorf("create R project library: %w", err)
 	}
+	defer bundle.Close()
+	dir, err := fsx.EnsureDirIn(bundle, lib, 0o755)
+	if err != nil {
+		return "", fmt.Errorf("create R project library: %w", err)
+	}
+	_ = dir.Close()
 	return lib, nil
 }
 

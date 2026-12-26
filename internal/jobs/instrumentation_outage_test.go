@@ -127,7 +127,12 @@ func testNativeScheduleInstrumentationOutage(t *testing.T, uv string, scenario s
 		t.Setenv("UV_DEFAULT_INDEX", "http://"+mirrorUser+":"+mirrorToken+"@"+strings.TrimPrefix(srv.URL, "http://")+"/simple/")
 	}
 
-	dir := t.TempDir()
+	// The layout of the server, where the environment is staged beside versions/.
+	appDir := filepath.Join(t.TempDir(), "schedule-probe")
+	dir := filepath.Join(appDir, "versions", "1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	writeScheduleProbeEditable(t, filepath.Join(dir, "editable"), "probe_editable")
 	writeScheduleProbeEditable(t, filepath.Join(dir, "workspace"), "probe_workspace")
 	localName, localWheel := scheduleProbeWheel(t, appDependency)
@@ -225,8 +230,18 @@ raise SystemExit(7 if sys.argv[1] == 'failure' else 0)
 			t.Fatal(err)
 		}
 		checkState("ready")
-		if entries, err := filepath.Glob(filepath.Join(dir, ".venv", ".shinyhub-otel-build-*")); err != nil || len(entries) != 0 {
-			t.Fatalf("left repair staging behind: %v, %v", entries, err)
+		// The native build runner stages inside the environment it may write,
+		// the server itself in a directory of its own.
+		var left []string
+		for _, pattern := range []string{"instrumentation/*", "versions/*/.venv/.shinyhub-otel-build-*", "*/.venv/.shinyhub-otel-build-*"} {
+			found, err := filepath.Glob(filepath.Join(appDir, pattern))
+			if err != nil {
+				t.Fatal(err)
+			}
+			left = append(left, found...)
+		}
+		if len(left) != 0 {
+			t.Fatalf("left repair staging behind: %v", left)
 		}
 	}
 	if requests.Load() == 0 {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -73,29 +74,37 @@ func BeginUpload(dataDir, rel string) (*Upload, error) {
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		return nil, fmt.Errorf("mkdir data dir: %w", err)
 	}
-	if err := mkdirParent(dataDir, clean); err != nil {
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("open data dir: %w", err)
+	}
+	defer root.Close()
+	if err := mkdirParent(root, dataDir, clean); err != nil {
 		return nil, err
 	}
-	tempDir := filepath.Join(dataDir, UploadTempDir)
-	if err := os.MkdirAll(tempDir, 0o750); err != nil {
+	// The app can write to its data directory, so the temp directory is
+	// reached through root: a link in its place must not make the server
+	// create the file elsewhere.
+	temp, err := fsx.EnsureDirIn(root, UploadTempDir, 0o750)
+	if err != nil {
 		return nil, fmt.Errorf("mkdir temp: %w", err)
 	}
-	tmpPath := filepath.Join(tempDir, uuid.NewString())
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	defer temp.Close()
+	name := uuid.NewString()
+	f, err := temp.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
 	if err != nil {
 		return nil, fmt.Errorf("open temp: %w", err)
 	}
-	return &Upload{dataDir: dataDir, rel: clean, tmpPath: tmpPath, f: f}, nil
+	return &Upload{dataDir: dataDir, rel: clean, tmpPath: filepath.Join(dataDir, UploadTempDir, name), f: f}, nil
 }
 
 // mkdirParent creates the parent directories of the sanitized path clean
-// inside dataDir.
-func mkdirParent(dataDir, clean string) error {
-	dest, err := SafeJoin(dataDir, clean)
-	if err != nil {
+// inside dataDir, which root holds open.
+func mkdirParent(root *os.Root, dataDir, clean string) error {
+	if _, err := SafeJoin(dataDir, clean); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+	if err := root.MkdirAll(filepath.Dir(clean), 0o750); err != nil {
 		return fmt.Errorf("mkdir parent: %w", err)
 	}
 	return nil
@@ -130,20 +139,21 @@ func (u *Upload) Receive(body io.Reader) error {
 // the body was received.
 func (u *Upload) Commit() (FileInfo, error) {
 	clean := u.rel
-	if err := mkdirParent(u.dataDir, clean); err != nil {
-		return FileInfo{}, err
-	}
-	dest, err := SafeJoin(u.dataDir, clean)
+	root, err := os.OpenRoot(u.dataDir)
 	if err != nil {
+		return FileInfo{}, fmt.Errorf("open data dir: %w", err)
+	}
+	defer root.Close()
+	if err := mkdirParent(root, u.dataDir, clean); err != nil {
 		return FileInfo{}, err
 	}
-	// Prefer the symlink-safe atomic rename (Linux openat2); fall back to a
-	// plain rename only where openat2 is unavailable, in which case the
-	// SafeJoin guard above is the protection.
+	// Prefer the atomic rename that refuses every symlink on the way (Linux
+	// openat2). Where openat2 is unavailable, SafeJoin has refused the links
+	// that were there and the rename stays inside the data directory.
 	switch err := atomicReplace(u.dataDir, clean, u.tmpPath); {
 	case err == nil:
 	case errors.Is(err, errAtomicUnsupported):
-		if err := os.Rename(u.tmpPath, dest); err != nil {
+		if err := root.Rename(filepath.Join(UploadTempDir, filepath.Base(u.tmpPath)), clean); err != nil {
 			return FileInfo{}, fmt.Errorf("rename: %w", err)
 		}
 	default:
@@ -290,19 +300,27 @@ func Delete(dataDir, rel string) error {
 	if err != nil {
 		return err
 	}
-	target, err := SafeJoin(dataDir, clean)
-	if err != nil {
+	if _, err := SafeJoin(dataDir, clean); err != nil {
 		return err
 	}
 	switch err := atomicDelete(dataDir, clean); {
 	case err == nil:
 		return nil
 	case errors.Is(err, errAtomicUnsupported):
-		// Portable fallback: SafeJoin already rejected symlinked components.
+		// Portable fallback: SafeJoin already rejected symlinked components,
+		// and the root keeps the removal inside the data directory.
 	default:
 		return err
 	}
-	fi, err := os.Lstat(target)
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ErrFileNotFound
+		}
+		return err
+	}
+	defer root.Close()
+	fi, err := root.Lstat(clean)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return ErrFileNotFound
@@ -312,7 +330,7 @@ func Delete(dataDir, rel string) error {
 	if !fi.Mode().IsRegular() {
 		return ErrNotAFile
 	}
-	return os.Remove(target)
+	return root.Remove(clean)
 }
 
 // DirSize returns the total byte size of all regular files under dataDir,
@@ -365,14 +383,27 @@ func HasAnyFile(dataDir string) (bool, error) {
 
 // CleanupUploadTemp removes entries inside the UploadTempDir that are older
 // than maxAge. Only immediate children are inspected (no recursion). Errors
-// from individual removals are collected and joined.
+// from individual removals are collected and joined. A symlink in place of the
+// directory is refused: what it points at is not the server's to clean up.
 func CleanupUploadTemp(dataDir string, maxAge time.Duration) error {
-	tmpDir := filepath.Join(dataDir, UploadTempDir)
-	entries, err := os.ReadDir(tmpDir)
+	root, err := os.OpenRoot(dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
+		return err
+	}
+	defer root.Close()
+	temp, err := fsx.OpenDirIn(root, UploadTempDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer temp.Close()
+	entries, err := fs.ReadDir(temp.FS(), ".")
+	if err != nil {
 		return err
 	}
 	cutoff := time.Now().Add(-maxAge)
@@ -384,7 +415,7 @@ func CleanupUploadTemp(dataDir string, maxAge time.Duration) error {
 			continue
 		}
 		if info.ModTime().Before(cutoff) {
-			if err := os.Remove(filepath.Join(tmpDir, entry.Name())); err != nil && !os.IsNotExist(err) {
+			if err := temp.Remove(entry.Name()); err != nil && !os.IsNotExist(err) {
 				errs = append(errs, err)
 			}
 		}

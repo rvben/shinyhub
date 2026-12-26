@@ -432,3 +432,38 @@ func TestDataSizeCountsANestedDirectoryNamedLikeTheUploadDir(t *testing.T) {
 		t.Errorf("has files = %v (%v), want true", found, err)
 	}
 }
+
+// The app can write to its data directory, so it can put a link where the hub
+// keeps uploads in progress. Neither an upload nor the cleanup follows it.
+func TestUploadDirIsNotReachedThroughALink(t *testing.T) {
+	root := t.TempDir()
+	dataDir, other := filepath.Join(root, "app"), filepath.Join(root, "other")
+	for _, dir := range []string{dataDir, other} {
+		if err := os.Mkdir(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := filepath.Join(other, "results.csv")
+	if err := os.WriteFile(old, []byte("x"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(dataDir, UploadTempDir)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CleanupUploadTemp(dataDir, time.Hour); err == nil {
+		t.Error("CleanupUploadTemp accepted a link in place of the upload directory")
+	}
+	if up, err := BeginUpload(dataDir, "file.txt"); err == nil {
+		t.Error("BeginUpload accepted a link in place of the upload directory")
+		up.Discard()
+	}
+	entries, err := os.ReadDir(other)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "results.csv" {
+		t.Errorf("the link's target holds %v, %v; want only the file it had", entries, err)
+	}
+}

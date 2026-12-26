@@ -58,6 +58,32 @@ func TestEnsureProject_NoOpPaths(t *testing.T) {
 	})
 }
 
+// Adding requirements builds packages of the bundle inside the bundle, so the
+// marker must replace a link one of them left at its name.
+func TestEnsureProject_MarkerReplacesALinkLeftInTheBundle(t *testing.T) {
+	root := t.TempDir()
+	dir, other := filepath.Join(root, "bundle"), filepath.Join(root, "other.py")
+	writeBundleFile(t, dir, "requirements.txt", "example\n")
+	writeBundleFile(t, root, "other.py", "original\n")
+	tools := t.TempDir()
+	writeBundleFile(t, tools, "uv", "#!/bin/sh\ncase \"$1\" in\ninit) echo '[project]' > pyproject.toml ;;\nadd) ln -s '"+other+"' "+process.SynthesizedProjectMarker+" ;;\nesac\n")
+	if err := os.Chmod(filepath.Join(tools, "uv"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if err := process.EnsureProject(context.Background(), dir, nil); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	if got, err := os.ReadFile(other); err != nil || string(got) != "original\n" {
+		t.Errorf("a file outside the bundle = %q, %v; want it untouched", got, err)
+	}
+	info, err := os.Lstat(filepath.Join(dir, process.SynthesizedProjectMarker))
+	if err != nil || !info.Mode().IsRegular() {
+		t.Errorf("marker = %v, %v; want a regular file", info, err)
+	}
+}
+
 // IsSynthesizedProject reflects the marker EnsureProject would write.
 func TestIsSynthesizedProject(t *testing.T) {
 	dir := t.TempDir()

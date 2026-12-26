@@ -31,18 +31,38 @@ func RemoveAll(path string) error {
 	if err == nil || !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	if cerr := widenTree(path); cerr != nil {
-		return errors.Join(err, cerr)
+	abs, aerr := filepath.Abs(path)
+	if aerr != nil {
+		return errors.Join(err, aerr)
 	}
-	return os.RemoveAll(path)
+	parent, perr := os.OpenRoot(filepath.Dir(abs))
+	if perr != nil {
+		return errors.Join(err, perr)
+	}
+	defer parent.Close()
+	return RemoveAllIn(parent, filepath.Base(abs))
 }
 
-// widenTree grants owner rwx on path and every directory below it. Each
-// directory is widened before it is listed: one with no owner read bit cannot
-// be read, and one with no owner write bit cannot have its children unlinked,
-// so both bits must be in place before the walk descends.
-func widenTree(path string) error {
-	fi, err := os.Lstat(path)
+// RemoveAllIn is RemoveAll for the entry called name in dir.
+func RemoveAllIn(dir *os.Root, name string) error {
+	err := dir.RemoveAll(name)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	if cerr := widenTree(dir, name); cerr != nil {
+		return errors.Join(err, cerr)
+	}
+	return dir.RemoveAll(name)
+}
+
+// widenTree grants owner rwx on the entry called name in parent and on every
+// directory below it. Each directory is widened before it is listed: one with
+// no owner read bit cannot be read, and one with no owner write bit cannot
+// have its children unlinked, so both bits must be in place before the walk
+// descends. It descends through held directories, so replacing one of them by
+// a symlink meanwhile cannot lead the walk to directories outside parent.
+func widenTree(parent *os.Root, name string) error {
+	fi, err := parent.Lstat(name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -53,11 +73,16 @@ func widenTree(path string) error {
 		return nil
 	}
 	if perm := fi.Mode().Perm(); perm&0o700 != 0o700 {
-		if err := os.Chmod(path, perm|0o700); err != nil {
+		if err := parent.Chmod(name, perm|0o700); err != nil {
 			return err
 		}
 	}
-	entries, err := os.ReadDir(path)
+	dir, err := OpenDirIn(parent, name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		return err
 	}
@@ -68,7 +93,7 @@ func widenTree(path string) error {
 		if !e.IsDir() {
 			continue
 		}
-		errs = append(errs, widenTree(filepath.Join(path, e.Name())))
+		errs = append(errs, widenTree(dir, e.Name()))
 	}
 	return errors.Join(errs...)
 }

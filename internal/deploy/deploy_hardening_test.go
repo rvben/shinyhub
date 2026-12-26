@@ -48,6 +48,21 @@ func buildHardeningZip(t *testing.T, path string, entries []hardeningZipEntry) {
 	}
 }
 
+func TestExtractBundle_RefusesALinkInPlaceOfTheVersionDirectory(t *testing.T) {
+	other, dest := t.TempDir(), filepath.Join(t.TempDir(), "version")
+	src := filepath.Join(t.TempDir(), "bundle.zip")
+	buildHardeningZip(t, src, []hardeningZipEntry{{name: "app.py", mode: 0o644, body: "x"}})
+	if err := os.Symlink(other, dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := deploy.ExtractBundle(src, dest); err == nil {
+		t.Error("the bundle was extracted through a link")
+	}
+	if entries, err := os.ReadDir(other); err != nil || len(entries) != 0 {
+		t.Errorf("the link's target holds %v, %v; want nothing", entries, err)
+	}
+}
+
 func TestExtractBundle_CapsFileMode(t *testing.T) {
 	// umask(0) so the extracted mode reflects the cap, not the process umask.
 	old := syscall.Umask(0)
