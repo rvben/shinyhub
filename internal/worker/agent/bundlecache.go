@@ -4,13 +4,16 @@ package agent
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rvben/shinyhub/internal/bundle"
 	"github.com/rvben/shinyhub/internal/deploy"
@@ -31,12 +34,16 @@ type inflight struct {
 // extracted from that zip, at <root>/apps/<app>/<digest>: a replica can write to
 // the tree it runs from, so apps with identical content must not share one.
 // Both are put in place by atomic rename, so partial content is never a hit.
+//
+// The modification time of a zip or tree is the last time it was used, which is
+// what Sweep goes by when it removes the ones nothing needs any more.
 type BundleCache struct {
 	root  string
 	fetch FetchFunc
 
 	mu   sync.Mutex
 	keys map[string]*inflight // work in progress, by path
+	pins map[string]int       // uses that Sweep must respect, by path
 
 	// testHookAfterStatMiss, when non-nil, runs after the initial cache stat
 	// misses but before the coordination lock is taken. Tests use it to force
@@ -45,7 +52,7 @@ type BundleCache struct {
 }
 
 func NewBundleCache(root string, fetch FetchFunc) *BundleCache {
-	return &BundleCache{root: root, fetch: fetch, keys: map[string]*inflight{}}
+	return &BundleCache{root: root, fetch: fetch, keys: map[string]*inflight{}, pins: map[string]int{}}
 }
 
 // cacheName maps an app key or digest to a single path element, replacing the
@@ -72,13 +79,47 @@ func (c *BundleCache) paths(app, digest string) (dir, zipPath string, err error)
 		filepath.Join(c.root, "zips", digestName+".zip"), nil
 }
 
+// pin keeps Sweep away from path until the returned func is called, and records
+// both moments as uses. It is taken before the first look at path: a sweep in
+// between would remove what was just found.
+func (c *BundleCache) pin(path string) (unpin func()) {
+	c.mu.Lock()
+	c.pins[path]++
+	c.mu.Unlock()
+	touch(path)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			touch(path)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.pins[path]--; c.pins[path] == 0 {
+				delete(c.pins, path)
+			}
+		})
+	}
+}
+
+// touch records that path is in use now. When it cannot, path is at worst
+// removed early and pulled again.
+func touch(path string) {
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("bundle: cannot record use", "path", path, "err", err)
+	}
+}
+
 // Ensure returns app's own extracted bundle dir for digest, pulling and
-// verifying the bundle when no app on this worker has needed it before.
-func (c *BundleCache) Ensure(ctx context.Context, app, digest string) (string, error) {
+// verifying the bundle when no app on this worker has needed it before. The dir
+// is not swept before release is called. By then a container has to mount it, or
+// it counts as idle from that moment.
+func (c *BundleCache) Ensure(ctx context.Context, app, digest string) (dir string, release func(), err error) {
 	dir, zipPath, err := c.paths(app, digest)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
+	release = c.pin(dir)
+	defer c.pin(zipPath)()
 	hit, err := c.once(ctx, dir, func() error {
 		pulled, err := c.once(ctx, zipPath, func() error { return c.pull(ctx, digest, zipPath) })
 		if err != nil {
@@ -90,12 +131,13 @@ func (c *BundleCache) Ensure(ctx context.Context, app, digest string) (string, e
 		return extractInto(zipPath, dir)
 	})
 	if err != nil {
-		return "", err
+		release()
+		return "", nil, err
 	}
 	if hit {
 		slog.Info("bundle: cache hit", "app", app, "digest", digest)
 	}
-	return dir, nil
+	return dir, release, nil
 }
 
 // once makes path exist by running create unless it is already there, and

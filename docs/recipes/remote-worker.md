@@ -152,6 +152,12 @@ To keep a machine out:
   starts on it; that app gets an empty directory and the old files are removed.
   To free the space sooner, delete `<data-dir>/app-data/<slug>` on the worker
   yourself.
+- App bundles are cached in `<data-dir>/bundles`. The worker checks the cache at
+  startup and every hour, and removes a bundle that no container uses and that
+  was last used more than seven days ago. An app that starts again after that
+  gets its bundle from the control plane as on its first start, and installs its
+  dependencies again. If the worker cannot ask Docker what its containers mount,
+  it removes nothing and logs why.
 - The worker's certificate is short-lived and renewed on heartbeat, so a worker
   that is offline past its certificate lifetime re-establishes trust on rejoin.
 - `make test-remote-e2e` tests deployment, bundle deduplication, tunnel routing,

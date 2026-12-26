@@ -54,7 +54,7 @@ func TestBundleCacheVerifiesAndExtracts(t *testing.T) {
 	}
 	cache := NewBundleCache(t.TempDir(), fetch)
 
-	dir, err := cache.Ensure(context.Background(), "app-1", digest)
+	dir, _, err := cache.Ensure(context.Background(), "app-1", digest)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestBundleCacheVerifiesAndExtracts(t *testing.T) {
 	}
 
 	// Second Ensure is a cache hit: no extra fetch.
-	if _, err := cache.Ensure(context.Background(), "app-1", digest); err != nil {
+	if _, _, err := cache.Ensure(context.Background(), "app-1", digest); err != nil {
 		t.Fatalf("ensure 2: %v", err)
 	}
 	if fetches != 1 {
@@ -77,7 +77,7 @@ func TestBundleCacheRejectsDigestMismatch(t *testing.T) {
 		return io.NopCloser(bytes.NewReader(zipBytes)), nil
 	}
 	cache := NewBundleCache(t.TempDir(), fetch)
-	_, err := cache.Ensure(context.Background(), "app-1", "sha256:not-the-real-digest")
+	_, _, err := cache.Ensure(context.Background(), "app-1", "sha256:not-the-real-digest")
 	if err == nil {
 		t.Fatal("expected digest-mismatch error, got nil")
 	}
@@ -93,7 +93,7 @@ func TestBundleCacheRejectsUnsafeDigest(t *testing.T) {
 	cache := NewBundleCache(cacheRoot, fetch)
 
 	for _, key := range [][2]string{{"app-1", "../escape"}, {"app-1", ".."}, {"app-1", ""}, {"../escape", "sha256:x"}, {"..", "sha256:x"}, {"", "sha256:x"}} {
-		if _, err := cache.Ensure(context.Background(), key[0], key[1]); err == nil {
+		if _, _, err := cache.Ensure(context.Background(), key[0], key[1]); err == nil {
 			t.Fatalf("app %q digest %q: expected path-traversal error, got nil", key[0], key[1])
 		}
 	}
@@ -128,7 +128,7 @@ func TestBundleCacheDedupsConcurrentPulls(t *testing.T) {
 	for i := range N {
 		go func(i int) {
 			defer wg.Done()
-			dirs[i], errs[i] = cache.Ensure(context.Background(), "app-1", digest)
+			dirs[i], _, errs[i] = cache.Ensure(context.Background(), "app-1", digest)
 		}(i)
 	}
 
@@ -162,7 +162,7 @@ func TestBundleCacheKeepsAppsApart(t *testing.T) {
 		return io.NopCloser(bytes.NewReader(zipBytes)), nil
 	})
 
-	first, err := cache.Ensure(context.Background(), "one-1", digest)
+	first, _, err := cache.Ensure(context.Background(), "one-1", digest)
 	if err != nil {
 		t.Fatalf("ensure one: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestBundleCacheKeepsAppsApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, app := range []string{"two-2", "one-3"} {
-		dir, err := cache.Ensure(context.Background(), app, digest)
+		dir, _, err := cache.Ensure(context.Background(), app, digest)
 		if err != nil {
 			t.Fatalf("ensure %s: %v", app, err)
 		}
@@ -178,7 +178,7 @@ func TestBundleCacheKeepsAppsApart(t *testing.T) {
 			t.Errorf("%s runs from %q (%v), want the deployed content", app, got, err)
 		}
 	}
-	if again, err := cache.Ensure(context.Background(), "one-1", digest); err != nil || again != first {
+	if again, _, err := cache.Ensure(context.Background(), "one-1", digest); err != nil || again != first {
 		t.Errorf("second start of the first app runs from %q (%v), want its own dir %q", again, err, first)
 	}
 	if fetches != 1 {
@@ -214,7 +214,7 @@ func TestBundleCacheRechecksCacheUnderLock(t *testing.T) {
 		}
 	}
 
-	dir, err := cache.Ensure(context.Background(), "app-1", digest)
+	dir, _, err := cache.Ensure(context.Background(), "app-1", digest)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
 	}

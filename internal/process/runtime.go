@@ -401,6 +401,9 @@ type ContainerInfo struct {
 	ID     string
 	Labels map[string]string
 	State  string
+	// MountSources holds the host paths mounted into the container. It is nil
+	// when the runtime does not report them, which is not the same as none.
+	MountSources []string
 }
 
 // TaskRef identifies one Fargate task returned by a FargateTaskSweeper. It

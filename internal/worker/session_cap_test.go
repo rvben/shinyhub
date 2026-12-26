@@ -459,7 +459,7 @@ func TestBuildStartParams_MaxSessionsPersisted(t *testing.T) {
 		AllocatePort: func() int { return 49001 },
 	})
 
-	params, err := srv.buildStartParams(context.Background(), api.ReplicaStartRequest{
+	params, release, err := srv.buildStartParams(context.Background(), api.ReplicaStartRequest{
 		Slug:        "app",
 		Index:       0,
 		BindPort:    8000,
@@ -468,6 +468,7 @@ func TestBuildStartParams_MaxSessionsPersisted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildStartParams: %v", err)
 	}
+	release()
 	if params.MaxSessions != 9 {
 		t.Errorf("buildStartParams: StartParams.MaxSessions = %d, want 9 (label will not be stamped without this)", params.MaxSessions)
 	}

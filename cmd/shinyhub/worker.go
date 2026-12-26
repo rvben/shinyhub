@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -20,6 +22,9 @@ import (
 	"github.com/rvben/shinyhub/internal/worker/agent"
 	"github.com/spf13/cobra"
 )
+
+// bundleSweepInterval is how often a worker looks for app bundles it can remove.
+const bundleSweepInterval = time.Hour
 
 func newWorkerCmd() *cobra.Command {
 	var (
@@ -57,6 +62,12 @@ func newWorkerCmd() *cobra.Command {
 				}
 				caPEM = b
 			}
+			// Docker accepts only absolute paths to mount into a container.
+			absDataDir, err := filepath.Abs(dataDir)
+			if err != nil {
+				return fmt.Errorf("worker data dir: %w", err)
+			}
+			dataDir = absDataDir
 			ctx := cmd.Context()
 			ag, err := agent.Bootstrap(ctx, agent.Config{
 				ServerURL:     serverURL,
@@ -91,7 +102,19 @@ func newWorkerCmd() *cobra.Command {
 			if err := replicas.RebuildFromContainers(); err != nil {
 				slog.Warn("agent: rebuild data-plane table from containers", "err", err)
 			}
-			go replicas.RemoveDiscardedAppData()
+			if err := ag.Bundles().DiscardLeftovers(); err != nil {
+				slog.Warn("agent: discard unfinished bundle downloads", "err", err)
+			}
+			maintenanceCtx, stopMaintenance := context.WithCancel(ctx)
+			var maintenance sync.WaitGroup
+			defer maintenance.Wait()
+			defer stopMaintenance()
+			maintenance.Add(1)
+			go func() {
+				defer maintenance.Done()
+				replicas.RemoveDiscardedAppData()
+				ag.Bundles().SweepEvery(maintenanceCtx, rt, bundleSweepInterval)
+			}()
 			agentSrv := worker.NewAgentServer(worker.AgentServerConfig{
 				ListenAddr: advertiseAddr,
 				CertSource: ag.Certs(),

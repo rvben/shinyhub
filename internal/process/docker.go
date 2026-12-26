@@ -484,7 +484,7 @@ func (r *DockerRuntime) ListByLabel(labelFilter string) ([]ContainerInfo, error)
 	}
 	out := make([]ContainerInfo, len(containers))
 	for i, c := range containers {
-		out[i] = ContainerInfo{ID: c.ID, Labels: c.Labels, State: c.State}
+		out[i] = ContainerInfo{ID: c.ID, Labels: c.Labels, State: c.State, MountSources: c.MountSources}
 	}
 	return out, nil
 }

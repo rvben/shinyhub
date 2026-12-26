@@ -80,6 +80,8 @@ type containerSummary struct {
 	ID     string
 	Labels map[string]string
 	State  string
+	// MountSources is nil when the daemon did not report the mounts.
+	MountSources []string
 }
 
 // ensureImage makes image present in the daemon's local cache, pulling it on
@@ -450,6 +452,9 @@ func (c *dockerClient) listContainers(filtersJSON string) ([]containerSummary, e
 		ID     string            `json:"Id"`
 		Labels map[string]string `json:"Labels"`
 		State  string            `json:"State"`
+		Mounts *[]struct {
+			Source string `json:"Source"`
+		} `json:"Mounts"`
 	}
 	decoder := json.NewDecoder(resp.Body)
 	if err := decoder.Decode(&raw); err != nil {
@@ -470,6 +475,14 @@ func (c *dockerClient) listContainers(filtersJSON string) ([]containerSummary, e
 			return nil, fmt.Errorf("decode containers: missing container identity")
 		}
 		out[i] = containerSummary{ID: r.ID, Labels: r.Labels, State: r.State}
+		if r.Mounts != nil {
+			out[i].MountSources = make([]string, 0, len(*r.Mounts))
+			for _, m := range *r.Mounts {
+				if m.Source != "" {
+					out[i].MountSources = append(out[i].MountSources, m.Source)
+				}
+			}
+		}
 	}
 	return out, nil
 }

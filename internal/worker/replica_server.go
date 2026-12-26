@@ -39,12 +39,15 @@ type replicaRecord struct {
 }
 
 // BundleEnsurer makes an app bundle present on the worker's local disk, keyed
-// by content digest, and returns an extracted directory that only app uses.
+// by content digest, and returns an extracted directory that only app uses. The
+// directory is kept at least until release is called, which the caller does once
+// a container that mounts it exists or will not be created. release is nil only
+// together with an error.
 // It is an interface rather than the concrete *agent.BundleCache because
 // the agent package imports this one; depending on the concrete type
 // would create an import cycle.
 type BundleEnsurer interface {
-	Ensure(ctx context.Context, app, digest string) (string, error)
+	Ensure(ctx context.Context, app, digest string) (dir string, release func(), err error)
 }
 
 // ReplicaServerConfig configures a replicaServer. AllocatePort is injectable
@@ -172,10 +175,12 @@ func newToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func (s *replicaServer) buildStartParams(ctx context.Context, reqBody api.ReplicaStartRequest, hostPort int) (process.StartParams, error) {
+// buildStartParams makes everything a replica needs present on this worker. The
+// caller calls release when the runtime has started the replica or failed to.
+func (s *replicaServer) buildStartParams(ctx context.Context, reqBody api.ReplicaStartRequest, hostPort int) (params process.StartParams, release func(), err error) {
 	appData, err := s.appData.claim(reqBody.Slug, reqBody.AppID)
 	if err != nil {
-		return process.StartParams{}, err
+		return process.StartParams{}, nil, err
 	}
 	mounts := make([]process.SharedMount, 0, len(reqBody.SharedMountSlugs))
 	for _, slug := range reqBody.SharedMountSlugs {
@@ -183,7 +188,7 @@ func (s *replicaServer) buildStartParams(ctx context.Context, reqBody api.Replic
 		// app-data path for that source slug.
 		source, err := s.appData.mount(slug, reqBody.SharedMountAppIDs[slug])
 		if err != nil {
-			return process.StartParams{}, err
+			return process.StartParams{}, nil, err
 		}
 		mounts = append(mounts, process.SharedMount{SourceSlug: slug, HostPath: source})
 	}
@@ -192,7 +197,7 @@ func (s *replicaServer) buildStartParams(ctx context.Context, reqBody api.Replic
 	for k, v := range reqBody.Env {
 		env = append(env, k+"="+v)
 	}
-	params := process.StartParams{
+	params = process.StartParams{
 		Slug:            reqBody.Slug,
 		Index:           reqBody.Index,
 		Tier:            reqBody.Tier,
@@ -209,19 +214,19 @@ func (s *replicaServer) buildStartParams(ctx context.Context, reqBody api.Replic
 		ContentDigest:   reqBody.ContentDigest,
 		MaxSessions:     reqBody.MaxSessions,
 	}
+	release = func() {}
 	if s.bundles != nil {
 		if reqBody.ContentDigest == "" {
-			return process.StartParams{}, fmt.Errorf("remote replica start for %q missing content digest", reqBody.Slug)
+			return process.StartParams{}, nil, fmt.Errorf("remote replica start for %q missing content digest", reqBody.Slug)
 		}
 		// The app id keeps a recreated slug away from its predecessor's directory.
 		app := fmt.Sprintf("%s-%d", reqBody.Slug, reqBody.AppID)
-		dir, err := s.bundles.Ensure(ctx, app, reqBody.ContentDigest)
+		params.Dir, release, err = s.bundles.Ensure(ctx, app, reqBody.ContentDigest)
 		if err != nil {
-			return process.StartParams{}, fmt.Errorf("ensure bundle %s: %w", reqBody.ContentDigest, err)
+			return process.StartParams{}, nil, fmt.Errorf("ensure bundle %s: %w", reqBody.ContentDigest, err)
 		}
-		params.Dir = dir
 	}
-	return params, nil
+	return params, release, nil
 }
 
 // refuseReplica answers a request whose start parameters could not be built. The
@@ -245,7 +250,7 @@ func (s *replicaServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hostPort := s.allocatePort()
-	params, err := s.buildStartParams(r.Context(), reqBody, hostPort)
+	params, release, err := s.buildStartParams(r.Context(), reqBody, hostPort)
 	if err != nil {
 		refuseReplica(w, reqBody, err)
 		return
@@ -260,6 +265,9 @@ func (s *replicaServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	defer logw.close()
 
 	endpoint, err := s.runtime.Start(r.Context(), params, logw)
+	// The container keeps the bundle in use from here on, and this handler
+	// stays for as long as the replica does.
+	release()
 	if err != nil {
 		_ = logw.writeFrame(api.Frame{Kind: api.FrameError, Error: err.Error()})
 		return
@@ -429,7 +437,7 @@ func (s *replicaServer) handleRunOnce(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hostPort := s.allocatePort()
-	params, err := s.buildStartParams(r.Context(), reqBody, hostPort)
+	params, release, err := s.buildStartParams(r.Context(), reqBody, hostPort)
 	if err != nil {
 		refuseReplica(w, reqBody, err)
 		return
@@ -439,6 +447,7 @@ func (s *replicaServer) handleRunOnce(w http.ResponseWriter, r *http.Request) {
 	flusher, _ := w.(http.Flusher)
 	logw := &frameLogWriter{enc: json.NewEncoder(w), flusher: flusher}
 	defer logw.close()
+	defer release()
 
 	info, err := s.runtime.RunOnce(r.Context(), params, logw)
 	if err != nil {

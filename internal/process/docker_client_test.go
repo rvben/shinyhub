@@ -350,7 +350,9 @@ func TestDockerClientListByLabelUsesExactManagedFilterAndIncludesExited(t *testi
 			}
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode([]map[string]any{
-				{"Id": "cid-running", "Labels": map[string]string{LabelManaged: "true"}, "State": "running"},
+				{"Id": "cid-running", "Labels": map[string]string{LabelManaged: "true"}, "State": "running", "Mounts": []map[string]any{
+					{"Type": "bind", "Source": "/srv/bundle", "Destination": "/app"}, {"Type": "bind", "Source": "/srv/data", "Destination": "/app-data"},
+				}},
 				{"Id": "cid-exited", "Labels": map[string]string{LabelManaged: "true"}, "State": "exited"},
 			})
 			return
@@ -372,6 +374,12 @@ func TestDockerClientListByLabelUsesExactManagedFilterAndIncludesExited(t *testi
 	}
 	if containers[1].ID != "cid-exited" || containers[1].State != "exited" {
 		t.Errorf("exited container = %+v", containers[1])
+	}
+	if got := containers[0].MountSources; len(got) != 2 || got[0] != "/srv/bundle" || got[1] != "/srv/data" {
+		t.Errorf("mount sources = %q, want the two bind sources", got)
+	}
+	if containers[1].MountSources != nil {
+		t.Errorf("mount sources of a container the daemon reported none for = %q, want nil for unknown", containers[1].MountSources)
 	}
 }
 

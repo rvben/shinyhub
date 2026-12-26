@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -364,12 +365,14 @@ type fakeEnsurer struct {
 	app    string
 	digest string
 	dir    string
+	held   atomic.Int32
 }
 
-func (f *fakeEnsurer) Ensure(_ context.Context, app, digest string) (string, error) {
+func (f *fakeEnsurer) Ensure(_ context.Context, app, digest string) (string, func(), error) {
 	f.called = true
 	f.app, f.digest = app, digest
-	return f.dir, nil
+	f.held.Add(1)
+	return f.dir, func() { f.held.Add(-1) }, nil
 }
 
 // spyFlusher counts Flush calls so tests can assert a closed writer never
@@ -431,6 +434,70 @@ func TestFrameLogWriter_ConcurrentWriteAndCloseRaceSafe(t *testing.T) {
 	wg.Wait()
 }
 
+// The bundle of a replica is held until the runtime has a container for it, on
+// each of the ways to start one, and not longer.
+func TestBundleIsHeldUntilTheRuntimeStarted(t *testing.T) {
+	body := func(t *testing.T, v any) *bytes.Reader {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes.NewReader(b)
+	}
+	for _, path := range []string{"/v1/replicas", "/v1/replicas/run-once"} {
+		for _, startErr := range []error{nil, io.ErrUnexpectedEOF} {
+			bundles := &fakeEnsurer{dir: t.TempDir()}
+			rt := &bundleHoldRuntime{fakeRuntime: fakeRuntime{startErr: startErr}, bundles: bundles}
+			srv := NewReplicaServer(ReplicaServerConfig{Runtime: rt, DataDir: t.TempDir(), AllocatePort: func() int { return 49001 }, Bundles: bundles})
+			r := chi.NewRouter()
+			srv.Routes(r)
+			ctx, cancel := context.WithCancel(context.Background())
+			req := httptest.NewRequest(http.MethodPost, path, body(t, api.ReplicaStartRequest{Slug: "app", AppID: 1, ContentDigest: "sha256:d"})).WithContext(ctx)
+			done := make(chan struct{})
+			go func() { defer close(done); r.ServeHTTP(httptest.NewRecorder(), req) }()
+			// A start stays connected for the replica's life, long after the hold ended.
+			for deadline := time.Now().Add(10 * time.Second); rt.held.Load() == 0 || bundles.held.Load() != 0; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Errorf("%s (runtime error %v): held %d in the runtime and %d after it, want 1 and 0", path, startErr, rt.held.Load(), bundles.held.Load())
+					break
+				}
+			}
+			cancel()
+			<-done
+		}
+	}
+
+	srv, elastic, req, _ := elasticFixture(t)
+	bundles := &fakeEnsurer{dir: t.TempDir()}
+	srv.bundles = bundles
+	var during int32
+	elastic.onStart = func() { during = bundles.held.Load() }
+	req.Replica.ContentDigest = "sha256:d"
+	req.Authority.RequestDigest = api.ElasticRequestDigest(req.Replica)
+	elasticCall(t, srv.handleElasticPrepare, req, http.StatusOK)
+	if during != 1 || bundles.held.Load() != 0 {
+		t.Errorf("elastic launch held %d in the runtime and %d after it, want 1 and 0", during, bundles.held.Load())
+	}
+}
+
+// bundleHoldRuntime records how often the bundle is held while it runs.
+type bundleHoldRuntime struct {
+	fakeRuntime
+	bundles *fakeEnsurer
+	held    atomic.Int32
+}
+
+func (r *bundleHoldRuntime) Start(ctx context.Context, p process.StartParams, w io.Writer) (process.ReplicaEndpoint, error) {
+	r.held.Store(r.bundles.held.Load())
+	return r.fakeRuntime.Start(ctx, p, w)
+}
+
+func (r *bundleHoldRuntime) RunOnce(ctx context.Context, p process.StartParams, w io.Writer) (process.ExitInfo, error) {
+	r.held.Store(r.bundles.held.Load())
+	return r.fakeRuntime.RunOnce(ctx, p, w)
+}
+
 func TestBuildStartParams_BundleCacheWired(t *testing.T) {
 	ensureDir := t.TempDir()
 	fe := &fakeEnsurer{dir: ensureDir}
@@ -445,12 +512,13 @@ func TestBuildStartParams_BundleCacheWired(t *testing.T) {
 	})
 
 	// Happy path: content digest present, ensurer called, params.Dir set.
-	params, err := srv.buildStartParams(context.Background(), api.ReplicaStartRequest{
+	params, release, err := srv.buildStartParams(context.Background(), api.ReplicaStartRequest{
 		Slug: "app", AppID: 7, Index: 0, BindPort: 8000, ContentDigest: "sha256:deadbeef",
 	}, 49001)
 	if err != nil {
 		t.Fatalf("buildStartParams: %v", err)
 	}
+	release()
 	if !fe.called {
 		t.Error("BundleEnsurer.Ensure was not called")
 	}
@@ -465,7 +533,7 @@ func TestBuildStartParams_BundleCacheWired(t *testing.T) {
 	}
 
 	// Error path: Bundles wired but ContentDigest empty returns an error.
-	_, err = srv.buildStartParams(context.Background(), api.ReplicaStartRequest{
+	_, _, err = srv.buildStartParams(context.Background(), api.ReplicaStartRequest{
 		Slug: "app", Index: 0, BindPort: 8000, ContentDigest: "",
 	}, 49001)
 	if err == nil {

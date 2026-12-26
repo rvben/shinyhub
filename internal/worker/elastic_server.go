@@ -166,12 +166,13 @@ func (s *replicaServer) handleElasticPrepare(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	params, err := s.buildStartParams(r.Context(), req.Replica, j.HostPort)
+	params, release, err := s.buildStartParams(r.Context(), req.Replica, j.HostPort)
 	if err != nil {
 		slog.Warn("elastic replica not started", "slug", req.Replica.Slug, "replica", req.Replica.Index, "err", err)
 		http.Error(w, "cannot prepare launch", 503)
 		return
 	}
+	defer release()
 	if err := s.elasticAuthorized(r.Context(), a, "prepare"); err != nil {
 		http.Error(w, "launch authority expired", 409)
 		return
