@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rvben/shinyhub/internal/fleet"
@@ -373,25 +374,36 @@ func TestFleetRefreshFinalVerificationSharesDeadline(t *testing.T) {
 }
 
 func TestFleetRefreshLogTimeoutPreservesProducerFailure(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/apps/a/schedules":
-			fmt.Fprint(w, `[{"id":7,"name":"refresh","enabled":true,"stale":true}]`)
-		case "/api/apps/a/schedules/7/refresh-stale":
-			fmt.Fprint(w, `{"schedule_id":7,"schedule":"refresh","status":"started","run_id":42}`)
-		case "/api/apps/a/schedules/7/runs/42":
-			fmt.Fprint(w, `{"status":"failed"}`)
-		case "/api/apps/a/schedules/7/runs/42/logs":
-			<-r.Context().Done()
-		default:
-			t.Errorf("unexpected request %s", r.URL.Path)
-			http.NotFound(w, r)
+	synctest.Test(t, func(t *testing.T) {
+		// Only the log request should consume the deadline. A busy host can
+		// otherwise time out before the failed run is even observed.
+		var logErr error
+		ciTestTransport(t, func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/api/apps/a/schedules":
+				return ciResponse(http.StatusOK, `[{"id":7,"name":"refresh","enabled":true,"stale":true}]`), nil
+			case "/api/apps/a/schedules/7/refresh-stale":
+				return ciResponse(http.StatusOK, `{"schedule_id":7,"schedule":"refresh","status":"started","run_id":42}`), nil
+			case "/api/apps/a/schedules/7/runs/42":
+				return ciResponse(http.StatusOK, `{"status":"failed"}`), nil
+			case "/api/apps/a/schedules/7/runs/42/logs":
+				<-r.Context().Done()
+				logErr = r.Context().Err()
+				return nil, logErr
+			default:
+				return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+			}
+		})
+		const timeout = time.Second
+		start := time.Now()
+		res := applyResult{mutation: mutationNone}
+		err := refreshStaleSchedules(&cliConfig{Host: "https://hub.example"}, "a", &res, timeout, io.Discard)
+		if logErr != context.DeadlineExceeded || time.Since(start) != timeout {
+			t.Fatalf("log request ended with %v after %v, want the refresh deadline", logErr, time.Since(start))
 		}
-	}))
-	defer srv.Close()
-	res := applyResult{mutation: mutationNone}
-	err := refreshStaleSchedules(&cliConfig{Host: srv.URL}, "a", &res, 60*time.Millisecond, io.Discard)
-	if err == nil || res.failureKind != failureScheduleRefreshFailed || len(res.scheduleLogs) != 1 {
-		t.Fatalf("err=%v result=%+v", err, res)
-	}
+		if err == nil || res.failureKind != failureScheduleRefreshFailed || len(res.scheduleLogs) != 1 ||
+			res.scheduleLogs[0].RunID != 42 || res.scheduleLogs[0].FetchError == "" {
+			t.Fatalf("err=%v result=%+v", err, res)
+		}
+	})
 }
