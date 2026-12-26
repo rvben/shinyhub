@@ -105,6 +105,9 @@ func runFleetVerify(cmd *cobra.Command, jsonOutput bool) error {
 	if err := fleetVerifyGET(cfg, "/api/fleet/schedules/status", &envelope); err != nil {
 		return err
 	}
+	if envelope.Items == nil {
+		return fmt.Errorf("verify fleet: the server's schedule status holds no list of schedules")
+	}
 	result.Schedules = envelope.Items
 	if !result.Health.Complete {
 		result.Issues = append(result.Issues, fleetVerifyIssue{"health_unknown", "fleet", "health observation is incomplete"})
@@ -118,10 +121,15 @@ func runFleetVerify(cmd *cobra.Command, jsonOutput bool) error {
 			result.Issues = append(result.Issues, fleetVerifyIssue{"producer_repair", resource, "producer write is uncertain and requires repair"})
 			continue
 		}
-		if schedule.Enabled && schedule.FreshnessError != "" {
-			result.Issues = append(result.Issues, fleetVerifyIssue{"freshness_unknown", resource, schedule.FreshnessError})
-		} else if schedule.Enabled && schedule.Stale != nil && *schedule.Stale {
-			result.Issues = append(result.Issues, fleetVerifyIssue{"schedule_stale", resource, "cron freshness is overdue"})
+		if schedule.Enabled {
+			switch {
+			case schedule.FreshnessError != "":
+				result.Issues = append(result.Issues, fleetVerifyIssue{"freshness_unknown", resource, schedule.FreshnessError})
+			case schedule.Stale == nil:
+				result.Issues = append(result.Issues, fleetVerifyIssue{"freshness_unknown", resource, "server did not report freshness"})
+			case *schedule.Stale:
+				result.Issues = append(result.Issues, fleetVerifyIssue{"schedule_stale", resource, "cron freshness is overdue"})
+			}
 		}
 		if schedule.Enabled && schedule.DeployTrigger != "" && schedule.DeployTrigger != "never" && !schedule.DeployTriggerSatisfied {
 			detail := fmt.Sprintf("current %s (%s), producer %s (%s), convergence %s", schedule.CurrentAppVersion, shortDigest(schedule.CurrentContentDigest), schedule.ProducerAppVersion, shortDigest(schedule.ProducerContentDigest), schedule.ConvergenceStatus)

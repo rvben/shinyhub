@@ -54,3 +54,44 @@ func TestFleetVerifyFailsOnCodeDataMismatch(t *testing.T) {
 		}
 	}
 }
+
+// A schedule whose freshness the server did not state is not a fresh one.
+func TestFleetVerifyFailsWhenFreshnessIsNotReported(t *testing.T) {
+	for name, tc := range map[string]struct {
+		schedule string
+		fails    bool
+	}{
+		"null":              {`"enabled":true,"stale":null`, true},
+		"absent":            {`"enabled":true`, true},
+		"fresh":             {`"enabled":true,"stale":false`, false},
+		"disabled schedule": {`"enabled":false,"stale":null`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupCLITestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/fleet/health" {
+					_, _ = w.Write([]byte(`{"complete":true,"apps":{"total":1,"running":1},"replicas":{"running":1}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"items":[{"slug":"demo","schedule":"job",` + tc.schedule + `}]}`))
+			})
+			out, err := execCLI(t, "fleet", "verify", "-o", "table")
+			if (err != nil) != tc.fails || strings.Contains(out, "freshness_unknown") != tc.fails {
+				t.Fatalf("error = %v, want failure = %t:\n%s", err, tc.fails, out)
+			}
+		})
+	}
+}
+
+// An answer without a schedule list says nothing about the schedules.
+func TestFleetVerifyFailsWithoutAScheduleList(t *testing.T) {
+	setupCLITestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/fleet/health" {
+			_, _ = w.Write([]byte(`{"complete":true,"apps":{"total":1,"running":1},"replicas":{"running":1}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	if out, err := execCLI(t, "fleet", "verify", "-o", "table"); err == nil {
+		t.Fatalf("verification passed without a schedule list:\n%s", out)
+	}
+}
