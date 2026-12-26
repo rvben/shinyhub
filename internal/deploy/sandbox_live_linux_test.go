@@ -71,8 +71,8 @@ func TestRunSandboxedBuildStep_ConfinesWrites_Live(t *testing.T) {
 }
 
 // TestRunSandboxedBuildStep_AllowsManagedPythonWrites_Live proves, through the
-// same production wiring, that a build step in the canonical server layout
-// (<appsDir>/<slug>/versions/<v>) can provision uv-managed interpreters: the
+// same production wiring, that a build step of a new version in the canonical
+// server layout (<appsDir>/<slug>/versions/<v>) can provision uv-managed interpreters: the
 // child sees UV_PYTHON_INSTALL_DIR pointing at the per-app uv-python dir and
 // can write into it under Landlock. Without the per-app dir in the writable
 // set, uv falls back to $HOME/.local/share/uv/python, the write is denied, and
@@ -97,7 +97,11 @@ func TestRunSandboxedBuildStep_AllowsManagedPythonWrites_Live(t *testing.T) {
 	// its install dir and write into it.
 	script := `grep NoNewPrivs /proc/self/status; ` +
 		`mkdir -p "$UV_PYTHON_INSTALL_DIR/cpython-3.14.0" && touch "$UV_PYTHON_INSTALL_DIR/cpython-3.14.0/ok"`
-	out, runErr := runSandboxedBuildStep(context.Background(), buildDir, []string{"sh", "-c", script}, nil)
+	var out []byte
+	var runErr error
+	inNewVersion(context.Background(), buildDir, func(ctx context.Context) {
+		out, runErr = runSandboxedBuildStep(ctx, buildDir, []string{"sh", "-c", script}, nil)
+	})
 
 	if !strings.Contains(string(out), "NoNewPrivs:\t1") {
 		t.Skipf("Landlock not active on this kernel (NO_NEW_PRIVS not set): %s", out)

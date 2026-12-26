@@ -82,9 +82,9 @@ func init() {
 // internal/process/native.go applies to the running app process.
 const sandboxBuildLevel = sandbox.LevelStandard
 
-// sandboxedCommand resolves what runs argv confined to dir and the app's
-// managed-Python dir (read+write) plus the shared /tmp and /dev scratch areas
-// (write), with the rest of the filesystem read-only: the argv with an absolute
+// sandboxedCommand resolves what runs argv confined to dir, plus what a new
+// version may write of its app (see buildConfinement) and the shared /tmp and /dev
+// scratch areas, with the rest of the filesystem read-only: the argv with an absolute
 // executable, the environment it needs there, and the policy, which confine
 // applies. This is the same "standard" tier and re-exec-and-Landlock shim that
 // NativeRuntime.launchCommand (internal/process/native.go) uses for the app
@@ -102,11 +102,11 @@ const sandboxBuildLevel = sandbox.LevelStandard
 // unchanged with a policy that restricts nothing, so the build/hook still runs,
 // unsandboxed, rather than failing outright.
 //
-// cache is the build cache the step uses (stepBuildCache), which stays writable
-// for it, and appEnv the app's own environment (see buildConfinement).
-func sandboxedCommand(dir string, argv []string, cache *buildCache, appEnv []string) (resolved, extraEnv []string, spec sandbox.Spec, err error) {
+// ctx says which version the step prepares (see Params.stepContext), and appEnv is
+// the app's own environment.
+func sandboxedCommand(ctx context.Context, dir string, argv, appEnv []string) (resolved, extraEnv []string, spec sandbox.Spec, err error) {
 	return sandboxedCommandFor(dir, argv, func(absDir string) (sandbox.Spec, []string) {
-		return buildConfinement(absDir, cache, appEnv)
+		return buildConfinement(ctx, absDir, appEnv)
 	})
 }
 
@@ -147,37 +147,40 @@ func confine(cmd *exec.Cmd, spec sandbox.Spec) (release func(), err error) {
 
 // buildConfinement resolves the sandbox policy and tool-redirect environment
 // for a build/hook step in absDir. Pure policy plus one deliberate side
-// effect: the managed-Python dir is created here, because the Landlock write
-// rule for a missing dir is silently dropped (IgnoreIfMissing) and the dir's
-// parent is not writable inside the sandbox, so uv could never create it
-// itself.
+// effect: a managed-Python dir outside absDir is created here, because the
+// Landlock write rule for a missing dir is silently dropped (IgnoreIfMissing) and
+// the dir's parent is not writable inside the sandbox, so uv could never create
+// it itself.
 //
 // Writable trees beyond the shared scratch areas:
 //   - absDir, the build/bundle dir (.venv, .cache, .renv-cache, .cargo, and
 //     .uv-cache for a build without a build cache);
-//   - the app's build cache, when cache is not nil: uv's cache and renv's cache
-//     of installed packages, which later versions install from (see buildCache);
-//   - the managed-Python dir, where uv provisions a downloaded interpreter
-//     when no system Python satisfies the bundle's requires-python. That store
-//     is a DATA dir (UV_PYTHON_INSTALL_DIR / XDG_DATA_HOME), not a cache, so
-//     the cache redirects alone leave uv writing $HOME/.local/share/uv/python
-//     — denied under the read-only root, failing every build on a host
-//     without a bundle-compatible system Python. Default: per-app (see
-//     pythonInstallDir). An operator-set UV_PYTHON_INSTALL_DIR overrides it,
-//     trading cross-app interpreter isolation for a shared download; the
-//     value is re-exported so it survives the SanitizedEnv scrub.
+//   - the app's build cache, for a step that has one (stepBuildCache): uv's cache
+//     and renv's cache of installed packages, which later versions install from;
+//   - for a new version, the managed-Python dir, where uv provisions a downloaded
+//     interpreter when no system Python satisfies the bundle's requires-python.
+//     That store is a DATA dir (UV_PYTHON_INSTALL_DIR / XDG_DATA_HOME), not a
+//     cache, so the cache redirects alone leave uv writing
+//     $HOME/.local/share/uv/python, which is denied under the read-only root and
+//     fails every build on a host without a bundle-compatible system Python. See
+//     stepPythonStore for the store of any other step. The value is re-exported
+//     so it survives the SanitizedEnv scrub.
 //
 // A package cache the operator or the app chose for renv (RENV_PATHS_CACHE, in
 // the service environment or in appEnv) is left in place.
-func buildConfinement(absDir string, cache *buildCache, appEnv []string) (sandbox.Spec, []string) {
-	pyDir := managedPythonDir(absDir)
-	if err := os.MkdirAll(pyDir, 0o755); err != nil {
-		// Keep the redirect and the (missing-dir, so dropped) write rule: uv
-		// then reports the real create failure, annotated by sandboxDenialHint.
-		slog.Warn("managed-Python dir unavailable; uv cannot provision interpreters for this build",
-			"dir", pyDir, "err", err)
+func buildConfinement(ctx context.Context, absDir string, appEnv []string) (sandbox.Spec, []string) {
+	writable := []string{absDir}
+	pythons := stepPythonStore(ctx, absDir)
+	if pythons.granted {
+		if err := os.MkdirAll(pythons.dir, 0o755); err != nil {
+			// Keep the redirect and the (missing-dir, so dropped) write rule: uv
+			// then reports the real create failure, annotated by sandboxDenialHint.
+			slog.Warn("managed-Python dir unavailable; uv cannot provision interpreters for this build",
+				"dir", pythons.dir, "err", err)
+		}
+		writable = append(writable, pythons.dir)
 	}
-	writable := []string{absDir, pyDir}
+	cache := stepBuildCache(ctx)
 	uvCache := filepath.Join(absDir, uvCacheDirName)
 	if cache != nil {
 		uvCache = cache.uv
@@ -194,7 +197,7 @@ func buildConfinement(absDir string, cache *buildCache, appEnv []string) (sandbo
 		"RENV_PATHS_ROOT=" + filepath.Join(absDir, renvRootDirName),
 		// Native Python dependencies can invoke Cargo when no wheel matches.
 		"CARGO_HOME=" + filepath.Join(absDir, ".cargo"),
-		"UV_PYTHON_INSTALL_DIR=" + pyDir,
+		"UV_PYTHON_INSTALL_DIR=" + pythons.dir,
 	}
 	if cache != nil {
 		// Installed packages are copies: a link would give the running app a
@@ -213,8 +216,10 @@ func buildConfinement(absDir string, cache *buildCache, appEnv []string) (sandbo
 	return spec, env
 }
 
-// managedPythonDir is where uv installs the interpreters of builds in absDir:
-// the directory the operator chose, or the app's own (pythonInstallDir).
+// managedPythonDir is where uv installs the interpreters of new versions of the
+// app whose version is in absDir: the directory the operator chose, which trades
+// cross-app interpreter isolation for a shared download, or the app's own
+// (pythonInstallDir).
 func managedPythonDir(absDir string) string {
 	pyDir := os.Getenv("UV_PYTHON_INSTALL_DIR")
 	if pyDir == "" {
@@ -270,11 +275,7 @@ func resolveBuildExecutable(name, workDir string) (string, error) {
 // the shared plumbing behind sandboxedPythonSync and sandboxedRSync.
 func runSandboxedBuildStep(ctx context.Context, dir string, argv []string, appEnv []string) ([]byte, error) {
 	return runSandboxedBuildStepWith(ctx, dir, argv, appEnv, func(absDir string) (sandbox.Spec, []string) {
-		spec, env := buildConfinement(absDir, stepBuildCache(ctx), appEnv)
-		if store, ok := ctx.Value(pythonStoreKey{}).(string); ok {
-			env = append(env, "UV_PYTHON_INSTALL_DIR="+store)
-		}
-		return spec, env
+		return buildConfinement(ctx, absDir, appEnv)
 	})
 }
 
@@ -347,7 +348,7 @@ func sandboxedPythonSync(ctx context.Context, dir string, appEnv []string) error
 	if len(lockFlags) == 0 {
 		run = runResolvingStep
 	}
-	out, err := run(ctx, dir, argv, build.Env)
+	out, err := runWithPythonStores(ctx, dir, argv, build.Env, run, "")
 	if err != nil {
 		switch ctx.Err() {
 		case context.DeadlineExceeded:
@@ -381,24 +382,13 @@ func sandboxedEnsureProject(ctx context.Context, dir string, appEnv []string) er
 // runPythonChoosingStep runs a uv step that chooses the Python of a
 // requirements.txt app. The service user's Pythons come first: they are there
 // without a download, and the apps that run on one share its compiled standard
-// library (see compileUserPython). The step can read that store, not write it. If
-// it has no Python for the app, uv installs one in the app's own store.
+// library (see compileUserPython).
 func runPythonChoosingStep(ctx context.Context, dir string, argv, env []string) ([]byte, error) {
-	if store := userPythonStore(); store != "" && buildSandboxApplies() && os.Getenv("UV_PYTHON_INSTALL_DIR") == "" {
-		out, err := buildStepRunner(withPythonStore(ctx, store), dir, append(slices.Clone(argv), "--no-python-downloads"), env)
-		if err == nil || ctx.Err() != nil {
-			return out, err
-		}
+	store := ""
+	if os.Getenv("UV_PYTHON_INSTALL_DIR") == "" {
+		store = userPythonStore()
 	}
-	return buildStepRunner(ctx, dir, argv, env)
-}
-
-type pythonStoreKey struct{}
-
-// withPythonStore makes the build steps that run with the returned context look
-// for managed Pythons in store instead of in managedPythonDir.
-func withPythonStore(ctx context.Context, store string) context.Context {
-	return context.WithValue(ctx, pythonStoreKey{}, store)
+	return runWithPythonStores(ctx, dir, argv, env, buildStepRunner, store)
 }
 
 // runResolvingStep runs a uv step that resolves versions instead of following a
@@ -662,9 +652,10 @@ type Params struct {
 	// re-runs app-controlled hooks nor fails on a rebuild.
 	Preparation PreparationMode
 	// NewVersion says that the bundle was just uploaded and nothing of it has
-	// run. Only then may its build and hooks write the app's build cache, which
-	// later versions install from: an app can write its version's directory, so a
-	// build of a version that has run executes what the app left there.
+	// run. Only then may its build and hooks write what later versions use of the
+	// app, its build cache and its managed Pythons: an app can write its version's
+	// directory, so a build of a version that has run executes what the app left
+	// there.
 	NewVersion bool
 	// ColocateWorkers pins every replica of this pool to one of the named worker
 	// node ids, overriding least-loaded placement. The control plane sets it for
@@ -990,10 +981,9 @@ func buildEnvironment(p Params, appType string, buildTimeout time.Duration, over
 	// Held open over all steps: a later one installs what an earlier one
 	// fetched, and may not be able to fetch it again. uv add leaves the
 	// credentials of a Git requirement out of the project that uv sync reads.
-	cache := p.openBuildCache()
-	defer cache.close()
-	ctx = withBuildCache(ctx, cache)
-	if cache == nil && !hostEnvironmentPresent(p.BundleDir, appType) {
+	ctx, done := p.stepContext(ctx)
+	defer done()
+	if stepBuildCache(ctx) == nil && !hostEnvironmentPresent(p.BundleDir, appType) {
 		seedBuildCaches(ctx, p.BundleDir)
 	}
 
@@ -1742,9 +1732,8 @@ func runManifestPostDeployHooks(p Params, hostDeps bool) (declared, run, skipped
 	p.report(e)
 	// Held open over all hooks and the copy below: a later one may need what an
 	// earlier one fetched, without a way to fetch it again.
-	cache := p.openBuildCache()
-	defer cache.close()
-	ctx = withBuildCache(ctx, cache)
+	ctx, done := p.stepContext(ctx)
+	defer done()
 	err = runPostDeployHooks(ctx, p.BundleDir, hooks, hookEnv, logFile, func(index int, hook Hook, completed bool) {
 		status := deployevent.StatusProgress
 		message := fmt.Sprintf("Running hook %d/%d", index+1, len(hooks))
@@ -1755,7 +1744,7 @@ func runManifestPostDeployHooks(p Params, hostDeps bool) (declared, run, skipped
 		e.Current, e.Total = index+1, len(hooks)
 		p.report(e)
 	})
-	if err == nil && cache != nil {
+	if err == nil && stepBuildCache(ctx) != nil {
 		// A hook can link files from the build cache, with ln or a link mode of
 		// its own. The app can write to its version's files, and through such a
 		// link it would change what later versions install.

@@ -13,9 +13,12 @@ func BundleDir(appsDir, slug, version string) string {
 	return filepath.Join(appsDir, slug, "versions", version)
 }
 
-// pythonInstallDir is the managed-Python store (uv's UV_PYTHON_INSTALL_DIR)
-// for builds and hooks running against bundleDir. In the canonical server
-// layout it is <appsDir>/<slug>/uv-python: a sibling of versions/ and
+// versionPythonDirName is the managed-Python store in a version's directory.
+const versionPythonDirName = ".uv-python"
+
+// pythonInstallDir is the managed-Python store (uv's UV_PYTHON_INSTALL_DIR) that
+// the builds and hooks of new versions fill (see stepPythonStore for the others).
+// In the canonical server layout it is <appsDir>/<slug>/uv-python: a sibling of versions/ and
 // bundles/, so one interpreter download serves every version of the app,
 // survives PruneOldVersions, is reclaimed by OnAppDelete with the rest of the
 // slug dir, and - deliberately per-app, not shared - never becomes writable to
@@ -27,7 +30,7 @@ func pythonInstallDir(bundleDir string) string {
 	if parent := filepath.Dir(bundleDir); filepath.Base(parent) == "versions" {
 		return filepath.Join(filepath.Dir(parent), "uv-python")
 	}
-	return filepath.Join(bundleDir, ".uv-python")
+	return filepath.Join(bundleDir, versionPythonDirName)
 }
 
 // buildCacheDir is the app's build cache for builds and hooks running against

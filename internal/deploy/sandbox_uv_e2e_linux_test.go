@@ -76,9 +76,11 @@ package = false
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := sandboxedPythonSync(ctx, buildDir, nil); err != nil {
-		t.Fatalf("sandboxed uv sync with managed-Python provisioning failed: %v", err)
-	}
+	inNewVersion(ctx, buildDir, func(ctx context.Context) {
+		if err := sandboxedPythonSync(ctx, buildDir, nil); err != nil {
+			t.Fatalf("sandboxed uv sync with managed-Python provisioning failed: %v", err)
+		}
+	})
 
 	// The interpreter must have landed in the per-app store, not $HOME.
 	pyDir := filepath.Join(base, "myapp", "uv-python")
@@ -100,6 +102,82 @@ package = false
 	}
 
 	precompilesLibrary(t, ctx, buildDir, pyDir)
+}
+
+// A version that has run cannot write the app's Pythons. Its environment is
+// still built on them, and its hooks can use them. When it needs another Python,
+// uv installs that one in the version's directory.
+//
+// Gated behind SHINYHUB_LIVE_UV=1; run via `make test-provisioning`.
+func TestVersionThatRanUsesTheAppsPythons_E2E_Live(t *testing.T) {
+	if os.Getenv("SHINYHUB_LIVE_UV") != "1" {
+		t.Skip("set SHINYHUB_LIVE_UV=1 to run the live uv managed-Python e2e")
+	}
+	if !sandbox.Supported() {
+		t.Skip("no isolation backend on this platform")
+	}
+	if _, err := exec.LookPath("uv"); err != nil {
+		t.Skip("uv not on PATH")
+	}
+	// Whatever Python the host has does not count.
+	t.Setenv("UV_PYTHON_PREFERENCE", "only-managed")
+	t.Setenv("SHINYHUB_APP_ENV_ALLOW", "UV_PYTHON_PREFERENCE")
+	t.Setenv("UV_PYTHON_INSTALL_DIR", "")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not below /tmp, which builds can write.
+	base, err := os.MkdirTemp(home, "shinyhub-python-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	bundleDir := BundleDir(filepath.Join(base, "apps"), "demo", "1")
+	shared, own := pythonInstallDir(bundleDir), filepath.Join(bundleDir, ".uv-python")
+	for name, content := range map[string]string{
+		"app.py":          "",
+		".python-version": "3.13\n",
+		"pyproject.toml":  "[project]\nname = \"demo\"\nversion = \"0.0.1\"\nrequires-python = \">=3.12\"\n\n[tool.uv]\npackage = false\n",
+		"shinyhub.toml":   "[[hook]]\non = \"post-deploy\"\ncommand = [\"sh\", \"-c\", \"uv run python -c 'import sys; print(sys.base_prefix)' >hook-python\"]\n",
+	} {
+		putFile(t, filepath.Join(bundleDir, name), content)
+	}
+	deployed := func(t *testing.T, newVersion bool, store, version string) {
+		t.Helper()
+		p := Params{Slug: "demo", BundleDir: bundleDir, NewVersion: newVersion, Manager: managerWithEnv(t, nil, nil, nil)}
+		if _, _, err := resolveBundleCommand(p, nil, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, ran, _, err := runManifestPostDeployHooks(p, true); err != nil || ran != 1 {
+			t.Fatalf("hooks: %d ran, %v", ran, err)
+		}
+		want := filepath.Join(store, "cpython-"+version)
+		if python, err := filepath.EvalSymlinks(appPython(bundleDir)); err != nil || !strings.HasPrefix(python, want) {
+			t.Errorf("the app runs on %q (%v), want %s", python, err, want)
+		}
+		if python, err := os.ReadFile(filepath.Join(bundleDir, "hook-python")); err != nil || !strings.HasPrefix(string(python), want) {
+			t.Errorf("the hook runs on %q (%v), want %s", python, err, want)
+		}
+	}
+	rebuilt := func(t *testing.T, store, version string) {
+		t.Helper()
+		if err := os.RemoveAll(filepath.Join(bundleDir, ".venv")); err != nil {
+			t.Fatal(err)
+		}
+		deployed(t, false, store, version)
+		if found, _ := filepath.Glob(filepath.Join(shared, "cpython-3.12*")); len(found) != 0 {
+			t.Errorf("a version that ran installed a Python for the app: %v", found)
+		}
+	}
+
+	deployed(t, true, shared, "3.13")
+	rebuilt(t, shared, "3.13")
+	if _, err := os.Lstat(own); err == nil {
+		t.Error("a Python store was made in the version's directory although the app has the Python")
+	}
+	putFile(t, filepath.Join(bundleDir, ".python-version"), "3.12\n")
+	rebuilt(t, own, "3.12")
 }
 
 // precompilesLibrary checks that precompileModules compiles the standard library
@@ -176,12 +254,14 @@ func TestPrecompileModules_RequirementsE2E_Live(t *testing.T) {
 				t.Setenv("UV_PYTHON_PREFERENCE", "only-managed")
 			}
 
-			if err := sandboxedEnsureProject(ctx, buildDir, nil); err != nil {
-				t.Fatal(err)
-			}
-			if err := sandboxedPythonSync(ctx, buildDir, nil); err != nil {
-				t.Fatal(err)
-			}
+			inNewVersion(ctx, buildDir, func(ctx context.Context) {
+				if err := sandboxedEnsureProject(ctx, buildDir, nil); err != nil {
+					t.Fatal(err)
+				}
+				if err := sandboxedPythonSync(ctx, buildDir, nil); err != nil {
+					t.Fatal(err)
+				}
+			})
 			if python, err := filepath.EvalSymlinks(appPython(buildDir)); err != nil || !strings.HasPrefix(python, used) {
 				t.Errorf("the app runs on %q (%v), want one in %s", python, err, used)
 			}

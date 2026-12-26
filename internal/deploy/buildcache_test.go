@@ -71,12 +71,12 @@ func buildCacheFilled(t *testing.T, dir string) bool {
 	return uvErr == nil
 }
 
-// inNewVersion runs step with the build cache of dir's app, the way the
-// preparation of a new version in dir runs its build steps and hooks.
+// inNewVersion runs step the way the preparation of a new version in dir runs its
+// build steps and hooks.
 func inNewVersion(ctx context.Context, dir string, step func(ctx context.Context)) {
-	cache := Params{BundleDir: dir, NewVersion: true}.openBuildCache()
-	defer cache.close()
-	step(withBuildCache(ctx, cache))
+	ctx, done := Params{BundleDir: dir, NewVersion: true}.stepContext(ctx)
+	defer done()
+	step(ctx)
 }
 
 // A build with a build cache writes its packages there, and nowhere else in
@@ -92,8 +92,8 @@ func TestBuildConfinement_BuildCache(t *testing.T) {
 	}
 	defer cache.close()
 
-	without, _ := buildConfinement(bundleDir, nil, nil)
-	spec, env := buildConfinement(bundleDir, cache, nil)
+	without, _ := buildConfinement(context.Background(), bundleDir, nil)
+	spec, env := buildConfinement(withBuildCache(context.Background(), cache), bundleDir, nil)
 	for name, want := range map[string]string{
 		"UV_CACHE_DIR":               filepath.Join(dir, "uv"),
 		"UV_LINK_MODE":               "copy",
@@ -123,7 +123,7 @@ func TestBuildConfinement_KeepsAChosenRenvCache(t *testing.T) {
 	defer cache.close()
 
 	check := func(t *testing.T, appEnv []string) {
-		_, env := buildConfinement(bundleDir, cache, appEnv)
+		_, env := buildConfinement(withBuildCache(context.Background(), cache), bundleDir, appEnv)
 		for _, name := range []string{"RENV_PATHS_CACHE", "RENV_CONFIG_CACHE_SYMLINKS"} {
 			if got := findEnv(env, name); got != "" {
 				t.Errorf("%s = %q, want it left alone", name, got)

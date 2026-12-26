@@ -830,17 +830,17 @@ func runPostDeployHooks(ctx context.Context, bundleDir string, hooks []Hook, ext
 // transcript matching what an operator would see if they ran the hook
 // manually with `2>&1`.
 //
-// SEC-A1: a manifest [[hooks]] command is deployer-controlled code that
+// SEC-A1: a manifest [[hook]] command is deployer-controlled code that
 // previously ran directly on the host via exec.CommandContext, even when
 // process isolation was enabled for the app itself. It now runs through
 // sandboxedCommand (deploy.go), the same "standard"-tier Landlock
-// confinement (write limited to bundleDir + the app's managed-Python dir +
-// the build cache if the step may write it + /tmp + /dev, read-only elsewhere)
+// confinement (write limited to bundleDir, /tmp and /dev, and for a new version
+// the app's managed-Python dir and build cache, read-only elsewhere)
 // internal/process/native.go applies to the app process. On a platform without
 // Landlock support, sandboxedCommand returns argv unchanged and this behaves
 // exactly as before.
 func runHookExec(ctx context.Context, bundleDir string, argv []string, extraEnv []string, logOut io.Writer) error {
-	argv, sandboxEnv, spec, err := sandboxedCommand(bundleDir, argv, stepBuildCache(ctx), extraEnv)
+	argv, sandboxEnv, spec, err := sandboxedCommand(ctx, bundleDir, argv, extraEnv)
 	if err != nil {
 		return err
 	}

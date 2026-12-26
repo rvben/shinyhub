@@ -66,10 +66,7 @@ func TestSandboxedEnsureProject_RunsInBuildSteps(t *testing.T) {
 					t.Errorf("step runs in %q, want %q", d, dir)
 				}
 				step := strings.Join(argv, " ")
-				if store, ok := ctx.Value(pythonStoreKey{}).(string); ok {
-					if store != userPythonStore() {
-						t.Errorf("%s looks in %q, want %q", step, store, userPythonStore())
-					}
+				if stepPythonStore(ctx, d) == (pythonStore{dir: userPythonStore()}) {
 					step += " (service user's Pythons)"
 				}
 				got = append(got, step)

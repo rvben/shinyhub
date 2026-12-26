@@ -148,9 +148,11 @@ package = false
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := sandboxedPythonSync(ctx, buildDir, nil); err != nil {
-		t.Fatalf("sandboxed uv sync against the private index failed: %v", err)
-	}
+	inNewVersion(ctx, buildDir, func(ctx context.Context) {
+		if err := sandboxedPythonSync(ctx, buildDir, nil); err != nil {
+			t.Fatalf("sandboxed uv sync against the private index failed: %v", err)
+		}
+	})
 
 	// The probe package must be installed in the bundle venv - it only exists
 	// on the test's index, so its presence proves the index env var reached

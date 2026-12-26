@@ -30,7 +30,7 @@ import (
 // must not be able to plant a package another app installs.
 //
 // Only the dependency build and the post-deploy hooks of a new version can write
-// it (Params.openBuildCache); the running app has no write access to it. Installed
+// it (Params.stepContext); the running app has no write access to it. Installed
 // files are copies, never links into the cache, so the app gets no writable path
 // to a cached file and a version keeps working when the cache is dropped.
 //
@@ -98,13 +98,24 @@ func stepBuildCache(ctx context.Context) *buildCache {
 	return cache
 }
 
-// openBuildCache opens the app's build cache for the preparation of p's version.
-// It returns nil when that version may not write it: it has run, or may have.
-func (p Params) openBuildCache() *buildCache {
+type newVersionKey struct{}
+
+// stepContext is the context for the build steps and hooks that prepare p's
+// version. Only those of a new version may write what later versions of the app
+// use: its build cache, which done closes, and its managed Pythons (see
+// stepPythonStore). Any other version has run, or may have.
+func (p Params) stepContext(ctx context.Context) (_ context.Context, done func()) {
 	if !p.NewVersion || p.Preparation != PrepareRequired {
-		return nil
+		return ctx, func() {}
 	}
-	return openBuildCache(p.BundleDir)
+	cache := openBuildCache(p.BundleDir)
+	return withBuildCache(context.WithValue(ctx, newVersionKey{}, true), cache), cache.close
+}
+
+// preparesNewVersion reports whether a step that runs with ctx prepares a new
+// version (see Params.stepContext).
+func preparesNewVersion(ctx context.Context) bool {
+	return ctx.Value(newVersionKey{}) != nil
 }
 
 // openBuildCache opens the build cache of the app whose version is in bundleDir,

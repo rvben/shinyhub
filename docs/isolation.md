@@ -107,15 +107,16 @@ environment.
 
 The dependency-build steps (`uv sync` / `renv::restore`, and before that `uv init`,
 `uv venv` and `uv add` for a bundle that only has a `requirements.txt`) and
-manifest `[[hooks]]` commands execute deployer-controlled code (build backends,
+manifest `[[hook]]` commands execute deployer-controlled code (build backends,
 package configure scripts, a Python the bundle names), so on any kernel with
 Landlock they run under the same `standard` confinement as the app process -
 independent of the isolation dial. Their writable set is:
 
 - the version's bundle directory (where `.venv` and the redirected
   `XDG_CACHE_HOME` / `RENV_PATHS_ROOT` caches live),
-- the app's managed-Python store and, while a new version is deployed, its build
-  cache (`UV_CACHE_DIR` and `RENV_PATHS_CACHE`); both are described below,
+- while a new version is deployed, the app's managed-Python store
+  (`UV_PYTHON_INSTALL_DIR`) and its build cache (`UV_CACHE_DIR` and
+  `RENV_PATHS_CACHE`); both are described below,
 - `/tmp` and `/dev`.
 
 Their environment is the same allow-listed subset of the service environment
@@ -177,8 +178,8 @@ such an app after its post-deploy hooks, for a job when it lacks a package.
 
 A version whose app has run is sometimes built again, for example on a rollback
 or a start after its environment was deleted. The app may have changed the files
-of that version, so this build cannot write the build cache either. If the
-environment is missing, ShinyHub first copies the cached packages into the
+of that version, so this build cannot write the build cache either, nor the
+[managed interpreters](#managed-python-interpreters). If the environment is missing, ShinyHub first copies the cached packages into the
 version's directory.
 
 The cache is deliberately per app, for the same reason as the interpreter store
@@ -204,6 +205,12 @@ survives version-retention pruning, and is removed with the app. The store is
 deliberately per-app rather than shared: a shared writable store would let one
 app's build backend tamper with an interpreter that another app executes.
 
+Only the build and post-deploy hooks of a newly uploaded version can write that
+store. A version whose app has run holds files the app may have changed. When it is
+built again or its hooks run again, they can use the interpreters in the store, not
+change them. If none of them fits, uv installs one in the version's own directory
+(`.uv-python`), which later versions do not use.
+
 A bundle that only has a `requirements.txt` has no `requires-python`, so any Python
 will do unless its `.python-version` names one. By default ShinyHub looks first where
 uv keeps the Pythons it installed for the service user
@@ -218,9 +225,9 @@ access its first build fails. Set `UV_PYTHON_INSTALL_DIR` as described next inst
 
 Operators who prefer a single shared store (for example, to download each
 interpreter once per host) can set `UV_PYTHON_INSTALL_DIR` in the service
-environment. The build sandbox honors it: the directory becomes the writable
-managed-Python store for every build and hook, and the variable passes through
-to app launches. This trades cross-app interpreter isolation for a shared
+environment. The build sandbox honors it: the directory replaces the store of
+every app, with the same rule for who can write it, and the variable passes
+through to app launches. This trades cross-app interpreter isolation for a shared
 download; choose it only when all deployers are trusted.
 
 A build step that is still denied a write (a tool writing outside the set
