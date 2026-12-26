@@ -931,3 +931,31 @@ func TestReplicaServer_WaitFrameMarksExitProof(t *testing.T) {
 		})
 	}
 }
+
+type refusingGranter struct{}
+
+func (refusingGranter) GrantWorkerBundle(string, string, time.Duration) error {
+	return errors.New("database is down")
+}
+
+// A start whose bundle grant cannot be written fails there. The worker would be
+// refused the bundle, so it is not asked.
+func TestRemoteRuntimeDoesNotStartWithoutABundleGrant(t *testing.T) {
+	dialed := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dialed++ }))
+	defer ts.Close()
+	lookup := newStubLookup(db.Worker{NodeID: "node-a", Tier: "remote", Status: "up", AdvertiseAddr: "192.0.2.1:9443"})
+	for name, grants := range map[string]BundleGranter{"failing store": refusingGranter{}, "no store": nil} {
+		rt := NewRemoteRuntime(lookup, "remote", &stubDialer{client: ts.Client(), base: ts.URL}, grants)
+		params := process.StartParams{Slug: "app", ContentDigest: "sha256:d"}
+		if _, err := rt.Start(context.Background(), params, io.Discard); err == nil {
+			t.Errorf("%s: Start succeeded", name)
+		}
+		if _, err := rt.RunOnce(context.Background(), params, io.Discard); err == nil {
+			t.Errorf("%s: RunOnce succeeded", name)
+		}
+	}
+	if dialed != 0 {
+		t.Errorf("the worker was asked %d times", dialed)
+	}
+}

@@ -231,15 +231,29 @@ func serveBundleByDigest(w http.ResponseWriter, r *http.Request, store *db.Store
 }
 
 // HandleBundleFetch streams the stored bundle zip for a content digest. The
-// caller (worker agent) presents a mTLS client certificate for authentication.
+// caller (worker agent) presents a mTLS client certificate for authentication,
+// and gets only a bundle it was told to run: every start on a worker writes a
+// short grant for it first. Without one the answer is the same as for a digest
+// that does not exist.
 // Bundle serving is delegated to the shared serveBundleByDigest helper so both
 // the mTLS worker path and the Fargate capability-token path have identical
 // behavior.
 func (a *WorkerAPI) HandleBundleFetch(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.authenticatedNodeID(r); !ok {
+	nodeID, ok := a.authenticatedNodeID(r)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	digest := chi.URLParam(r, "digest")
+	granted, err := a.store.WorkerMayFetchBundle(nodeID, digest)
+	if err != nil {
+		writeInternal(w, r, "could not check bundle access", err)
+		return
+	}
+	if !granted {
+		reqLog(r).Warn("bundle fetch: worker was not told to run this bundle", "node", nodeID, "digest", digest)
+		writeError(w, http.StatusNotFound, "bundle not found")
+		return
+	}
 	serveBundleByDigest(w, r, a.store, a.appsDir, digest)
 }

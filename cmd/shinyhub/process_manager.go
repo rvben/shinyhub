@@ -52,7 +52,7 @@ func newProcessManager(ctx context.Context, d processManagerDeps) (*process.Mana
 		if workerReg == nil || dialer == nil {
 			return nil, fmt.Errorf("tier %q requires worker hosting to be enabled", defaultTier)
 		}
-		rt = worker.NewRemoteRuntime(workerReg, defaultTier, dialer)
+		rt = worker.NewRemoteRuntime(workerReg, defaultTier, dialer, store)
 	} else {
 		var err error
 		rt, err = buildRuntime(ctx, defaultTierCfg, cfg, d.bundleTokenKey)
@@ -90,7 +90,7 @@ func newProcessManager(ctx context.Context, d processManagerDeps) (*process.Mana
 			if workerReg == nil || dialer == nil {
 				return nil, fmt.Errorf("tier %q requires worker hosting to be enabled", tierCfg.Name)
 			}
-			mgr.RegisterRuntime(tierCfg.Name, worker.NewRemoteRuntime(workerReg, tierCfg.Name, dialer))
+			mgr.RegisterRuntime(tierCfg.Name, worker.NewRemoteRuntime(workerReg, tierCfg.Name, dialer, store))
 			slog.Info("remote runtime tier registered", "tier", tierCfg.Name, "mode", tierCfg.Runtime)
 			continue
 		}

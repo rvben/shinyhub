@@ -238,3 +238,25 @@ func TestElasticClientUnknownLaunchCannotMoveWorkers(t *testing.T) {
 	f.runtimeState(t, 1, 0, 0)
 	f.capacity(t, false)
 }
+
+// The worker may download the bundle by the time it is asked to prepare it.
+func TestElasticClientGrantsTheBundleBeforePrepare(t *testing.T) {
+	f := newElasticClientFixture(t)
+	f.request.ContentDigest = "sha256:elastic"
+	granted := false
+	f.runtime.onStart = func() {
+		var err error
+		if granted, err = f.store.WorkerMayFetchBundle("node-a", "sha256:elastic"); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := f.launch(); err != nil {
+		t.Fatal(err)
+	}
+	if !granted {
+		t.Error("the worker prepared the launch without a grant for its bundle")
+	}
+	if err := f.stop(); err != nil {
+		t.Fatal(err)
+	}
+}

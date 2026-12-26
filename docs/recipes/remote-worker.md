@@ -152,6 +152,8 @@ To keep a machine out:
   starts on it; that app gets an empty directory and the old files are removed.
   To free the space sooner, delete `<data-dir>/app-data/<slug>` on the worker
   yourself.
+- A worker can download only the bundles of apps the control plane told it to
+  run, within ten minutes of the start or job that needs them.
 - App bundles are cached in `<data-dir>/bundles`. The worker checks the cache at
   startup and every hour, and removes a bundle that no container uses and that
   was last used more than seven days ago. An app that starts again after that

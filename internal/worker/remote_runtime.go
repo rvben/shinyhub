@@ -41,6 +41,21 @@ const (
 // worker is gone.
 const waitRetryBackoff = 2 * time.Second
 
+// bundleGrantTTL is how long a worker may download the bundle of an app it was
+// told to run. A worker downloads before it answers the request, and before it
+// pulls the image, and the dialer gives up on an answer that has not begun after
+// workerResponseHeaderTimeout (2 minutes), which cancels the download. The
+// refused dials that Start repeats before that take seconds. Ten minutes is well
+// beyond the sum; it only decides when a download may begin, not how long it
+// takes, and every start grants anew.
+const bundleGrantTTL = 10 * time.Minute
+
+// BundleGranter records that a worker may download an app bundle. *db.Store
+// satisfies it.
+type BundleGranter interface {
+	GrantWorkerBundle(nodeID, digest string, ttl time.Duration) error
+}
+
 // WorkerLookup resolves workers for routing. Implemented by *Registry in
 // production; a stub is used in tests. PlanPlacementForTier plans where to place
 // a batch of new replicas of a slug (least-loaded, spread across the tier, one
@@ -72,6 +87,9 @@ type remoteRuntime struct {
 	lookup WorkerLookup
 	tier   string
 	dialer AgentDialer
+	// grants is asked before a worker is told to run an app. Without it no app
+	// with a bundle starts.
+	grants BundleGranter
 	// waitRetry paces Wait's re-dial of an unreachable worker. Tests shorten it.
 	waitRetry time.Duration
 }
@@ -81,9 +99,24 @@ func newRemoteRuntime(lookup WorkerLookup, tier string, dialer AgentDialer) *rem
 }
 
 // NewRemoteRuntime builds a tier-bound runtime that delegates to whichever
-// worker is currently live for the tier, dialing it over the mTLS tunnel.
-func NewRemoteRuntime(lookup WorkerLookup, tier string, dialer AgentDialer) process.Runtime {
-	return newRemoteRuntime(lookup, tier, dialer)
+// worker is currently live for the tier, dialing it over the mTLS tunnel. grants
+// lets that worker download the bundle of each app it is told to run.
+func NewRemoteRuntime(lookup WorkerLookup, tier string, dialer AgentDialer, grants BundleGranter) process.Runtime {
+	r := newRemoteRuntime(lookup, tier, dialer)
+	r.grants = grants
+	return r
+}
+
+// grantBundle lets w download the bundle of p. A start without a digest names no
+// bundle; the worker refuses it.
+func (r *remoteRuntime) grantBundle(w db.Worker, p process.StartParams) error {
+	if p.ContentDigest == "" {
+		return nil
+	}
+	if r.grants == nil {
+		return fmt.Errorf("tier %q: no store for bundle grants", r.tier)
+	}
+	return r.grants.GrantWorkerBundle(w.NodeID, p.ContentDigest, bundleGrantTTL)
 }
 
 func encodeRemoteHandle(nodeID, containerID string) string {
@@ -348,6 +381,9 @@ func streamFrames(rc io.ReadCloser, logWriter io.Writer) (json.RawMessage, error
 func (r *remoteRuntime) Start(ctx context.Context, p process.StartParams, logWriter io.Writer) (process.ReplicaEndpoint, error) {
 	w, err := r.workerForStart(p)
 	if err != nil {
+		return process.ReplicaEndpoint{}, err
+	}
+	if err := r.grantBundle(w, p); err != nil {
 		return process.ReplicaEndpoint{}, err
 	}
 	body, _ := json.Marshal(toStartRequest(p))
@@ -629,6 +665,9 @@ func (r *remoteRuntime) Stats(ctx context.Context, h process.RunHandle) (*float6
 func (r *remoteRuntime) RunOnce(ctx context.Context, p process.StartParams, logWriter io.Writer) (process.ExitInfo, error) {
 	w, err := r.workerForStart(p)
 	if err != nil {
+		return process.ExitInfo{}, err
+	}
+	if err := r.grantBundle(w, p); err != nil {
 		return process.ExitInfo{}, err
 	}
 	client, base, err := r.dialer.DialWorker(w)

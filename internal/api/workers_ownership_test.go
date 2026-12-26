@@ -170,6 +170,9 @@ func TestHandleBundleFetch_DBAuthoritative_StaleNegative(t *testing.T) {
 	}
 
 	const digest = "sha256:none"
+	if err := h.store.GrantWorkerBundle(node.NodeID, digest, time.Minute); err != nil {
+		t.Fatal(err)
+	}
 	req := signedCertReq(t, h, node.NodeID, http.MethodGet, "/internal/bundles/"+digest)
 	req = withURLParam(req, "digest", digest)
 	w := httptest.NewRecorder()

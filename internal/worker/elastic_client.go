@@ -77,6 +77,11 @@ func (c *ElasticLauncher) Launch(ctx context.Context, owner db.ElasticOwner, res
 	if err := c.Store.BindElasticLaunch(ctx, owner, a.ReservationID, a.NodeID, a.RequestDigest); err != nil {
 		return nil, err
 	}
+	if request.ContentDigest != "" {
+		if err := c.Store.GrantWorkerBundle(worker.NodeID, request.ContentDigest, bundleGrantTTL); err != nil {
+			return nil, err
+		}
+	}
 	prepared, err := c.exchange(ctx, worker, a, api.ElasticPrepareRequest{Authority: a, Replica: request})
 	if err != nil {
 		return nil, err

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,6 +171,12 @@ func withWorkerCert(t *testing.T, r *http.Request, h *WorkerAPI, name string) *h
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
 		t.Fatalf("withWorkerCert: parse cert: %v", err)
+	}
+	// A request for a bundle comes from a worker that was told to run it.
+	if digest, ok := strings.CutPrefix(r.URL.Path, "/internal/bundles/"); ok {
+		if err := h.store.GrantWorkerBundle(node.NodeID, digest, time.Minute); err != nil {
+			t.Fatalf("withWorkerCert: grant bundle: %v", err)
+		}
 	}
 	r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}
 	return r

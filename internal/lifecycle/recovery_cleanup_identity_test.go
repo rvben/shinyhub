@@ -233,7 +233,7 @@ func TestInterruptedShrinkNeedsInventoryFromOwner(t *testing.T) {
 		_, _ = w.Write([]byte("[]"))
 	}))
 	defer agent.Close()
-	mgr := process.NewManager(t.TempDir(), worker.NewRemoteRuntime(reg, "remote", inventoryDialer{agent}))
+	mgr := process.NewManager(t.TempDir(), worker.NewRemoteRuntime(reg, "remote", inventoryDialer{agent}, store))
 	rows, err := store.ListReplicas(app.ID)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("initial rows=%d err=%v", len(rows), err)
