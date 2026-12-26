@@ -1125,10 +1125,12 @@ func (w *Watcher) retryRecoveryUnreadyStop(e PendingStopEntry) {
 // suspended (resumable on wake). Otherwise it falls back to Stop + stopped,
 // which always frees RAM (the never-worse-than-cold-stop invariant).
 //
-// It persists the resulting replica state and reports whether the pool actually reached a terminal
-// suspended/stopped state: when the manager's Stop call itself fails (the
-// process refused to die, or the runtime call errored), the replicas are left
-// as-is rather than persisted as "stopped" - the DB must not assert a state
+// It persists the resulting replica state and reports two things: whether the
+// replicas are frozen, so that their next wake is a warm resume, and whether the
+// pool is parked, meaning it reached a terminal suspended or stopped state. When
+// the manager's Stop call itself fails (the process refused to die, or the
+// runtime call errored) the pool is not parked, and the replicas are left as-is
+// rather than persisted as "stopped" - the DB must not assert a state
 // that isn't real, since that would strand a live manager entry that later
 // trips ErrReplicaAlreadyRunning on wake. Callers should keep the app in a
 // non-terminal status and let the next tick retry rather than treating this
@@ -1139,35 +1141,34 @@ func (w *Watcher) retryRecoveryUnreadyStop(e PendingStopEntry) {
 // fixed-index replica rows, so Suspend's freeze and the replica-row loop
 // would either do nothing (no manager entries for a multiplex slug) or write
 // rows that do not correspond to anything real. See hibernateElasticPool.
-func (w *Watcher) hibernatePool(app *db.App) bool {
+func (w *Watcher) hibernatePool(app *db.App) (frozen, parked bool) {
 	if w.hasDrainingGeneration(app.Slug) {
-		return false
+		return false, false
 	}
 	resolvedIso := w.servingIsolation(app)
 	if resolvedIso == "unknown" {
-		return false
+		return false, false
 	}
 	if isElasticIsolation(resolvedIso) {
-		return w.hibernateElasticPool(app)
+		return false, w.hibernateElasticPool(app)
 	}
 
 	freed, err := w.mgr.Suspend(app.Slug)
-	if freed && err == nil {
-		for i := 0; i < app.Replicas; i++ {
-			if uerr := w.store.UpsertReplica(db.UpsertReplicaParams{
-				AppID: app.ID, Index: i, Status: db.ReplicaStatusSuspended, DesiredState: "stopped",
-			}); uerr != nil {
-				slog.Warn("watcher: persist suspended replica failed", "slug", app.Slug, "index", i, "err", uerr)
-			}
-		}
-		return true
-	}
 	if err != nil && !errors.Is(err, process.ErrRuntimeNotSnapshotter) {
 		warnApp("watcher: suspend failed; falling back to stop", app.Slug, err)
 	}
+	if freed && err == nil {
+		perr := w.persistSuspended(app)
+		if perr == nil {
+			return true, true
+		}
+		// A wake resumes only what the rows call suspended. It would start a new
+		// process beside a frozen one that no row mentions, so stop that one.
+		warnApp("watcher: persist suspended replica failed; falling back to stop", app.Slug, perr)
+	}
 	if serr := w.mgr.Stop(app.Slug); serr != nil {
 		warnApp("watcher: stop on hibernate failed; leaving replica state as-is for a later retry", app.Slug, serr)
-		return false
+		return false, false
 	}
 	for i := 0; i < app.Replicas; i++ {
 		if uerr := w.store.UpsertReplica(db.UpsertReplicaParams{
@@ -1176,7 +1177,18 @@ func (w *Watcher) hibernatePool(app *db.App) bool {
 			slog.Warn("watcher: persist hibernated replica failed", "slug", app.Slug, "index", i, "err", uerr)
 		}
 	}
-	return true
+	return false, true
+}
+
+func (w *Watcher) persistSuspended(app *db.App) error {
+	for i := 0; i < app.Replicas; i++ {
+		if err := w.store.UpsertReplica(db.UpsertReplicaParams{
+			AppID: app.ID, Index: i, Status: db.ReplicaStatusSuspended, DesiredState: "stopped",
+		}); err != nil {
+			return fmt.Errorf("replica %d: %w", i, err)
+		}
+	}
+	return nil
 }
 
 // hibernateElasticPool stops every live worker slot of an elastic
@@ -1332,7 +1344,7 @@ func (w *Watcher) SleepNow(slug string) error {
 	}
 	w.prx.Deregister(slug)
 
-	if !w.hibernatePool(app) {
+	if _, parked := w.hibernatePool(app); !parked {
 		slog.Warn("sleep: stop failed; leaving app status unchanged", "slug", slug)
 		return ErrSleepTeardownFailed
 	}
@@ -1513,11 +1525,27 @@ func (w *Watcher) RestoreWarm(ctx context.Context) {
 			release()
 			continue
 		}
-		w.hibernatePool(app)
+		frozen, parked := w.hibernatePool(app)
 		releaseConsumerBoot()
+		if !parked {
+			// The replicas are still running. A hibernated app starts them again
+			// on its next wake, which the live ones would refuse, so the app
+			// counts as running and gets its routes back. The idle check puts it
+			// to sleep like any other running app.
+			if _, ferr := w.store.FinishWake(app.Slug); ferr != nil {
+				warnApp("warm restore: finish wake failed", app.Slug, ferr)
+			}
+			w.restoreProxyPool(app)
+			release()
+			continue
+		}
 		// Restore the hibernated status: AbortWake is the waking->hibernated CAS.
 		w.abortWarmClaim(app.Slug)
 		release()
+		if !frozen {
+			slog.Warn("warm restore: app could not be frozen; its next wake is a full start", "slug", app.Slug)
+			continue
+		}
 		restored++
 		slog.Info("warm restore: re-froze hibernated app", "slug", app.Slug, "replicas", app.Replicas)
 	}
@@ -2774,9 +2802,10 @@ func (w *Watcher) configureProxyPool(app *db.App, isolation string) {
 	w.prx.SetPoolWarmSpares(app.Slug, app.WorkerWarmSpares)
 }
 
-// restoreProxyPool rebuilds the proxy-side routing state that crash-loop
-// terminalization tore down (handleCrashedLocked deregisters the app's whole
-// pool). The configuration mirrors what wake sets, so the healing deploys
+// restoreProxyPool rebuilds the proxy-side routing state of an app whose pool was
+// removed while replicas still run: by crash-loop terminalization
+// (handleCrashedLocked deregisters the app's whole pool), or by a warm restore
+// that could not stop them. The configuration mirrors what wake sets, so the healing deploys
 // that follow can register their replicas; live replicas the process manager
 // still holds are re-registered directly, because in a single-node deployment
 // nothing else re-creates their routes. Clustered deployments also converge
@@ -2805,7 +2834,7 @@ func (w *Watcher) restoreProxyPool(app *db.App) {
 		}
 		transport := w.mgr.TransportForWorker(info.Tier, info.WorkerID)
 		if err := w.prx.RegisterReplica(app.Slug, info.Index, target, transport, info.DeploymentID, app.ID); err != nil {
-			slog.Warn("watcher: revive re-register replica failed",
+			slog.Warn("watcher: re-register live replica failed",
 				"slug", app.Slug, "index", info.Index, "err", err)
 		}
 	}
@@ -2971,7 +3000,7 @@ func (w *Watcher) handleIdle(slug string, runningCount int) {
 	_, endSpan := w.traceOp(context.Background(), "lifecycle.hibernate", slug)
 	defer func() { endSpan(nil) }()
 
-	if !w.hibernatePool(app) {
+	if _, parked := w.hibernatePool(app); !parked {
 		// The pool did not actually reach a stopped state (mgr.Stop errored), so
 		// the app is still effectively running. Do not persist "hibernated" - that
 		// would assert a state that isn't real and could later trip

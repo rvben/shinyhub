@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -59,5 +60,36 @@ func TestHandleIdle_FallsBackToStop_WhenNotFreed(t *testing.T) {
 	}
 	if got, ok := lastUpsertStatus(st, 0); !ok || got != "stopped" {
 		t.Fatalf("replica 0 status = %q ok=%v, want stopped", got, ok)
+	}
+}
+
+// A wake looks at the rows to choose between resuming and starting, so a frozen
+// process whose row could not be written must not be left behind.
+func TestHandleIdle_StopsAFrozenAppItCouldNotRecord(t *testing.T) {
+	st := newFakeStore(map[string]*db.App{"app": {ID: 1, Slug: "app", Status: "running", Replicas: 2}}, nil)
+	st.upsertHook = func(p db.UpsertReplicaParams) {
+		st.upsertErr = nil
+		if p.Status == db.ReplicaStatusSuspended && p.Index == 1 {
+			st.upsertErr = errors.New("disk full")
+		}
+	}
+	mgr := &fakeManager{suspendFreed: true}
+	prx := newFakeProxy()
+	prx.seen["app"] = time.Now().Add(-2 * time.Hour)
+	prx.hibernateAlways = true
+	w := newTestWatcher(Config{HibernateTimeout: time.Minute}, mgr, prx, st, nil)
+
+	w.handleIdle("app", 2)
+
+	if len(mgr.stopped) != 1 {
+		t.Fatalf("stopped = %v, want the frozen app stopped once", mgr.stopped)
+	}
+	for i := range 2 {
+		if got, _ := lastUpsertStatus(st, i); got != "stopped" {
+			t.Errorf("replica %d status = %q, want stopped", i, got)
+		}
+	}
+	if got := appStatusOf(st, "app"); got != "hibernated" {
+		t.Errorf("app status = %q, want hibernated", got)
 	}
 }

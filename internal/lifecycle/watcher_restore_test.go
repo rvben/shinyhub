@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
+	"github.com/rvben/shinyhub/internal/process"
+	"github.com/rvben/shinyhub/internal/proxy"
 )
 
 // TestRestoreWarm_BootsThenFreezesHibernatedApps: the startup warm-restore pass
@@ -81,6 +84,70 @@ func TestRestoreWarm_BootsThenFreezesHibernatedApps(t *testing.T) {
 	// BeginWake CAS.
 	if got := appStatusOf(st, "warm"); got != "hibernated" {
 		t.Fatalf("final status of 'warm' = %q, want hibernated (claim released after park)", got)
+	}
+}
+
+// TestRestoreWarm_ReportsAnAppThatWasNotFrozen: without free swap the freeze falls
+// back to a stop, and the log must not tell the operator the app is warm.
+func TestRestoreWarm_ReportsAnAppThatWasNotFrozen(t *testing.T) {
+	logs, restore := captureWarnings(t)
+	defer restore()
+	apps := map[string]*db.App{"cold": {ID: 1, Slug: "cold", Status: "hibernated", Replicas: 1}}
+	st := newFakeStore(apps, []*db.Deployment{{AppID: 1, BundleDir: "/tmp/cold"}})
+	mgr := &fakeManager{suspendFreed: false}
+	deployFn := func(_ context.Context, _, _ string, idx int) (*deploy.Result, error) {
+		return &deploy.Result{Index: idx, PID: 99, Port: 20099}, nil
+	}
+	w := newTestWatcher(Config{}, mgr, newFakeProxy(), st, deployFn)
+
+	w.RestoreWarm(context.Background())
+
+	if got, ok := lastUpsertStatus(st, 0); !ok || got != "stopped" {
+		t.Fatalf("replica 0 status = %q ok=%v, want stopped", got, ok)
+	}
+	if got := appStatusOf(st, "cold"); got != "hibernated" {
+		t.Fatalf("app status = %q, want hibernated", got)
+	}
+	if out := logs.String(); strings.Contains(out, "re-froze") || strings.Contains(out, "warm restore complete") {
+		t.Errorf("log claims the app was frozen:\n%s", out)
+	} else if !strings.Contains(out, "could not be frozen") {
+		t.Errorf("log does not say the app could not be frozen:\n%s", out)
+	}
+}
+
+// An app whose replicas would not stop is not asleep. Calling it hibernated would
+// make its next wake start replicas that are still there, which the manager
+// refuses, on every request. It counts as running, so visitors must reach it.
+func TestRestoreWarm_KeepsServingAnAppThatWouldNotStop(t *testing.T) {
+	const target = "http://127.0.0.1:20099"
+	apps := map[string]*db.App{"app": {ID: 1, Slug: "app", Status: "hibernated", Replicas: 1}}
+	st := newFakeStore(apps, []*db.Deployment{{AppID: 1, BundleDir: "/tmp/app"}})
+	mgr := &fakeManager{suspendFreed: false, stopErr: errors.New("process did not exit")}
+	prx := proxy.New()
+	w := newTestWatcher(Config{}, mgr, newFakeProxy(), st,
+		func(_ context.Context, slug, _ string, idx int) (*deploy.Result, error) {
+			mgr.mu.Lock()
+			mgr.entries = append(mgr.entries, &process.ProcessInfo{
+				Slug: slug, AppID: 1, Index: idx, PID: 99, Port: 20099, Status: process.StatusRunning,
+			})
+			mgr.mu.Unlock()
+			if err := prx.RegisterReplica(slug, idx, target, nil, 0, 1); err != nil {
+				return nil, err
+			}
+			return &deploy.Result{Index: idx, PID: 99, Port: 20099}, nil
+		})
+	w.prx = prx
+
+	w.RestoreWarm(context.Background())
+
+	if got, ok := lastUpsertStatus(st, 0); !ok || got != "running" {
+		t.Fatalf("replica 0 status = %q ok=%v, want running", got, ok)
+	}
+	if got := appStatusOf(st, "app"); got != "running" {
+		t.Fatalf("app status = %q, want running", got)
+	}
+	if got := prx.ReplicaTargetURL("app", 0); got != target {
+		t.Fatalf("route of the running replica = %q, want %q", got, target)
 	}
 }
 
