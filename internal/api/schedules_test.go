@@ -1162,6 +1162,32 @@ func scheduleWithTimezone(t *testing.T, store *db.Store, storedTZ string) (sched
 	return id, tok
 }
 
+// Renaming a schedule to a name another one has is a conflict the caller can
+// resolve, not a server failure.
+func TestSchedules_Patch_RenameToAUsedNameIsAConflict(t *testing.T) {
+	srv, store, _ := newManagerTestServer(t)
+	schedID, token := scheduleWithTimezone(t, store, "")
+	app, err := store.GetAppBySlug("tz-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateSchedule(db.CreateScheduleParams{
+		AppID: app.ID, Name: "taken", CronExpr: "0 9 * * *",
+		CommandJSON: `["echo","hi"]`, Enabled: true, TimeoutSeconds: 60,
+		OverlapPolicy: "skip", MissedPolicy: "skip",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, authedRequest(t, "PATCH", fmt.Sprintf("/api/apps/tz-app/schedules/%d", schedID), []byte(`{"name":"taken"}`), token))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already exists") {
+		t.Fatalf("rename: %d %s, want 409 with the reason", rec.Code, rec.Body)
+	}
+	if sc, err := store.GetSchedule(schedID); err != nil || sc.Name != "tz-sched" {
+		t.Fatalf("schedule after the refused rename: %+v, %v", sc, err)
+	}
+}
+
 // TestSchedules_Patch_Timezone_Absent_LeavesUnchanged asserts that omitting
 // the timezone key from a PATCH body leaves the stored timezone intact. This
 // test meaningfully fails if absent and null are collapsed to the same branch.

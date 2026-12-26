@@ -680,6 +680,10 @@ func (s *Server) handlePatchSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.UpdateSchedule(id, updateParams); err != nil {
+		if errors.Is(err, db.ErrScheduleNameExists) {
+			writeError(w, http.StatusConflict, db.ErrScheduleNameExists.Error())
+			return
+		}
 		writeInternal(w, r, "internal server error", err)
 		return
 	}

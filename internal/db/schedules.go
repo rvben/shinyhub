@@ -16,8 +16,8 @@ import (
 // The value is an arbitrary fixed advisory-lock key unique to this invariant.
 const sharedDataLockKey int64 = 0x53484152 // "SHAR"
 
-// ErrScheduleNameExists is returned by CreateSchedule when a schedule with the
-// same name already exists for the given app. Callers that want idempotent
+// ErrScheduleNameExists is returned by CreateSchedule and UpdateSchedule when
+// another schedule of the given app has the name. Callers that want idempotent
 // create behaviour (e.g. --if-not-exists) should check with errors.Is.
 var ErrScheduleNameExists = errors.New("schedule with that name already exists for this app")
 
@@ -310,6 +310,9 @@ func (s *Store) UpdateSchedule(id int64, p UpdateScheduleParams) error {
 	q := "UPDATE app_schedules SET " + strings.Join(sets, ", ") + " WHERE id = ?"
 	res, err := s.db.Exec(q, args...)
 	if err != nil {
+		if s.d.isUniqueViolation(err) {
+			return fmt.Errorf("update schedule: %w", ErrScheduleNameExists)
+		}
 		return fmt.Errorf("update schedule: %w", err)
 	}
 	n, _ := res.RowsAffected()

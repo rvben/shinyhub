@@ -524,6 +524,30 @@ func TestSchedules_CreateDuplicate_ReturnsErrScheduleNameExists(t *testing.T) {
 	}
 }
 
+func TestSchedules_RenameToAUsedName_ReturnsErrScheduleNameExists(t *testing.T) {
+	store := newScheduleStore(t)
+	appID := newScheduleAppFixture(t, store, "rename")
+	ids := map[string]int64{}
+	for _, name := range []string{"daily", "weekly"} {
+		id, err := store.CreateSchedule(db.CreateScheduleParams{
+			AppID: appID, Name: name, CronExpr: "0 6 * * *",
+			CommandJSON: `["python","run.py"]`, Enabled: true, TimeoutSeconds: 300,
+			OverlapPolicy: "skip", MissedPolicy: "skip",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = id
+	}
+	err := store.UpdateSchedule(ids["weekly"], db.UpdateScheduleParams{Name: ptrString("daily")})
+	if !errors.Is(err, db.ErrScheduleNameExists) {
+		t.Fatalf("rename to a used name: %v, want ErrScheduleNameExists", err)
+	}
+	if err := store.UpdateSchedule(ids["weekly"], db.UpdateScheduleParams{Name: ptrString("weekly")}); err != nil {
+		t.Fatalf("a schedule keeps its own name: %v", err)
+	}
+}
+
 func ptrString(s string) *string { return &s }
 func ptrBool(b bool) *bool       { return &b }
 
