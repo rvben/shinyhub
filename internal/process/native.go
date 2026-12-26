@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -341,20 +342,40 @@ func (r *NativeRuntime) SetIsolation(level sandbox.Level) {
 	r.isolation = level
 }
 
-// sandboxWrap wraps the app command in the re-exec sandbox shim when isolation
-// is enabled and supported, returning the argv to launch plus extra env (a
-// private TMPDIR and the encoded spec). It creates the private temp dir. When
-// isolation is off or unsupported it returns the command unchanged.
-func (r *NativeRuntime) sandboxWrap(p StartParams) (argv, extraEnv []string, err error) {
-	if !r.isolation.Enabled() || !sandbox.Supported() {
-		return p.Command, nil, nil
-	}
-	if len(p.Command) == 0 {
-		return nil, nil, fmt.Errorf("command must not be empty")
-	}
-	self, err := os.Executable()
+// launchCommand builds the command that starts the app or job of p. It goes
+// through the re-exec shim, which confines it and holds back a guarded launch,
+// and returns the shim's launch, when it needs either. Without them it starts
+// directly and the launch is nil.
+func (r *NativeRuntime) launchCommand(p StartParams) (*exec.Cmd, *sandbox.Launch, error) {
+	argv, extraEnv, spec, err := r.sandboxed(p)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve self for sandbox: %w", err)
+		return nil, nil, err
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = p.Dir
+	cmd.Env = append(nativeChildEnv(p), extraEnv...)
+	cmd.ExtraFiles = slices.Clone(p.LifetimeFiles)
+	if !spec.Level.Enabled() && !p.GuardUntilAcknowledged {
+		return cmd, nil, nil
+	}
+	launch, err := sandbox.Wrap(cmd, sandbox.ShimCommand, spec, p.GuardUntilAcknowledged)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cmd, launch, nil
+}
+
+// sandboxed resolves the isolation of p's command: the policy, the argv with an
+// absolute executable, and the extra env the app needs under it. It creates the
+// app's private temp dir. When isolation is off or unsupported it returns the
+// command unchanged and a policy that restricts nothing.
+func (r *NativeRuntime) sandboxed(p StartParams) (argv, extraEnv []string, spec sandbox.Spec, err error) {
+	none := sandbox.Spec{Level: sandbox.LevelOff}
+	if len(p.Command) == 0 {
+		return nil, nil, none, fmt.Errorf("command must not be empty")
+	}
+	if !r.isolation.Enabled() || !sandbox.Supported() {
+		return p.Command, nil, none, nil
 	}
 	// The Landlock rules and the resolved command must be absolute. The shim runs
 	// with its working dir set to the app dir and re-resolves relative paths
@@ -365,12 +386,12 @@ func (r *NativeRuntime) sandboxWrap(p StartParams) (argv, extraEnv []string, err
 	// relative dir is still confined correctly.
 	appDir, err := filepath.Abs(p.Dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve app dir %q: %w", p.Dir, err)
+		return nil, nil, none, fmt.Errorf("resolve app dir %q: %w", p.Dir, err)
 	}
 	dataDir := p.AppDataPath
 	if dataDir != "" {
 		if dataDir, err = filepath.Abs(dataDir); err != nil {
-			return nil, nil, fmt.Errorf("resolve app data dir %q: %w", p.AppDataPath, err)
+			return nil, nil, none, fmt.Errorf("resolve app data dir %q: %w", p.AppDataPath, err)
 		}
 	}
 	// Resolve the executable to an absolute path in the parent, matching the
@@ -381,19 +402,15 @@ func (r *NativeRuntime) sandboxWrap(p StartParams) (argv, extraEnv []string, err
 	// launch synchronously here.
 	bin, err := resolveExecutable(p.Command[0], appDir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve command %q: %w", p.Command[0], err)
+		return nil, nil, none, fmt.Errorf("resolve command %q: %w", p.Command[0], err)
 	}
 	cacheDir := p.AppCachePath
 	if cacheDir != "" {
 		if cacheDir, err = filepath.Abs(cacheDir); err != nil {
-			return nil, nil, fmt.Errorf("resolve app cache dir %q: %w", p.AppCachePath, err)
+			return nil, nil, none, fmt.Errorf("resolve app cache dir %q: %w", p.AppCachePath, err)
 		}
 	}
-	spec := sandbox.ComputeSpec(r.isolation, appDir, dataDir, cacheDir)
-	enc, err := spec.Encode()
-	if err != nil {
-		return nil, nil, err
-	}
+	spec = sandbox.ComputeSpec(r.isolation, appDir, dataDir, cacheDir)
 	// A private TMPDIR inside the app dir (already writable) gives a well-behaved
 	// app an isolated temp area. If it cannot be created (e.g. a read-only
 	// deployment dir), fall back to the default /tmp - which stays writable under
@@ -403,9 +420,7 @@ func (r *NativeRuntime) sandboxWrap(p StartParams) (argv, extraEnv []string, err
 		slog.Warn("sandbox private tmp dir unavailable, leaving TMPDIR at the default", "dir", tmpDir, "err", err)
 		tmpDir = ""
 	}
-	argv = append([]string{self, sandbox.ShimCommand, "--", bin}, p.Command[1:]...)
-	extraEnv = sandboxLaunchEnv(appDir, tmpDir, enc)
-	return argv, extraEnv, nil
+	return append([]string{bin}, p.Command[1:]...), sandboxLaunchEnv(appDir, tmpDir), spec, nil
 }
 
 // resolveExecutable returns the absolute path of name for a child whose working
@@ -440,11 +455,10 @@ func resolveExecutable(name, workDir string) (string, error) {
 // writable app subdirs. These are appended after the app's own env, so they take
 // effect under the sandbox. Pure, so the cache contract is unit-testable on any
 // platform.
-func sandboxLaunchEnv(appDir, tmpDir, encSpec string) []string {
+func sandboxLaunchEnv(appDir, tmpDir string) []string {
 	env := []string{
 		"UV_CACHE_DIR=" + filepath.Join(appDir, ".uv-cache"),
 		"XDG_CACHE_HOME=" + filepath.Join(appDir, ".cache"),
-		sandbox.EnvVar + "=" + encSpec,
 	}
 	if tmpDir != "" {
 		env = append(env, "TMPDIR="+tmpDir)
@@ -750,29 +764,13 @@ func (r *NativeRuntime) Start(_ context.Context, p StartParams, logWriter io.Wri
 	if r.snapshotEnabled || p.MemoryLimitMB > 0 || p.CPUQuotaPercent > 0 {
 		r.ensureCgroupBase()
 	}
-	argv, extraEnv, err := r.sandboxWrap(p)
+	// A guarded launch blocks in the shim before app code starts, then execs
+	// under the same PID after durable acknowledgement. A control-plane crash
+	// closes the guard, so the shim exits without launching the app.
+	cmd, launch, err := r.launchCommand(p)
 	if err != nil {
 		return ReplicaEndpoint{}, err
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	var startupGuardReader, startupGuardWriter *os.File
-	if p.GuardUntilAcknowledged {
-		startupGuardReader, startupGuardWriter, err = os.Pipe()
-		if err != nil {
-			return ReplicaEndpoint{}, fmt.Errorf("create startup guard: %w", err)
-		}
-		// Original argv elements are passed as positional arguments and never
-		// interpolated by the shell. The supervisor blocks before app code starts,
-		// then execs under the same PID after durable acknowledgement. A control-
-		// plane crash closes the pipe, so it exits without launching the app.
-		guardScript := `if IFS= read -r startup_guard <&3; then exec 3<&-; exec "$@"; fi; exit 125`
-		guardArgv := append([]string{"/bin/sh", "-c", guardScript, "shinyhub-startup-guard"}, argv...)
-		cmd = exec.Command(guardArgv[0], guardArgv[1:]...)
-		cmd.ExtraFiles = []*os.File{startupGuardReader}
-	}
-	cmd.ExtraFiles = append(cmd.ExtraFiles, p.LifetimeFiles...)
-	cmd.Dir = p.Dir
-	cmd.Env = append(nativeChildEnv(p), extraEnv...)
 	cmd.Stdout = logWriter
 	cmd.Stderr = logWriter
 	var pump *outputPump
@@ -780,9 +778,8 @@ func (r *NativeRuntime) Start(_ context.Context, p StartParams, logWriter io.Wri
 	if local, ok := logWriter.(*LogFile); ok && r.outputPumpBinary != "" {
 		pump, output, err = startOutputPump(r.outputPumpBinary, local)
 		if err != nil {
-			if startupGuardReader != nil {
-				startupGuardReader.Close()
-				startupGuardWriter.Close()
+			if launch != nil {
+				launch.Abort()
 			}
 			return ReplicaEndpoint{}, err
 		}
@@ -804,9 +801,8 @@ func (r *NativeRuntime) Start(_ context.Context, p StartParams, logWriter io.Wri
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := cmd.Start(); err != nil {
-		if startupGuardReader != nil {
-			_ = startupGuardReader.Close()
-			_ = startupGuardWriter.Close()
+		if launch != nil {
+			launch.Abort()
 		}
 		if pump != nil {
 			_ = pump.command.Process.Kill()
@@ -814,8 +810,8 @@ func (r *NativeRuntime) Start(_ context.Context, p StartParams, logWriter io.Wri
 		}
 		return ReplicaEndpoint{}, fmt.Errorf("start process: %w", err)
 	}
-	if startupGuardReader != nil {
-		_ = startupGuardReader.Close()
+	if launch != nil {
+		launch.Started()
 	}
 	pid := cmd.Process.Pid
 	r.mu.Lock()
@@ -840,8 +836,8 @@ func (r *NativeRuntime) Start(_ context.Context, p StartParams, logWriter io.Wri
 	// Assign only a concrete non-nil file. Converting a nil *os.File directly
 	// into io.WriteCloser would create a non-nil interface and make ordinary,
 	// unguarded starts attempt to write through a nil receiver.
-	if startupGuardWriter != nil {
-		ep.StartupGuard = startupGuardWriter
+	if launch != nil && launch.Guard != nil {
+		ep.StartupGuard = launch.Guard
 	}
 	return ep, nil
 }
@@ -1151,13 +1147,13 @@ func (r *NativeRuntime) runOneShot(ctx context.Context, p StartParams, logWriter
 	}
 	// One-shot jobs (e.g. scheduled runs) are app code too, so they get the same
 	// isolation as the long-running Start path.
-	argv, extraEnv, err := r.sandboxWrap(p)
+	cmd, launch, err := r.launchCommand(p)
 	if err != nil {
 		return ExitInfo{}, err
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir = p.Dir
-	cmd.Env = append(nativeChildEnv(p), extraEnv...)
+	if launch != nil {
+		defer launch.Started()
+	}
 	cmd.Stdout = logWriter
 	cmd.Stderr = logWriter
 	// Same pipe ownership as Start: a descendant holding the log pipe keeps
@@ -1166,7 +1162,6 @@ func (r *NativeRuntime) runOneShot(ctx context.Context, p StartParams, logWriter
 	// with no deadline and would otherwise never be reported finished.
 	cmd.WaitDelay = leaderExitPipeGrace
 	cmd.SysProcAttr = oneShotSysProcAttr()
-	cmd.ExtraFiles = append(cmd.ExtraFiles, p.LifetimeFiles...)
 	if local, ok := logWriter.(*LogFile); ok && r.outputPumpBinary != "" {
 		// A run outlives a crash of the controller, so its output cannot
 		// depend on a copy loop in here.

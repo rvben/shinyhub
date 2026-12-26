@@ -468,25 +468,10 @@ var buildRootOnce sync.Once
 // tests to call; registration happens exactly once per process.
 func buildRoot() *cobra.Command {
 	buildRootOnce.Do(func() {
-		rootCmd.AddCommand(newOutputPumpCmd(), newLocalTokenCmd(), newRelayProtocolCmd(), oidcRebindCmd, newInitCmd(), serveCmd, statusCmd, reloadCmd, validateConfigCmd, backupCmd, restoreCmd, rotateSecretCmd, migrateBackendCmd, resolveLegacyWritersCmd, newHealthcheckCmd(), newWorkerCmd(), newSandboxCmd())
+		rootCmd.AddCommand(newOutputPumpCmd(), newLocalTokenCmd(), newRelayProtocolCmd(), oidcRebindCmd, newInitCmd(), serveCmd, statusCmd, reloadCmd, validateConfigCmd, backupCmd, restoreCmd, rotateSecretCmd, migrateBackendCmd, resolveLegacyWritersCmd, newHealthcheckCmd(), newWorkerCmd())
 		cli.AddCommandsTo(rootCmd)
 	})
 	return rootCmd
-}
-
-// newSandboxCmd is the hidden re-exec shim the native runtime launches apps
-// through when isolation is enabled: it applies the sandbox spec from the
-// environment, then execs the real command that follows "--". It is not a
-// user-facing command.
-func newSandboxCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:                sandbox.ShimCommand,
-		Hidden:             true,
-		DisableFlagParsing: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return sandbox.RunShim(args)
-		},
-	}
 }
 
 // supervisedServeError carries a child's permanent schema refusal through the

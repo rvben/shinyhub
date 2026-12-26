@@ -89,9 +89,12 @@ Both the long-running app process and one-shot runs (scheduled jobs) are
 confined the same way.
 
 Enforcement is applied by a small re-exec step: ShinyHub launches the app through
-a hidden `__sandbox` subcommand of its own binary, which imposes the Landlock
-rules on itself and then executes the real app command. The app never sees the
-sandbox policy in its environment.
+a hidden mode of its own binary (`__sandbox`), which imposes the Landlock rules on
+itself and then executes the real app command. That step runs with an environment
+ShinyHub chooses. The app's own variables, which could otherwise influence it
+(`LD_PRELOAD`, `GODEBUG`), are handed over separately and take effect with the app
+command, inside the sandbox. The app never sees the sandbox policy in its
+environment.
 
 ## Dependency builds and post-deploy hooks
 

@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/rvben/shinyhub/internal/sandbox"
 )
 
 // A workdir-relative executable (e.g. "./start.sh" from shinyhub.toml) must be
@@ -49,7 +47,7 @@ func TestResolveExecutable_ResolvesAgainstWorkDir(t *testing.T) {
 // or cache-writing launchers like `uv run` fail to start under the read-only
 // root (proven on a live Landlock kernel). This pins that contract.
 func TestSandboxLaunchEnv_RedirectsCaches(t *testing.T) {
-	env := sandboxLaunchEnv("/srv/app", "/srv/app/.sandbox-tmp", "ENCODED")
+	env := sandboxLaunchEnv("/srv/app", "/srv/app/.sandbox-tmp")
 	got := map[string]string{}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
@@ -59,7 +57,6 @@ func TestSandboxLaunchEnv_RedirectsCaches(t *testing.T) {
 		"TMPDIR":         "/srv/app/.sandbox-tmp",
 		"UV_CACHE_DIR":   "/srv/app/.uv-cache",
 		"XDG_CACHE_HOME": "/srv/app/.cache",
-		sandbox.EnvVar:   "ENCODED",
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -72,7 +69,7 @@ func TestSandboxLaunchEnv_RedirectsCaches(t *testing.T) {
 // falls back to the default (/tmp, writable under standard) rather than getting
 // an unusable TMPDIR pointed at a directory it cannot access.
 func TestSandboxLaunchEnv_OmitsTMPDIRWhenEmpty(t *testing.T) {
-	for _, kv := range sandboxLaunchEnv("/srv/app", "", "ENCODED") {
+	for _, kv := range sandboxLaunchEnv("/srv/app", "") {
 		if strings.HasPrefix(kv, "TMPDIR=") {
 			t.Errorf("TMPDIR must be omitted when tmpDir is empty, got %q", kv)
 		}

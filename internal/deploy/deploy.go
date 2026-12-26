@@ -44,12 +44,11 @@ func init() {
 // deploySandboxShimArg is the magic os.Args[1] value that re-execs this
 // binary through the build/hook sandbox shim (see sandboxedCommand below). A
 // sandboxed build/hook step is launched as a fresh child process with argv
-// `<self> deploySandboxShimArg -- <real command...>`; the init() below
+// `<self> deploySandboxShimArg ... -- <real command...>`; the init() below
 // detects it and hands off to sandbox.RunShim.
 //
-// This is a package init() rather than a cobra subcommand (the way
-// sandbox.ShimCommand is wired for app processes in cmd/shinyhub/main.go)
-// because the sandboxed build/hook path must work identically from the
+// This is a package init() rather than a cobra subcommand because the
+// sandboxed build/hook path must work identically from the
 // production binary AND from a `go test` binary, which has no cobra command
 // tree at all. Go runs every imported package's init() before
 // main()/testing.Main() executes, so checking os.Args here works uniformly
@@ -77,63 +76,64 @@ func init() {
 // internal/process/native.go applies to the running app process.
 const sandboxBuildLevel = sandbox.LevelStandard
 
-// sandboxedCommand wraps argv so that, when Landlock is available, it runs
-// confined to dir and the app's managed-Python dir (read+write) plus the
-// shared /tmp and /dev scratch areas (write), with the rest of the filesystem
-// read-only — the same "standard" tier and re-exec-and-Landlock shim mechanism
-// NativeRuntime.sandboxWrap (internal/process/native.go) uses to confine the
-// app process, applied here to the dependency-build (`uv sync` /
-// `renv::restore`) and post-deploy-hook phases (previously the only host-exec
-// paths that ran completely unconfined even with isolation enabled — see the
+// sandboxedCommand resolves what runs argv confined to dir and the app's
+// managed-Python dir (read+write) plus the shared /tmp and /dev scratch areas
+// (write), with the rest of the filesystem read-only: the argv with an absolute
+// executable, the environment it needs there, and the policy, which confine
+// applies. This is the same "standard" tier and re-exec-and-Landlock shim that
+// NativeRuntime.launchCommand (internal/process/native.go) uses for the app
+// process, applied to the dependency-build (`uv sync` / `renv::restore`) and
+// post-deploy-hook phases, which run deployer-controlled code too. See the
 // "standard" isolation level's doc comment in internal/sandbox for the general
-// blast-radius rationale).
+// blast-radius rationale.
 //
 // Network access for package downloads is unaffected: Landlock here is
 // filesystem-only (see internal/sandbox.Apply), so uv/renv can still reach
 // PyPI/CRAN. PATH lookups still work: the "standard" tier's read-only "/"
 // grants read+execute everywhere, only write is confined.
 //
-// writePaths reports the spec's writable subtrees so a caller can name them in
-// diagnostics (see sandboxDenialHint); it is nil when no sandbox applies.
-//
-// Returns argv unchanged (nil extraEnv, nil error) when sandbox.Supported()
-// is false, so the build/hook still runs — unsandboxed — on every non-Linux
-// platform (this repo's darwin dev machines, and any future non-Linux CI
-// leg) rather than failing outright.
-func sandboxedCommand(dir string, argv []string) (wrapped, extraEnv, writePaths []string, err error) {
+// Without a sandbox backend (every non-Linux platform) it returns argv
+// unchanged with a policy that restricts nothing, so the build/hook still runs,
+// unsandboxed, rather than failing outright.
+func sandboxedCommand(dir string, argv []string) (resolved, extraEnv []string, spec sandbox.Spec, err error) {
 	return sandboxedCommandFor(dir, argv, buildConfinement)
 }
 
-func sandboxedCommandFor(dir string, argv []string, confinement func(string) (sandbox.Spec, []string)) (wrapped, extraEnv, writePaths []string, err error) {
+func sandboxedCommandFor(dir string, argv []string, confinement func(string) (sandbox.Spec, []string)) (resolved, extraEnv []string, spec sandbox.Spec, err error) {
+	none := sandbox.Spec{Level: sandbox.LevelOff}
 	if process.HostUserIsolationEnabled() {
-		return argv, nil, nil, nil
+		return argv, nil, none, nil
 	}
 	if !sandbox.Supported() {
-		return argv, nil, nil, nil
+		return argv, nil, none, nil
 	}
 	if len(argv) == 0 {
-		return nil, nil, nil, fmt.Errorf("sandboxed command must not be empty")
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resolve self for sandbox: %w", err)
+		return nil, nil, none, fmt.Errorf("sandboxed command must not be empty")
 	}
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resolve build dir %q: %w", dir, err)
+		return nil, nil, none, fmt.Errorf("resolve build dir %q: %w", dir, err)
 	}
 	bin, err := resolveBuildExecutable(argv[0], absDir)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resolve command %q: %w", argv[0], err)
+		return nil, nil, none, fmt.Errorf("resolve command %q: %w", argv[0], err)
 	}
-	spec, confEnv := confinement(absDir)
-	enc, err := spec.Encode()
+	spec, extraEnv = confinement(absDir)
+	return append([]string{bin}, argv[1:]...), extraEnv, spec, nil
+}
+
+// confine makes cmd, whose environment is complete, start through the re-exec
+// shim under spec. release must be called once the command has started or has
+// failed to. A spec that restricts nothing leaves cmd as it is.
+func confine(cmd *exec.Cmd, spec sandbox.Spec) (release func(), err error) {
+	if !spec.Level.Enabled() {
+		return func() {}, nil
+	}
+	launch, err := sandbox.Wrap(cmd, deploySandboxShimArg, spec, false)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	wrapped = append([]string{self, deploySandboxShimArg, "--", bin}, argv[1:]...)
-	extraEnv = append(confEnv, sandbox.EnvVar+"="+enc)
-	return wrapped, extraEnv, spec.WritePaths, nil
+	return launch.Started, nil
 }
 
 // buildConfinement resolves the sandbox policy and tool-redirect environment
@@ -202,7 +202,7 @@ func sandboxDenialHint(out []byte, err error, writePaths []string) error {
 }
 
 // resolveBuildExecutable mirrors internal/process's own executable
-// resolution rule (NativeRuntime.sandboxWrap / resolveExecutable in
+// resolution rule (NativeRuntime.sandboxed / resolveExecutable in
 // internal/process/native.go): a name containing a path separator resolves
 // against workDir (or is used as-is when already absolute); a bare name
 // (e.g. "uv", "Rscript") is looked up on the server's PATH. Resolving here,
@@ -235,11 +235,11 @@ func runSandboxedBuildStep(ctx context.Context, dir string, argv []string, appEn
 }
 
 func runSandboxedBuildStepWith(ctx context.Context, dir string, argv []string, appEnv []string, confinement func(string) (sandbox.Spec, []string)) ([]byte, error) {
-	wrapped, extraEnv, writePaths, err := sandboxedCommandFor(dir, argv, confinement)
+	argv, extraEnv, spec, err := sandboxedCommandFor(dir, argv, confinement)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, wrapped[0], wrapped[1:]...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	// The build backend / configure script is deployer-controlled code, so the
 	// env base is scrubbed of server secrets via SanitizedEnv, matching
@@ -250,13 +250,19 @@ func runSandboxedBuildStepWith(ctx context.Context, dir string, argv []string, a
 	// last-occurrence-wins dedup. The host build interpreter policy goes after
 	// all of them so it is authoritative over an app-set UV_PYTHON_* (its keys
 	// are disjoint from the sandbox redirects).
-	cmd.Env = process.WithBuildInterpreterPolicy(append(append(process.SanitizedEnv(), appEnv...), extraEnv...))
+	env := process.WithBuildInterpreterPolicy(append(append(process.SanitizedEnv(), appEnv...), extraEnv...))
+	cmd.Env = env
+	release, err := confine(cmd, spec)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	out, err := process.HostCombinedOutput(ctx, cmd)
-	if len(writePaths) > 0 {
-		err = sandboxDenialHint(out, err, writePaths)
+	if len(spec.WritePaths) > 0 {
+		err = sandboxDenialHint(out, err, spec.WritePaths)
 	}
 	if err != nil {
-		err = indexResolutionHint(out, err, cmd.Env, requirementsRedactor(dir, cmd.Env))
+		err = indexResolutionHint(out, err, env, requirementsRedactor(dir, env))
 	}
 	err = interpreterResolutionHint(out, err)
 	return out, err

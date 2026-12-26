@@ -840,20 +840,25 @@ func runPostDeployHooks(ctx context.Context, bundleDir string, hooks []Hook, ext
 // the app process. On a platform without Landlock support, sandboxedCommand
 // returns argv unchanged and this behaves exactly as before.
 func runHookExec(ctx context.Context, bundleDir string, argv []string, extraEnv []string, logOut io.Writer) error {
-	wrapped, sandboxEnv, _, err := sandboxedCommand(bundleDir, argv)
+	argv, sandboxEnv, spec, err := sandboxedCommand(bundleDir, argv)
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, wrapped[0], wrapped[1:]...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = bundleDir
 	// Hooks are deployer-controlled code. Base the env on the scrubbed server
 	// env (no SHINYHUB_* secrets), then layer the app's own env vars on top
 	// so the hook sees what the app will see at start, minus server secrets,
-	// then the sandbox's own extra vars (cache-dir redirects + the encoded
-	// spec) last so they always take effect under the sandbox. A host-side hook
+	// then the sandbox's own extra vars (cache-dir redirects) last so they
+	// always take effect under the sandbox. A host-side hook
 	// runs against the host uv for every runtime, so the host build interpreter
 	// policy goes last, authoritative over an app-set UV_PYTHON_*.
 	cmd.Env = process.WithBuildInterpreterPolicy(append(append(process.SanitizedEnv(), extraEnv...), sandboxEnv...))
+	release, err := confine(cmd, spec)
+	if err != nil {
+		return err
+	}
+	defer release()
 	cmd.Stdout = logOut
 	cmd.Stderr = logOut
 	if process.HostUserIsolationEnabled() {
