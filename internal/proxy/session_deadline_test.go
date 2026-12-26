@@ -81,6 +81,46 @@ func TestStreamedResponseEndsAtTheSessionDeadline(t *testing.T) {
 	}
 }
 
+// The app may not have answered yet when the login runs out. It is running, so
+// nothing wakes it and the visitor is not told to wait for it.
+func TestUnansweredRequestIsRefusedAtTheLoginDeadline(t *testing.T) {
+	const left, appID = 1500 * time.Millisecond, 7
+	app := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // so that the server notices the client leave
+		<-r.Context().Done()
+	}))
+	defer app.Close()
+	p := New()
+	p.SetBrowserSessions(time.Hour, "https://hub.example.com")
+	p.SetPoolSize("demo", 1)
+	p.SetPoolAppID("demo", appID)
+	if err := p.RegisterReplica("demo", 0, app.URL, nil, 1, appID); err != nil {
+		t.Fatal(err)
+	}
+	woken := make(chan struct{}, 1)
+	p.SetWakeTrigger(func(context.Context, string) { woken <- struct{}{} })
+	ctx := auth.WithUser(context.Background(), &auth.ContextUser{ID: 9, Role: "viewer"})
+	ctx = auth.WithTokenInfo(ctx, &auth.TokenInfo{AuthTime: time.Now().Add(left - time.Hour), ExpiresAt: time.Now().Add(time.Minute)})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.ServeHTTP(w, r.WithContext(mergedContext{r.Context(), ctx}))
+	}))
+	defer front.Close()
+
+	resp, err := http.Get(front.URL + "/app/demo/poll")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("status = %d, want a refusal", resp.StatusCode)
+	}
+	select {
+	case <-woken:
+		t.Error("the running app was asked to wake")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 // mergedContext takes its lifetime from the request and its values from the
 // identity the access middleware would have attached.
 type mergedContext struct {

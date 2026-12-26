@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"bufio"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -441,4 +442,50 @@ func TestReauthChain_TimerDrivenSweepClosesRevokedSession(t *testing.T) {
 		t.Fatalf("the timer-driven sweep left %d revoked connections open", n)
 	}
 	s.assertClosed()
+}
+
+// A request the app has not answered yet ends with a refusal. The app is
+// running, so nothing wakes it and the visitor is not told to wait for it.
+func TestReauthChain_WithdrawnAccessRefusesARequestTheAppHasNotAnswered(t *testing.T) {
+	c := newReauthChain(t, "private")
+	waiting := make(chan struct{}, 1)
+	app := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // so that the server notices the client leave
+		waiting <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer app.Close()
+	if err := c.proxy.Register("rep", app.URL); err != nil {
+		t.Fatal(err)
+	}
+	woken := make(chan struct{}, 1)
+	c.proxy.SetWakeTrigger(func(context.Context, string) { woken <- struct{}{} })
+
+	req, err := http.NewRequest(http.MethodGet, c.front.URL+"/app/rep/poll", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: c.sessionCookie(t)})
+	go func() {
+		<-waiting
+		if err := c.store.RevokeAppAccess("rep", c.ana.ID); err != nil {
+			t.Error(err)
+		}
+		if n := c.sweep(); n != 1 {
+			t.Errorf("the sweep ended %d requests, want 1", n)
+		}
+	}()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if body, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusForbidden || resp.Header.Get("Retry-After") != "" {
+		t.Errorf("answer = %d %.100q, want a refusal", resp.StatusCode, body)
+	}
+	select {
+	case <-woken:
+		t.Error("the running app was asked to wake")
+	case <-time.After(200 * time.Millisecond):
+	}
 }

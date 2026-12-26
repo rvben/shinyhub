@@ -54,7 +54,9 @@ WebSocket are not re-authenticated per-message.
 
 The connection is re-authorized on a timer instead. Every ShinyHub instance
 sweeps its own live upgraded connections every `server.session_recheck_interval`
-(default 30s) and closes the ones whose access has lapsed:
+(default 30s) and closes the ones whose access has lapsed. The same sweep covers
+ordinary responses that are still being sent, such as server-sent events, a long
+poll or a large download:
 
 | What changed | How it is detected |
 | --- | --- |
@@ -532,10 +534,11 @@ server:
   session_recheck_interval: 30s   # default; 0 disables general session checks
 ```
 
-How often each instance re-authorizes its live WebSocket app sessions (see
+How often each instance re-authorizes its live WebSocket app sessions and the
+app responses it is still sending (see
 [WebSocket and session binding](#websocket-and-session-binding)). It bounds how
-long a revoked user keeps a session that was already open; ordinary HTTP
-requests are authorized on every request and are unaffected by this setting.
+long a revoked user keeps a session or a stream that was already open. Every new
+HTTP request is authorized when it arrives, whatever this setting is.
 
 The value is a duration, so write `30s` or `2m`, not `30`. A bare `0` turns the
 general sweep off. An entitlement-only sweep still runs every 30 seconds so
@@ -543,12 +546,12 @@ business permissions remain revocable. `SHINYHUB_SESSION_RECHECK_INTERVAL`
 overrides the YAML key.
 
 Lowering it costs little: a sweep decides once per distinct (app, user) pair
-that holds a live connection, not once per connection and not once per request,
-so a user with eight tabs open costs one decision. An instance with no upgraded
-connections does no work at all. If the database is unreachable, connections
-holding nonempty business entitlements close because their permissions cannot
-be verified. Other connections retain the existing fail-open behavior on lookup
-errors. See [App entitlements](entitlements.md) for propagation and IdP limits.
+that holds a live connection or an open response, not once per connection and not
+once per request, so a user with eight tabs open costs one decision. An instance
+that is serving nobody at that moment does no work at all. If the database is
+unreachable, connections holding nonempty business entitlements close because
+their permissions cannot be verified. Other connections retain the existing
+fail-open behavior on lookup errors. See [App entitlements](entitlements.md) for propagation and IdP limits.
 
 ### Key rotation
 

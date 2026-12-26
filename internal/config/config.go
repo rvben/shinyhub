@@ -586,10 +586,11 @@ type ServerConfig struct {
 	UpgradeTimeout time.Duration `yaml:"upgrade_timeout"`
 
 	// SessionRecheckInterval is how often each instance re-runs the per-app
-	// access check over its live WebSocket app sessions, closing the ones whose
-	// identity has been revoked (sessions revoked, user deleted or demoted,
-	// membership removed, app made private). It bounds how long a revoked user
-	// keeps the session they already had open; the request path is unaffected.
+	// access check over its live WebSocket app sessions and the app responses it
+	// is still sending, closing the ones whose identity has been revoked
+	// (sessions revoked, user deleted or demoted, membership removed, app made
+	// private). It bounds how long a revoked user keeps the session or stream
+	// they already had open; the request path is unaffected.
 	//
 	// Written as a duration ("30s", "2m") or as a bare 0 to turn general checks off.
 	// Business entitlements still have an independent 30s fallback sweep.

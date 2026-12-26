@@ -640,6 +640,7 @@ type Proxy struct {
 	// shutdown. instanceDraining marks this instance draining (distinct from the
 	// per-replica backend draining flag): while set, /readyz reports unready.
 	conns            *connTracker
+	responses        responseTracker // responses still being sent, for the session recheck
 	instanceDraining atomic.Bool
 
 	// immediateFlush receives a slug when that slug's active-connection count
@@ -1834,7 +1835,9 @@ func (p *Proxy) recordWSFailure(slug string) {
 // elastic pool. Only an upgrade actually forwarded upstream and answered
 // unsuccessfully arms the WebSocket warning: boot parking and admission
 // rejections are not proxy faults.
-func (p *Proxy) serveBackend(backend *httputil.ReverseProxy, rec *statusRecorder, r *http.Request, slug string) {
+func (p *Proxy) serveBackend(backend *httputil.ReverseProxy, rec *statusRecorder, r *http.Request, slug string, routedAppID int64) {
+	r, done := p.recheckWhileOpen(rec, r, slug, routedAppID)
+	defer done()
 	deadline := p.browserSessionDeadline(r)
 	if u := auth.UserFromContext(r.Context()); u != nil && u.SupportSession != nil {
 		deadline = u.SupportSession.ExpiresAt
@@ -1848,7 +1851,7 @@ func (p *Proxy) serveBackend(backend *httputil.ReverseProxy, rec *statusRecorder
 		// stream under the authenticated identity for as long as the app cared
 		// to keep writing. A zero deadline means none, exactly as the hijack
 		// tracker reads it.
-		ctx, cancel := context.WithDeadline(r.Context(), deadline)
+		ctx, cancel := context.WithDeadlineCause(r.Context(), deadline, errAccessWithdrawn)
 		defer cancel()
 		r = r.WithContext(ctx)
 	}
@@ -2343,6 +2346,9 @@ func (p *Proxy) newReplicaBackend(pool *backendPool, slug string, index int, tar
 	// (the wake trigger is wired on every instance), since the dead-replica race
 	// happens in both.
 	rp.ErrorHandler = func(w http.ResponseWriter, req *http.Request, err error) {
+		if refuseWithdrawn(w, req) {
+			return
+		}
 		if errors.Is(err, ErrReplicaStarting) {
 			slog.Info("proxy_deferred", "slug", slugCopy, "reason", "replica-starting")
 			p.serveMissPage(w, req, slugCopy, nil)
@@ -2856,6 +2862,9 @@ func (p *Proxy) registerElasticWorker(slug string, slotID int, targetURL string,
 
 	rp := httpbuf.ReverseProxy(target)
 	rp.ErrorHandler = func(w http.ResponseWriter, req *http.Request, err error) {
+		if refuseWithdrawn(w, req) {
+			return
+		}
 		slog.Warn("proxy_upstream_error", "slug", slugCopy, "error", err.Error())
 		if sr, ok := w.(*statusRecorder); ok {
 			sr.proxyErr = err
@@ -3960,7 +3969,7 @@ routeLookup:
 			defer p.connClosed(slug)
 			// No RecordActivity: a probe is not traffic, so it must not hold
 			// off the idle reaper or hibernation.
-			p.serveBackend(upstream, rec, r, slug)
+			p.serveBackend(upstream, rec, r, slug, routedAppID)
 			return
 		}
 
@@ -4159,7 +4168,7 @@ routeLookup:
 			if !p.chargeRenderAdmission(rec, r, slug) {
 				return // shed: 503 already written, defers unwind the accounting
 			}
-			p.serveBackend(upstream, rec, r, slug)
+			p.serveBackend(upstream, rec, r, slug, routedAppID)
 			return
 
 		case decisionBind, decisionAllocate:
@@ -4370,7 +4379,7 @@ selectReplica:
 	if !p.chargeRenderAdmission(rec, r, slug) {
 		return // shed: 503 already written, defer unwinds the accounting
 	}
-	p.serveBackend(picked.rp, rec, r, slug)
+	p.serveBackend(picked.rp, rec, r, slug, routedAppID)
 }
 
 func rejectSupportBackendMismatch(w http.ResponseWriter, r *http.Request, slug string, routedAppID int64) bool {
