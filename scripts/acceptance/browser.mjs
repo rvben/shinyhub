@@ -67,6 +67,10 @@ export async function runBrowserJourneys(f) {
   }
   async function accessible(label) {
     await page.evaluate(axeSource);
+    // A button that was just enabled fades to its colors. Measure the colors a
+    // reader gets to see, not one of the steps in between.
+    await page.waitForFunction(() => document.getAnimations().every(animation =>
+      animation.playState !== 'running' || animation.effect.getComputedTiming().endTime === Infinity));
     const violations = await page.evaluate(async () => (await window.axe.run(document, {
       runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] },
     })).violations.map(v => ({ id: v.id, impact: v.impact, nodes: v.nodes.map(n => n.target) })));
