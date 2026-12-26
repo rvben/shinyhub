@@ -300,6 +300,96 @@ subprocess.Popen(["/usr/bin/python3", "-c", "import time;time.sleep(.3);open('/v
 			t.Fatalf("reclaim did not leave a live, thawed identity: %+v %v", state, err)
 		}
 	})
+	t.Run("suspend moves memory to swap and resume keeps the identity", func(t *testing.T) {
+		// 200 MB touched once, of which a page view keeps using the first 4 MB.
+		p := params
+		p.Command = []string{python, "-c", `import time
+b=bytearray(200*1024*1024)
+for i in range(0,len(b),4096): b[i]=1
+open("/var/lib/shinyhub-isolation-test/appdata/alpha/allocated","w").close()
+while True:
+ for i in range(0,4*1024*1024,4096): b[i]=1
+ time.sleep(.02)`}
+		marker := base + "/appdata/alpha/allocated"
+		_ = os.Remove(marker)
+		ep, err := rt.Start(ctx, p, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rt.RemoveContainer(ep.WorkerID)
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if _, err := os.Stat(marker); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("worker did not allocate its memory")
+			}
+		}
+		rt.SetSnapshot(true, 0.8)
+		for _, round := range []string{"first freeze", "frozen again right after a wake"} {
+			freed, err := rt.Suspend(ctx, ep.Handle)
+			if err != nil || !freed {
+				t.Fatalf("%s: Suspend = %v, %v, want freed; does the fixture have 200 MB of free swap?", round, freed, err)
+			}
+			state, err := rt.state(ctx, ep.Handle)
+			if err != nil || !state.Frozen {
+				t.Fatalf("%s: worker is not frozen: %+v %v", round, state, err)
+			}
+			if _, err := rt.Resume(ctx, ep.Handle); err != nil {
+				t.Fatalf("%s: Resume: %v", round, err)
+			}
+			state, err = rt.state(ctx, ep.Handle)
+			if err != nil || state.Frozen || state.PID != ep.Handle.PID {
+				t.Fatalf("%s: resume did not keep a live identity: %+v %v", round, state, err)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	})
+	t.Run("freezing one worker holds up no other", func(t *testing.T) {
+		start := func(port int) ReplicaEndpoint {
+			t.Helper()
+			p := params
+			p.Port = port
+			p.Command = []string{python, "-c", "import time\nb=bytearray(b'x')*(50*1024*1024)\ntime.sleep(60)"}
+			ep, err := rt.Start(ctx, p, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = rt.RemoveContainer(ep.WorkerID) })
+			return ep
+		}
+		freezing, other := start(18482), start(18483)
+		// Freeing all of a worker's memory is impossible, so this freeze takes as
+		// long as a reclaim without progress may.
+		rt.SetSnapshot(true, 1)
+		var took time.Duration
+		done := make(chan error, 1)
+		go func() {
+			began := time.Now()
+			_, err := rt.Suspend(ctx, freezing.Handle)
+			took = time.Since(began)
+			done <- err
+		}()
+		var longest time.Duration
+		for answers := 0; ; answers++ {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+				if answers == 0 || longest > took/2 {
+					t.Fatalf("%d status answers for another worker, the slowest after %v, during a freeze of %v", answers, longest, took)
+				}
+				return
+			default:
+			}
+			began := time.Now()
+			if _, err := rt.state(ctx, other.Handle); err != nil {
+				t.Fatal(err)
+			}
+			longest = max(longest, time.Since(began))
+		}
+	})
 	t.Run("memory exhaustion stays inside worker", func(t *testing.T) {
 		p := params
 		p.MemoryLimitMB = 64

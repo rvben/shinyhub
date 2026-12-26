@@ -448,7 +448,13 @@ func (r *SystemdRuntime) Suspend(ctx context.Context, h RunHandle) (bool, error)
 		return false, ErrRuntimeNotSnapshotter
 	}
 	response, err := r.client.Call(ctx, nativebroker.Request{Op: "suspend", Unit: h.ContainerID, ReclaimFraction: r.reclaimMinFraction}, nil)
-	return response.Freed, err
+	if err != nil {
+		return false, err
+	}
+	if !response.Freed {
+		warnNotFrozen("unit", h.ContainerID)
+	}
+	return response.Freed, nil
 }
 func (r *SystemdRuntime) Resume(ctx context.Context, h RunHandle) (ReplicaEndpoint, error) {
 	_, err := r.client.Call(ctx, nativebroker.Request{Op: "thaw", Unit: h.ContainerID}, nil)

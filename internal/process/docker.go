@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rvben/shinyhub/internal/cgreclaim"
 	"github.com/rvben/shinyhub/internal/fsx"
 )
 
@@ -419,6 +420,10 @@ func (r *DockerRuntime) Suspend(_ context.Context, handle RunHandle) (bool, erro
 	if st.Pid == 0 {
 		return false, fmt.Errorf("container %s has no pid to reclaim", id)
 	}
+	dir, err := pidCgroupDir(st.Pid)
+	if err != nil {
+		return false, fmt.Errorf("find the container's cgroup: %w", err)
+	}
 	if err := r.client.pauseContainer(id); err != nil {
 		return false, fmt.Errorf("pause: %w", err)
 	}
@@ -427,26 +432,18 @@ func (r *DockerRuntime) Suspend(_ context.Context, handle RunHandle) (bool, erro
 			slog.Warn("docker: unpause after "+reason, "container", id, "err", uerr)
 		}
 	}
-	// Measure the baseline AFTER the freeze: a frozen container's memory cannot
+	// The baseline is measured AFTER the freeze: a frozen container's memory cannot
 	// change between the baseline and the reclaim, so the threshold is stable.
-	preMem, err := cgroupCurrentMemory(st.Pid)
+	before, after, freed, err := cgreclaim.UntilFreed(dir, r.reclaimMinFraction)
 	if err != nil {
-		unpause("failed pre-measure")
-		return false, fmt.Errorf("measure memory before reclaim: %w", err)
-	}
-	if err := reclaimPIDMemory(st.Pid, preMem); err != nil {
 		unpause("failed reclaim")
-		return false, fmt.Errorf("reclaim: %w", err)
+		return false, err
 	}
-	postMem, err := cgroupCurrentMemory(st.Pid)
-	if err != nil {
-		unpause("failed post-measure")
-		return false, fmt.Errorf("measure memory after reclaim: %w", err)
-	}
-	if !reclaimFreed(preMem, postMem, r.reclaimMinFraction) {
+	if !freed {
 		// Not enough RAM freed (e.g. no swap): thaw and let the caller Stop,
 		// which frees all the RAM. Never leave a paused-but-resident idle app.
 		unpause("insufficient reclaim")
+		warnNotFrozen("container", id, "memory_mb", (before.RAM+before.Swap)>>20, "still_in_ram_mb", after.RAM>>20)
 		return false, nil
 	}
 	return true, nil

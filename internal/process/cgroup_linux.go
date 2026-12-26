@@ -21,70 +21,13 @@ const cgroupV2Mount = "/sys/fs/cgroup"
 // per-app children (cgroup v2's no-internal-process rule).
 const supervisorName = "_supervisor"
 
-// cgroupCurrentMemory reads memory.current (bytes charged to the cgroup) for the
-// cgroup that pid belongs to. Used to measure resident memory before/after a
-// reclaim. It reads the cgroup file directly (not the docker stats API) so it is
-// accurate while the container is paused.
-func cgroupCurrentMemory(pid int) (uint64, error) {
+// pidCgroupDir returns the absolute directory of the cgroup that pid belongs to.
+func pidCgroupDir(pid int) (string, error) {
 	rel, err := cgroupV2RelPath(pid)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
-	b, err := os.ReadFile(filepath.Join(cgroupV2Mount, rel, "memory.current"))
-	if err != nil {
-		return 0, fmt.Errorf("read memory.current: %w", err)
-	}
-	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
-}
-
-// reclaimPIDMemory asks the kernel to reclaim up to targetBytes from the cgroup
-// that pid belongs to, by writing to that cgroup's memory.reclaim (cgroup v2,
-// kernel >= 5.19). Anonymous pages move to swap; with no swap the kernel can
-// only drop clean file pages, so little anon RAM is freed (the caller detects
-// that via the RSS-drop threshold). Returns an error if cgroup v2 /
-// memory.reclaim is unavailable or the write fails.
-func reclaimPIDMemory(pid int, targetBytes uint64) error {
-	rel, err := cgroupV2RelPath(pid)
-	if err != nil {
-		return err
-	}
-	return writeCgroupReclaim(filepath.Join(cgroupV2Mount, rel, "memory.reclaim"), targetBytes)
-}
-
-// writeCgroupReclaim asks the kernel to reclaim up to targetBytes from the cgroup
-// whose memory.reclaim file is reclaimFile. Anonymous pages move to swap; with no
-// swap the kernel can only drop clean file pages, so little anon RAM is freed (the
-// caller detects that via the RSS-drop threshold).
-//
-// It writes via a raw blocking syscall on f.Fd() (which detaches the fd from the
-// runtime netpoller). memory.reclaim returns EAGAIN when it reclaimed some but not
-// the full requested amount - a regular *os.File write would park the goroutine on
-// the poller waiting for the cgroup fd to become writable, which never happens. We
-// treat EAGAIN as success: the kernel reclaimed what it could and the caller
-// measures the actual drop against the threshold.
-func writeCgroupReclaim(reclaimFile string, targetBytes uint64) error {
-	f, err := os.OpenFile(reclaimFile, os.O_WRONLY, 0)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", reclaimFile, err)
-	}
-	defer f.Close()
-	data := []byte(strconv.FormatUint(targetBytes, 10))
-	fd := int(f.Fd())
-	for {
-		// The returned byte count is kernel-specific for memory.reclaim and is
-		// intentionally ignored. EAGAIN means the kernel reclaimed some but not
-		// the full requested amount - acceptable, the caller measures the real
-		// drop. Retry on EINTR.
-		if _, werr := syscall.Write(fd, data); werr != nil {
-			if werr == syscall.EINTR {
-				continue
-			}
-			if werr != syscall.EAGAIN {
-				return fmt.Errorf("write %s: %w", reclaimFile, werr)
-			}
-		}
-		return nil
-	}
+	return filepath.Join(cgroupV2Mount, rel), nil
 }
 
 // cgroupV2RelPath returns the cgroup-v2 path of pid relative to the v2 mount,
@@ -209,16 +152,6 @@ func setCgroupPidsMax(dir string, limit int) error {
 	return writeCgroupFile(filepath.Join(dir, "pids.max"), cgroupPidsMaxValue(limit))
 }
 
-// appCgroupCurrentMemory reads memory.current (bytes charged) for an app cgroup
-// directory created by setupAppCgroup.
-func appCgroupCurrentMemory(dir string) (uint64, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "memory.current"))
-	if err != nil {
-		return 0, fmt.Errorf("read memory.current: %w", err)
-	}
-	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
-}
-
 // killAppCgroupProcs SIGKILLs every process still in a cgroup so its directory
 // can be removed. Used when tearing down a one-shot job cgroup: a job may leave
 // backgrounded children in the cgroup after its main process exits, and without
@@ -259,11 +192,6 @@ func readAppCgroupOOMCount(dir string) uint64 {
 	}
 	n, _ := parseCgroupOOMCounts(string(b))
 	return n
-}
-
-// reclaimAppCgroup reclaims up to targetBytes from an app cgroup directory.
-func reclaimAppCgroup(dir string, targetBytes uint64) error {
-	return writeCgroupReclaim(filepath.Join(dir, "memory.reclaim"), targetBytes)
 }
 
 // teardownAppCgroup rmdir's an app cgroup once its process has exited. A cgroup

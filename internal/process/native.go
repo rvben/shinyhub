@@ -19,6 +19,7 @@ import (
 
 	gops "github.com/shirou/gopsutil/v4/process"
 
+	"github.com/rvben/shinyhub/internal/cgreclaim"
 	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/sandbox"
 )
@@ -1289,24 +1290,16 @@ func (r *NativeRuntime) Suspend(_ context.Context, handle RunHandle) (bool, erro
 			slog.Warn("native: sigcont after "+reason, "pid", pid, "err", cerr)
 		}
 	}
-	preMem, err := appCgroupCurrentMemory(dir)
+	before, after, freed, err := cgreclaim.UntilFreed(dir, r.reclaimMinFraction)
 	if err != nil {
-		cont("failed pre-measure")
-		return false, fmt.Errorf("measure memory before reclaim: %w", err)
-	}
-	if err := reclaimAppCgroup(dir, preMem); err != nil {
 		cont("failed reclaim")
-		return false, fmt.Errorf("reclaim: %w", err)
+		return false, err
 	}
-	postMem, err := appCgroupCurrentMemory(dir)
-	if err != nil {
-		cont("failed post-measure")
-		return false, fmt.Errorf("measure memory after reclaim: %w", err)
-	}
-	if !reclaimFreed(preMem, postMem, r.reclaimMinFraction) {
+	if !freed {
 		// Not enough RAM freed (e.g. no swap): thaw and let the caller Stop, which
 		// frees all the RAM. Never leave a frozen-but-resident idle app.
 		cont("insufficient reclaim")
+		warnNotFrozen("pid", pid, "memory_mb", (before.RAM+before.Swap)>>20, "still_in_ram_mb", after.RAM>>20)
 		return false, nil
 	}
 	// Success: leave the process group frozen with its memory reclaimed.

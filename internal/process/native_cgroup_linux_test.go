@@ -3,6 +3,7 @@
 package process
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/rvben/shinyhub/internal/cgreclaim"
 )
 
 // TestCgroupHasField checks the controller-list parser used by
@@ -65,10 +68,10 @@ func TestReadCgroupProcs(t *testing.T) {
 }
 
 // TestNativeAppCgroup_Integration exercises the per-app cgroup helpers
-// (setupAppCgroup, appCgroupCurrentMemory, reclaimAppCgroup, teardownAppCgroup)
-// end to end against a hand-built delegated subtree with a 200MB anon hog,
-// asserting reclaim actually frees the RAM (under freeze, mirroring Suspend) and
-// teardown removes the cgroup. It deliberately does NOT call ensureDelegatedBase
+// (setupAppCgroup, teardownAppCgroup) and NativeRuntime.Suspend end to end against
+// a hand-built delegated subtree with a 200MB anon hog, asserting that Suspend
+// frees the RAM, frees it again for an app that was woken and barely used,
+// and that teardown removes the cgroup. It deliberately does NOT call ensureDelegatedBase
 // (which would move the test runner's own cgroup); the self-move is verified in a
 // systemd-service context (N5).
 //
@@ -131,31 +134,33 @@ time.sleep(60)
 	}
 	time.Sleep(4 * time.Second) // let it allocate + touch
 
-	pre, err := appCgroupCurrentMemory(dir)
-	if err != nil {
-		t.Fatalf("appCgroupCurrentMemory (pre): %v", err)
-	}
-	if pre < 150*1024*1024 {
-		t.Fatalf("pre memory = %d MB, expected ~200MB (hog under-allocated or mischarged)", pre/1024/1024)
-	}
-
-	// Freeze before reclaim, exactly as NativeRuntime.Suspend does.
-	if err := syscall.Kill(-pid, syscall.SIGSTOP); err != nil {
-		t.Fatalf("SIGSTOP: %v", err)
-	}
-	if err := reclaimAppCgroup(dir, pre); err != nil {
-		_ = syscall.Kill(-pid, syscall.SIGCONT)
-		t.Fatalf("reclaimAppCgroup: %v", err)
-	}
-	time.Sleep(1 * time.Second)
-	post, err := appCgroupCurrentMemory(dir)
-	_ = syscall.Kill(-pid, syscall.SIGCONT)
-	if err != nil {
-		t.Fatalf("appCgroupCurrentMemory (post): %v", err)
-	}
-	t.Logf("native reclaim: pre=%dMB post=%dMB", pre/1024/1024, post/1024/1024)
-	if !reclaimFreed(pre, post, 0.8) {
-		t.Fatalf("reclaim freed < 80%%: pre=%d post=%d", pre, post)
+	r := NewNativeRuntime()
+	r.SetSnapshot(true, 0.8)
+	r.cgroupBaseReady = true
+	r.appCgroups[pid] = dir
+	for _, round := range []string{"first freeze", "frozen again right after a wake"} {
+		pre, err := cgreclaim.Read(dir)
+		if err != nil {
+			t.Fatalf("%s: read memory (pre): %v", round, err)
+		}
+		if pre.RAM+pre.Swap < 150*1024*1024 {
+			t.Fatalf("%s: memory = %d MB, expected ~200MB (hog under-allocated or mischarged)", round, (pre.RAM+pre.Swap)>>20)
+		}
+		freed, err := r.Suspend(context.Background(), RunHandle{PID: pid})
+		if err != nil || !freed {
+			t.Fatalf("%s: Suspend = (%v, %v), want (true, nil); memory before %+v", round, freed, err, pre)
+		}
+		post, err := cgreclaim.Read(dir)
+		if err != nil {
+			t.Fatalf("%s: read memory (post): %v", round, err)
+		}
+		t.Logf("%s: ram %dMB -> %dMB, swap %dMB -> %dMB", round, pre.RAM>>20, post.RAM>>20, pre.Swap>>20, post.Swap>>20)
+		if _, err := r.Resume(context.Background(), RunHandle{PID: pid}); err != nil {
+			t.Fatalf("%s: Resume: %v", round, err)
+		}
+		if st := settledProcState(pid); st == 'T' {
+			t.Fatalf("%s: process still stopped after Resume", round)
+		}
 	}
 
 	// Teardown must remove the cgroup once the process is gone.
@@ -228,8 +233,8 @@ func TestEnsureDelegatedBase_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setupAppCgroup: %v", err)
 	}
-	if _, err := appCgroupCurrentMemory(dir); err != nil {
-		t.Fatalf("appCgroupCurrentMemory: %v", err)
+	if _, err := cgreclaim.Read(dir); err != nil {
+		t.Fatalf("read memory: %v", err)
 	}
 	// The fork-bomb cap must actually land on that child. This is the production
 	// symptom in its original form: the write failed with "no such file or

@@ -5,12 +5,15 @@ package process
 import (
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/rvben/shinyhub/internal/cgreclaim"
 )
 
-// TestCgroupReclaim_Integration drives the real cgroupCurrentMemory /
-// reclaimPIDMemory / reclaimFreed helpers against an isolated cgroup v2 subtree
+// TestCgroupReclaim_Integration drives cgreclaim.UntilFreed the way
+// DockerRuntime.Suspend does, by pid, against an isolated cgroup v2 subtree
 // with a 200MB anon-memory hog, asserting the reclaim actually frees the RAM.
 // Gated: needs root, cgroup v2, swap, python3, and WWC_CGROUP_IT=1 (so it never
 // runs in normal CI). This is the moxie-verified counterpart of the macOS unit
@@ -47,25 +50,25 @@ func TestCgroupReclaim_Integration(t *testing.T) {
 	pid := cmd.Process.Pid
 	time.Sleep(4 * time.Second) // let it allocate + touch
 
-	pre, err := cgroupCurrentMemory(pid)
+	dir, err := pidCgroupDir(pid)
 	if err != nil {
-		t.Fatalf("cgroupCurrentMemory (pre): %v", err)
+		t.Fatalf("pidCgroupDir: %v", err)
 	}
-	if pre < 150*1024*1024 {
-		t.Fatalf("pre memory = %d MB, expected ~200MB (hog under-allocated)", pre/1024/1024)
+	if dir != cgDir {
+		t.Fatalf("pidCgroupDir = %s, want %s", dir, cgDir)
 	}
-
-	if err := reclaimPIDMemory(pid, pre); err != nil {
-		t.Fatalf("reclaimPIDMemory: %v", err)
+	if err := cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatalf("SIGSTOP: %v", err)
 	}
-	time.Sleep(1 * time.Second)
-
-	post, err := cgroupCurrentMemory(pid)
+	pre, post, freed, err := cgreclaim.UntilFreed(dir, 0.8)
 	if err != nil {
-		t.Fatalf("cgroupCurrentMemory (post): %v", err)
+		t.Fatalf("UntilFreed: %v", err)
 	}
-	t.Logf("reclaim: pre=%dMB post=%dMB", pre/1024/1024, post/1024/1024)
-	if !reclaimFreed(pre, post, 0.8) {
-		t.Fatalf("reclaim freed < 80%%: pre=%d post=%d", pre, post)
+	t.Logf("reclaim: pre=%dMB post=%dMB", pre.RAM>>20, post.RAM>>20)
+	if pre.RAM < 150*1024*1024 {
+		t.Fatalf("pre memory = %d MB, expected ~200MB (hog under-allocated)", pre.RAM>>20)
+	}
+	if !freed {
+		t.Fatalf("reclaim freed < 80%%: pre=%d post=%d", pre.RAM, post.RAM)
 	}
 }

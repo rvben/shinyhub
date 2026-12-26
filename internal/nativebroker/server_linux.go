@@ -43,7 +43,45 @@ type Server struct {
 	policy Policy
 	binary string
 	boot   string
-	mu     sync.Mutex
+	// prepare lets one preparation of the app storage run at a time.
+	prepare sync.Mutex
+	units   unitLocks
+}
+
+// unitLocks makes the operations on one unit take turns. Other units do not
+// wait for them: a freeze takes seconds when memory moves to swap slowly, and
+// so does a stop of a worker that ignores the request to exit.
+type unitLocks struct {
+	mu    sync.Mutex
+	locks map[string]*unitLock
+}
+
+type unitLock struct {
+	sync.Mutex
+	users int
+}
+
+func (l *unitLocks) lock(unit string) (unlock func()) {
+	l.mu.Lock()
+	u := l.locks[unit]
+	if u == nil {
+		u = &unitLock{}
+		if l.locks == nil {
+			l.locks = make(map[string]*unitLock)
+		}
+		l.locks[unit] = u
+	}
+	u.users++
+	l.mu.Unlock()
+	u.Lock()
+	return func() {
+		u.Unlock()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if u.users--; u.users == 0 {
+			delete(l.locks, unit)
+		}
+	}
 }
 
 func secureRegular(path string) error {
@@ -590,8 +628,8 @@ func (s *Server) dispatch(ctx context.Context, r Request, files []*os.File) (Res
 		if r.Unit != "" || r.Signal != 0 {
 			return Response{}, errors.New("unexpected preparation fields")
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		s.prepare.Lock()
+		defer s.prepare.Unlock()
 		for _, a := range s.policy.Apps {
 			for _, root := range []string{a.BundleRoot, a.DataRoot, a.CacheRoot} {
 				if err := validateRoot(root, s.policy.ControlUID, a.UID); err != nil {
@@ -678,8 +716,7 @@ func (s *Server) dispatch(ctx context.Context, r Request, files []*os.File) (Res
 	if r.Op != "signal" && r.Signal != 0 {
 		return Response{}, errors.New("unexpected signal field")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.units.lock(r.Unit)()
 	rec, err := s.load(r.Unit)
 	if err != nil {
 		return Response{}, err
