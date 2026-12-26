@@ -372,10 +372,11 @@ func hasNoneSource(directive string) bool {
 	return false
 }
 
-// relaxEncodingForInjection clears Accept-Encoding on an outbound page load so
-// the body arrives in a form a script can be spliced into.
+// relaxEncodingForInjection clears Accept-Encoding and the cache conditions on
+// an outbound page load, so the body arrives, and in a form a script can be
+// spliced into.
 //
-// Deleting the header is deliberate rather than forcing "identity": with no
+// Deleting Accept-Encoding is deliberate rather than forcing "identity": with no
 // Accept-Encoding of its own, Go's Transport asks for gzip itself and decodes
 // the result transparently, dropping Content-Encoding and Content-Length. So
 // the hop to the backend stays compressed exactly as before and only the
@@ -402,6 +403,15 @@ func (p *Proxy) relaxEncodingForInjection(req *http.Request) {
 		return
 	}
 	req.Header.Del("Accept-Encoding")
+	// The app validates only its own bytes. Its 304 would keep a page in the
+	// browser whose injected part, or whose release, is out of date, and leaves
+	// nothing to add the support controls to. Whether the answer is a page is
+	// not known yet, so every page load asks for the full response. A range
+	// continues a download and keeps its conditions.
+	if req.Header.Get("Range") == "" {
+		req.Header.Del("If-None-Match")
+		req.Header.Del("If-Modified-Since")
+	}
 }
 
 // injectsPageHTML reports whether any page-level enhancement is enabled.
@@ -705,14 +715,33 @@ func injectPageHTML(scripts func(*http.Request) []pageScript, faviconHref, title
 			restore()
 			return nil
 		}
-		// The body no longer matches whatever the backend hashed it to.
+		// The body no longer matches whatever the backend validates it by.
 		resp.Header.Del("ETag")
+		resp.Header.Del("Last-Modified")
+		limitDecoratedPageCaching(resp.Header, wanted)
 		resp.Body = io.NopCloser(bytes.NewReader(out))
 		if resp.Header.Get("Content-Length") != "" {
 			resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
 		}
 		resp.ContentLength = int64(len(out))
 		return nil
+	}
+}
+
+// limitDecoratedPageCaching keeps a cache from showing a decorated page again
+// without asking. What ShinyHub added belongs to one visitor and one release,
+// which the app's own cache lifetime knows nothing about. The controls of a
+// support session must not be kept at all: the session is over long before.
+func limitDecoratedPageCaching(header http.Header, scripts []pageScript) {
+	for _, script := range scripts {
+		if script.required {
+			header.Set("Cache-Control", "no-store")
+			return
+		}
+	}
+	own := strings.ToLower(strings.Join(header.Values("Cache-Control"), ","))
+	if !strings.Contains(own, "no-store") {
+		header.Set("Cache-Control", "private, no-cache")
 	}
 }
 
@@ -838,6 +867,7 @@ func replaceWithRequiredFallback(resp *http.Response, scripts []pageScript) bool
 	resp.Header.Del("Content-Security-Policy-Report-Only")
 	resp.Header.Del("Content-Encoding")
 	resp.Header.Del("ETag")
+	resp.Header.Del("Last-Modified")
 	// These headers describe the discarded backend representation. Keeping them
 	// can download the pause page under the app's filename or advertise a range
 	// or digest that no longer matches its body.

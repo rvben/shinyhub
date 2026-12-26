@@ -250,6 +250,11 @@ On by default. What it does, and what it deliberately does not do:
   spliced in. The backend hop still negotiates gzip; only the in-process view is
   plain, and the finished page is compressed on its way to the visitor (see
   [Response compression](#response-compression)).
+- Page loads always fetch the full page from the application, and a page with
+  the script carries no `ETag` or `Last-Modified` and is marked
+  `Cache-Control: private, no-cache`, so a reload never keeps a page of an
+  earlier release. Scripts, styles, images, and other sub-resources
+  keep the application's own caching.
 
 Set it to `false` for byte-for-byte untouched application responses. No response
 body is rewritten while it is off.
