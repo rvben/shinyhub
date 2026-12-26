@@ -172,37 +172,85 @@ func defaultNetworkMode(mode string) string {
 	return mode
 }
 
-// ensureAppNetwork makes a user-defined bridge network named `name` present,
-// created with inter-container communication (ICC) disabled so containers
-// attached to it cannot reach each other directly - only the host-published
-// loopback ports the proxy dials remain reachable. Idempotent: an existing
-// network (GET returns 200) or a concurrent create (409 Conflict) is success.
+// iccOption is the bridge driver's switch for inter-container communication,
+// which is on unless a network says otherwise.
+const iccOption = "com.docker.network.bridge.enable_icc"
+
+// ensureAppNetwork makes a user-defined bridge network named `name` present on
+// which containers cannot reach each other directly (inter-container
+// communication, ICC, is disabled) - only the host-published loopback ports the
+// proxy dials remain reachable. A network that exists already, or that
+// something else creates meanwhile (409 Conflict), is used only when it has
+// those properties.
 func (c *dockerClient) ensureAppNetwork(name string) error {
-	resp, err := c.hc.Get(c.base + "/networks/" + name)
-	if err == nil {
-		io.Copy(io.Discard, resp.Body) //nolint:errcheck
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			return nil
-		}
+	exists, err := c.checkAppNetwork(name)
+	if err != nil || exists {
+		return err
 	}
-	body, _ := json.Marshal(map[string]any{
-		"Name":   name,
-		"Driver": "bridge",
-		"Options": map[string]string{
-			"com.docker.network.bridge.enable_icc": "false",
-		},
+	body, err := json.Marshal(map[string]any{
+		"Name":    name,
+		"Driver":  "bridge",
+		"Options": map[string]string{iccOption: "false"},
 	})
-	cresp, err := c.hc.Post(c.base+"/networks/create", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create network %s: %w", name, err)
 	}
-	defer cresp.Body.Close()
-	rb, _ := io.ReadAll(cresp.Body)
-	if cresp.StatusCode == http.StatusCreated || cresp.StatusCode == http.StatusConflict {
-		return nil
+	resp, err := c.hc.Post(c.base+"/networks/create", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("create network %s: %w", name, err)
 	}
-	return fmt.Errorf("create network %s: daemon returned %d: %s", name, cresp.StatusCode, rb)
+	defer resp.Body.Close()
+	rb, _ := io.ReadAll(resp.Body)
+	switch resp.StatusCode {
+	case http.StatusCreated:
+		return nil
+	case http.StatusConflict:
+		if exists, err := c.checkAppNetwork(name); err != nil || exists {
+			return err
+		}
+	}
+	return fmt.Errorf("create network %s: daemon returned %d: %s", name, resp.StatusCode, rb)
+}
+
+// checkAppNetwork reports whether the network called name exists, and fails
+// when containers on it could reach each other.
+func (c *dockerClient) checkAppNetwork(name string) (exists bool, err error) {
+	resp, err := c.hc.Get(c.base + "/networks/" + name)
+	if err != nil {
+		return false, fmt.Errorf("inspect network %s: %w", name, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return false, fmt.Errorf("inspect network %s: %w", name, err)
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return false, nil
+	default:
+		return false, fmt.Errorf("inspect network %s: daemon returned %d: %s", name, resp.StatusCode, body)
+	}
+	var network struct {
+		Driver  string
+		Options map[string]string
+	}
+	if err := json.Unmarshal(body, &network); err != nil {
+		return false, fmt.Errorf("inspect network %s: %w", name, err)
+	}
+	var problem string
+	if network.Driver != "bridge" {
+		problem = fmt.Sprintf("its driver is %q instead of \"bridge\"", network.Driver)
+	} else if value, set := network.Options[iccOption]; !set {
+		problem = iccOption + " is not set to \"false\""
+	} else if icc, err := strconv.ParseBool(value); err != nil || icc {
+		problem = fmt.Sprintf("%s is %q instead of \"false\"", iccOption, value)
+	}
+	if problem != "" {
+		return true, fmt.Errorf("docker network %q does not keep app containers apart: %s; "+
+			"stop its containers, run `docker network rm %s`, and start the app again, which creates it correctly", name, problem, name)
+	}
+	return true, nil
 }
 
 // createContainer creates a container and returns its ID.

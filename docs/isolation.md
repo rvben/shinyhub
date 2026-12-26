@@ -23,6 +23,13 @@ bridge network (`shinyhub-apps`) created with inter-container communication
 (ICC) disabled. The proxy always reaches apps over the loopback ports published
 on the host, so app-to-app traffic on that network is what ICC blocks.
 
+ShinyHub creates that network when the first app starts. A network of that name
+that exists already is used only when it has the `bridge` driver and
+`com.docker.network.bridge.enable_icc` set to `false`. Otherwise app starts and
+scheduled runs are refused, and the server logs an error at startup. To repair it,
+stop the containers on the network, run `docker network rm shinyhub-apps`, and
+start the apps again.
+
 **Enforcement depends on the daemon.** Whether ICC-disabled actually blocks
 container-to-container traffic is enforced by the Docker Engine's netfilter
 (iptables/nftables) rules, which is a Linux Docker Engine feature. This is

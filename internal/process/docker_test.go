@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -144,6 +146,125 @@ func TestDockerRuntime_EnsureAppNetwork_RealDaemon(t *testing.T) {
 	// Idempotent: a second resolve on an existing network must succeed.
 	if _, err := rt.containerNetwork(); err != nil {
 		t.Errorf("containerNetwork must be idempotent on an existing network, got %v", err)
+	}
+}
+
+// appNetworkDaemon answers for the app network only. inspect holds the body of
+// each successive GET; an empty body means the network does not exist.
+func appNetworkDaemon(createStatus int, inspect ...string) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_ping", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `"OK"`) })
+	mux.HandleFunc("POST /networks/create", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(createStatus)
+		_, _ = io.WriteString(w, `{"message":"create answered"}`)
+	})
+	mux.HandleFunc("GET /networks/"+appNetworkName, func(w http.ResponseWriter, _ *http.Request) {
+		body := inspect[0]
+		if len(inspect) > 1 {
+			inspect = inspect[1:]
+		}
+		if body == "" {
+			w.WriteHeader(http.StatusNotFound)
+			body = `{"message":"no such network"}`
+		}
+		_, _ = io.WriteString(w, body)
+	})
+	return mux
+}
+
+const (
+	isolatedNetwork = `{"Driver":"bridge","Options":{"com.docker.network.bridge.enable_icc":"false"}}`
+	defaultNetwork  = `{"Driver":"bridge","Options":{}}`
+)
+
+// An app network is used only when containers on it cannot reach each other,
+// whoever created it. Everything else refuses the start and says what to do.
+func TestDockerRuntime_AppNetworkMustKeepContainersApart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		create  int
+		inspect []string
+		refused string
+	}{
+		"isolated":               {http.StatusTeapot, []string{isolatedNetwork}, ""},
+		"other spelling":         {http.StatusTeapot, []string{`{"Driver":"bridge","Options":{"com.docker.network.bridge.enable_icc":"0"}}`}, ""},
+		"created":                {http.StatusCreated, []string{""}, ""},
+		"option absent":          {http.StatusTeapot, []string{defaultNetwork}, "enable_icc is not set"},
+		"no options":             {http.StatusTeapot, []string{`{"Driver":"bridge","Options":null}`}, "enable_icc is not set"},
+		"option on":              {http.StatusTeapot, []string{`{"Driver":"bridge","Options":{"com.docker.network.bridge.enable_icc":"true"}}`}, `enable_icc is "true"`},
+		"option unreadable":      {http.StatusTeapot, []string{`{"Driver":"bridge","Options":{"com.docker.network.bridge.enable_icc":"nope"}}`}, `enable_icc is "nope"`},
+		"other driver":           {http.StatusTeapot, []string{`{"Driver":"overlay","Options":{"com.docker.network.bridge.enable_icc":"false"}}`}, `driver is "overlay"`},
+		"lost race, isolated":    {http.StatusConflict, []string{"", isolatedNetwork}, ""},
+		"lost race, open":        {http.StatusConflict, []string{"", defaultNetwork}, "enable_icc is not set"},
+		"conflict, still absent": {http.StatusConflict, []string{""}, "daemon returned 409"},
+		"inspect unreadable":     {http.StatusTeapot, []string{"<html>"}, "inspect network"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := newDockerRuntimeWithServerAndMode(t, appNetworkDaemon(tc.create, tc.inspect...), "bridge")
+			_, err := rt.Start(context.Background(), StartParams{Slug: "demo", Dir: t.TempDir(), Command: []string{"true"}, Port: 20124}, &bytes.Buffer{})
+			// The daemon has no containers, so an accepted network fails later.
+			if refused := err != nil && strings.Contains(err.Error(), "resolve network"); refused != (tc.refused != "") {
+				t.Fatalf("Start = %v; want refused for its network = %v", err, tc.refused != "")
+			}
+			if tc.refused == "" {
+				return
+			}
+			for _, want := range []string{tc.refused, appNetworkName} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q lacks %q", err, want)
+				}
+			}
+			if strings.Contains(tc.refused, "enable_icc") && !strings.Contains(err.Error(), "docker network rm shinyhub-apps") {
+				t.Errorf("error %q does not say how to repair the network", err)
+			}
+		})
+	}
+}
+
+func TestNewDockerRuntime_ReportsAnAppNetworkThatDoesNotKeepContainersApart(t *testing.T) {
+	// A socket path has to be short, which the test's own directory may not be.
+	dir, err := os.MkdirTemp("/tmp", "shinyhub-docker-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	inspect := defaultNetwork
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/networks/") {
+			_, _ = io.WriteString(w, inspect)
+			return
+		}
+		_, _ = io.WriteString(w, `"OK"`)
+	})
+	listener, err := net.Listen("unix", filepath.Join(dir, "docker.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	for _, tc := range []struct {
+		inspect, mode string
+		reported      bool
+	}{
+		{defaultNetwork, "bridge", true},
+		{defaultNetwork, "", true},
+		{isolatedNetwork, "bridge", false},
+		{defaultNetwork, "host", false},
+	} {
+		inspect = tc.inspect
+		var log strings.Builder
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+		_, err := NewDockerRuntime(listener.Addr().String(), "python", "r", tc.mode)
+		slog.SetDefault(previous)
+		if err != nil {
+			t.Fatalf("mode %q: %v", tc.mode, err)
+		}
+		if reported := strings.Contains(log.String(), "level=ERROR") && strings.Contains(log.String(), appNetworkName); reported != tc.reported {
+			t.Errorf("mode %q, network %s: reported = %v, want %v:\n%s", tc.mode, tc.inspect, reported, tc.reported, log.String())
+		}
 	}
 }
 

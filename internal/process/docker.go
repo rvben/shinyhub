@@ -88,8 +88,8 @@ var _ Runtime = (*DockerRuntime)(nil)
 const appNetworkName = "shinyhub-apps"
 
 // containerNetwork returns the network mode to apply to an app container,
-// ensuring it exists. In bridge mode (the default isolation mode) that is the
-// dedicated ICC-disabled app network; in host mode the operator has explicitly
+// ensuring it exists and keeps containers apart. In bridge mode (the default
+// isolation mode) that is the dedicated ICC-disabled app network; in host mode the operator has explicitly
 // opted out of network isolation, so the shared host stack is used unchanged.
 func (r *DockerRuntime) containerNetwork() (string, error) {
 	if r.networkMode == "host" {
@@ -104,6 +104,8 @@ func (r *DockerRuntime) containerNetwork() (string, error) {
 // NewDockerRuntime creates a DockerRuntime connected to socketPath.
 // networkMode must be "bridge" or "host" (validated by config).
 // Returns an error if the socket is unreachable (verified by pinging the API).
+// An existing app network that does not keep containers apart is reported here
+// so that it is seen at startup; it stops app starts, not the server.
 func NewDockerRuntime(socketPath, pythonImage, rImage, networkMode string) (*DockerRuntime, error) {
 	client := newDockerClient(socketPath)
 	if err := client.get("/_ping", nil); err != nil {
@@ -111,6 +113,11 @@ func NewDockerRuntime(socketPath, pythonImage, rImage, networkMode string) (*Doc
 	}
 	if networkMode == "" {
 		networkMode = "bridge"
+	}
+	if networkMode != "host" {
+		if _, err := client.checkAppNetwork(appNetworkName); err != nil {
+			slog.Error("docker: apps cannot start on their network", "err", err)
+		}
 	}
 	return &DockerRuntime{
 		client:      client,

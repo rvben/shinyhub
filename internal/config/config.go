@@ -1378,10 +1378,11 @@ type DockerRuntimeConfig struct {
 	DefaultMemoryMB   int // 0 = no limit
 	DefaultCPUPercent int // 0 = no limit; 100 = 1 full core
 	// NetworkMode controls the Docker network mode applied to app containers.
-	// "bridge" (default) puts each app on the default Docker bridge with an
-	// explicit 127.0.0.1:port mapping for the proxy — this preserves the
-	// "only the proxy can reach the app" boundary that native mode enforces
-	// via 127.0.0.1 binding. "host" disables network isolation; the container
+	// "bridge" (default) puts app containers on the dedicated bridge network
+	// "shinyhub-apps", where they cannot reach each other, with an explicit
+	// 127.0.0.1:port mapping for the proxy. This preserves the "only the proxy
+	// can reach the app" boundary that native mode enforces via 127.0.0.1
+	// binding. "host" disables network isolation; the container
 	// shares the host network stack. Allowed: "bridge" (default), "host".
 	NetworkMode string
 }
