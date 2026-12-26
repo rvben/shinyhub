@@ -230,23 +230,10 @@ func TestCloudflareDemoDeploysAfterSuccessfulReleases(t *testing.T) {
 		`steps.transport-smoke.outcome == 'success' && steps.browser-smoke.outcome == 'success'`,
 		`node ./scripts/demo-alert-silence.mjs success`,
 		`node ./scripts/demo-alert-silence.mjs failure`,
-		`run: make test-worker-runtime`,
 	} {
 		if !strings.Contains(workflowSource, required) {
 			t.Errorf("demo deployment workflow is missing %q", required)
 		}
-	}
-	makefile, err := os.ReadFile("../../Makefile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, runtimeTarget, found := strings.Cut(string(makefile), "\ntest-worker-runtime:")
-	if !found {
-		t.Fatal("the Makefile must have a test-worker-runtime target")
-	}
-	runtimeRecipe, _, _ := strings.Cut(runtimeTarget, "\n\n")
-	if !strings.Contains(runtimeRecipe, "npm run test:runtime") {
-		t.Errorf("test-worker-runtime must run the Workers runtime tests, got %q", runtimeRecipe)
 	}
 	deployStart := strings.Index(workflowSource, "\n  deploy:\n")
 	restoreStart := strings.Index(workflowSource, "\n  restore-alerting:\n")
@@ -260,7 +247,18 @@ func TestCloudflareDemoDeploysAfterSuccessfulReleases(t *testing.T) {
 	if strings.Contains(deployJob, "CLOUDFLARE_NOTIFICATIONS_API_TOKEN") {
 		t.Error("the job running the selected release ref must never receive the Notifications Write credential")
 	}
-	if check, deploy := strings.Index(deployJob, "remaining < 41 * 60"), strings.Index(deployJob, "npm run deploy --"); check < 0 || deploy <= check {
+	deploy := strings.Index(deployJob, "npm run deploy --")
+	if runtime := strings.Index(deployJob, "\n        run: make test-worker-runtime\n"); runtime < 0 || deploy <= runtime {
+		t.Error("the deploy job must run make test-worker-runtime before deploying the Worker")
+	}
+	makefile, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(makefile), "\ntest-worker-runtime: worker-deps\n\tcd deploy/cloudflare-demo && WRANGLER_SEND_METRICS=false npm run test:runtime\n") {
+		t.Error("test-worker-runtime must run the demo Worker's runtime suite")
+	}
+	if check := strings.Index(deployJob, "remaining < 41 * 60"); check < 0 || deploy <= check {
 		t.Error("demo rollout must verify silence coverage before starting deployment")
 	}
 
