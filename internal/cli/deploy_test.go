@@ -238,7 +238,7 @@ func TestDeploy_DerivedSlugInvalid_FailsLocally(t *testing.T) {
 }
 
 func TestGitClone_InvalidURL(t *testing.T) {
-	dir, err := gitClone("not-a-url", "main", "")
+	dir, _, err := gitClone("not-a-url", "main", "")
 	if err == nil {
 		t.Error("expected error for invalid URL, got nil")
 		os.RemoveAll(dir)
@@ -257,7 +257,7 @@ func TestGitClone_LocalRepo(t *testing.T) {
 	mustRun(t, src, "git", "add", "app.py")
 	mustRun(t, src, "git", "commit", "-m", "init")
 
-	dir, err := gitClone("file://"+src, "main", "")
+	dir, _, err := gitClone("file://"+src, "main", "")
 	if err != nil {
 		t.Fatalf("gitClone local: %v", err)
 	}

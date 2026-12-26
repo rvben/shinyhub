@@ -155,43 +155,71 @@ func TestGitRevParseHEAD_RejectsNonSHAOutput(t *testing.T) {
 	}
 }
 
-func TestResolveGitSource_MultiSegmentSubdirCleanup(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-	repo := t.TempDir()
-	run := func(args ...string) {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
-			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	run("init", "-q", "-b", "main")
+// gitRepoWithApps creates a repository that holds one app in apps/ui.
+func gitRepoWithApps(t *testing.T) (repo, head string) {
+	t.Helper()
+	repo, _ = makeLocalGitRepo(t)
 	if err := os.MkdirAll(filepath.Join(repo, "apps", "ui"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "apps", "ui", "app.py"), []byte("print(1)\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	run("add", ".")
-	run("commit", "-q", "-m", "init")
-
-	s := fleet.ParsedSource{Kind: fleet.SourceGit, GitURL: repo, GitRef: "main", GitSubdir: "apps/ui"}
-	dir, _, _, cleanup, err := resolveGitSource(s)
+	mustRun(t, repo, "git", "add", ".")
+	mustRun(t, repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "apps")
+	head, err := gitRevParseHEAD(repo)
 	if err != nil {
-		t.Fatalf("resolveGitSource: %v", err)
+		t.Fatal(err)
 	}
-	if _, statErr := os.Stat(filepath.Join(dir, "app.py")); statErr != nil {
-		t.Fatalf("subdir clone missing app.py: %v", statErr)
+	return repo, head
+}
+
+// The clone is removed whole, however the subdirectory is written and however
+// the ref selects the commit.
+func TestResolveGitSource_CleanupRemovesTheWholeClone(t *testing.T) {
+	repo, head := gitRepoWithApps(t)
+	for _, ref := range []string{"main", head} {
+		for _, subdir := range []string{"", "apps/ui", "apps/ui/", "./apps/ui", "apps//ui", "."} {
+			t.Run(ref[:4]+" "+subdir, func(t *testing.T) {
+				temp := t.TempDir()
+				t.Setenv("TMPDIR", temp)
+				dir, _, commit, cleanup, err := resolveGitSource(fleet.ParsedSource{
+					Kind: fleet.SourceGit, GitURL: "file://" + repo, GitRef: ref, GitSubdir: subdir})
+				if err != nil {
+					t.Fatalf("resolveGitSource: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "app.py")); err != nil || commit != head {
+					t.Fatalf("clone at %s: %v", commit, err)
+				}
+				cleanup()
+				if left, err := os.ReadDir(temp); err != nil || len(left) != 0 {
+					t.Fatalf("cleanup left %v behind (%v)", left, err)
+				}
+			})
+		}
 	}
-	// dir is <tmpRoot>/apps/ui; the whole temp root must be removed.
-	tmpRoot := strings.TrimSuffix(dir, "/apps/ui")
-	cleanup()
-	if _, statErr := os.Stat(tmpRoot); !os.IsNotExist(statErr) {
-		t.Fatalf("cleanup leaked temp root %s (multi-segment subdir not fully removed)", tmpRoot)
+}
+
+// A source names a directory of the repository, also when the ref needs the
+// full clone and the path leads to another repository.
+func TestResolveGitSource_SubdirStaysInTheRepository(t *testing.T) {
+	repo, head := gitRepoWithApps(t)
+	for _, ref := range []string{"main", head} {
+		for _, subdir := range []string{"..", "../", "apps/../..", "../neighbour", "/", "missing", "app.py"} {
+			t.Run(ref[:4]+" "+subdir, func(t *testing.T) {
+				temp := t.TempDir()
+				mustRun(t, temp, "git", "clone", "-q", repo, "neighbour")
+				t.Setenv("TMPDIR", temp)
+				dir, _, _, cleanup, err := resolveGitSource(fleet.ParsedSource{
+					Kind: fleet.SourceGit, GitURL: "file://" + repo, GitRef: ref, GitSubdir: subdir})
+				if err == nil {
+					cleanup()
+					t.Fatalf("resolved to %s, want an error", dir)
+				}
+				if left, err := os.ReadDir(temp); err != nil || len(left) != 1 {
+					t.Fatalf("temporary directory after the refusal = %v (%v), want only the neighbour", left, err)
+				}
+			})
+		}
 	}
 }

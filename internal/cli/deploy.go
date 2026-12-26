@@ -1364,45 +1364,52 @@ func createAppForDeploy(cfg *cliConfig, slug, visibility, project string, availa
 	return nil, nil
 }
 
-// gitClone shallow-clones repoURL at the given branch into a temp directory
-// and returns the path. The caller is responsible for removing the directory.
-func gitClone(repoURL, branch, subdir string) (string, error) {
-	dir, err := os.MkdirTemp("", "shiny-git-*")
+// gitClone shallow-clones repoURL at the given branch into a temp directory.
+// dir is the app's directory in the clone: subdir, or the clone itself. root is
+// the clone, which the caller removes when it is done with dir.
+func gitClone(repoURL, branch, subdir string) (dir, root string, err error) {
+	root, err = os.MkdirTemp("", "shiny-git-*")
 	if err != nil {
-		return "", fmt.Errorf("create temp dir: %w", err)
+		return "", "", fmt.Errorf("create temp dir: %w", err)
 	}
 
 	args := []string{"clone", "--depth=1"}
 	if branch != "" {
 		args = append(args, "--branch", branch)
 	}
-	args = append(args, repoURL, dir)
+	args = append(args, repoURL, root)
 
 	cmd := exec.Command("git", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		os.RemoveAll(dir)
-		return "", gitCmdError("git clone", err, out)
+		os.RemoveAll(root)
+		return "", "", gitCmdError("git clone", err, out)
 	}
 
-	if subdir != "" {
-		appDir := filepath.Clean(filepath.Join(dir, subdir))
-		rel, relErr := filepath.Rel(dir, appDir)
-		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(subdir) {
-			os.RemoveAll(dir)
-			return "", fmt.Errorf("subdir %q must stay inside the repository", subdir)
-		}
-		info, err := os.Stat(appDir)
-		if err != nil {
-			os.RemoveAll(dir) // dir still holds the root clone path
-			return "", fmt.Errorf("subdir %q not found in repo", subdir)
-		}
-		if !info.IsDir() {
-			os.RemoveAll(dir)
-			return "", fmt.Errorf("subdir %q is not a directory", subdir)
-		}
-		dir = appDir
+	dir, err = cloneSubdir(root, subdir)
+	if err != nil {
+		os.RemoveAll(root)
+		return "", "", err
 	}
+	return dir, root, nil
+}
 
+// cloneSubdir returns the directory subdir names in the clone at root.
+func cloneSubdir(root, subdir string) (string, error) {
+	if subdir == "" {
+		return root, nil
+	}
+	dir := filepath.Join(root, subdir)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(subdir) {
+		return "", fmt.Errorf("subdir %q must stay inside the repository", subdir)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", fmt.Errorf("subdir %q not found in repo", subdir)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("subdir %q is not a directory", subdir)
+	}
 	return dir, nil
 }
 

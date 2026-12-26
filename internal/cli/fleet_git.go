@@ -34,26 +34,20 @@ func resolveGitSource(s fleet.ParsedSource) (dir, ref, commit string, cleanup fu
 		return "", "", "", noop, fmt.Errorf("resolveGitSource called for non-git source %q", s.Raw)
 	}
 
-	d, cerr := gitClone(s.GitURL, s.GitRef, s.GitSubdir)
+	d, root, cerr := gitClone(s.GitURL, s.GitRef, s.GitSubdir)
 	if cerr != nil && s.GitRef != "" {
 		// --branch could not select the ref (e.g. a full SHA). Full clone,
 		// then checkout the ref explicitly.
-		d2, ferr := gitCloneCheckout(s.GitURL, s.GitRef, s.GitSubdir)
+		d2, root2, ferr := gitCloneCheckout(s.GitURL, s.GitRef, s.GitSubdir)
 		if ferr != nil {
 			return "", "", "", noop, fmt.Errorf("clone %s@%s: %v; fallback: %w", s.GitURL, s.GitRef, cerr, ferr)
 		}
-		d = d2
+		d, root = d2, root2
 	} else if cerr != nil {
 		return "", "", "", noop, fmt.Errorf("clone %s: %w", s.GitURL, cerr)
 	}
 
-	// cloneRoot is the dir to remove: gitClone returns <tmp>/<subdir> when a
-	// subdir is set, but the temp root is its parent in that case.
-	cloneRoot := d
-	if s.GitSubdir != "" {
-		cloneRoot = strings.TrimSuffix(d, "/"+s.GitSubdir)
-	}
-	clean := func() { _ = os.RemoveAll(cloneRoot) }
+	clean := func() { _ = os.RemoveAll(root) }
 
 	sha, rerr := gitRevParseHEAD(d)
 	if rerr != nil {
@@ -68,32 +62,29 @@ func resolveGitSource(s fleet.ParsedSource) (dir, ref, commit string, cleanup fu
 }
 
 // gitCloneCheckout does a non-shallow clone then `git checkout <ref>` so an
-// arbitrary commit SHA (not valid for clone --branch) still resolves. The
-// returned dir already accounts for subdir, matching gitClone's contract.
-func gitCloneCheckout(url, ref, subdir string) (string, error) {
-	root, err := os.MkdirTemp("", "shiny-git-*")
+// arbitrary commit SHA (not valid for clone --branch) still resolves. It
+// returns the same directories as gitClone.
+func gitCloneCheckout(url, ref, subdir string) (dir, root string, err error) {
+	root, err = os.MkdirTemp("", "shiny-git-*")
 	if err != nil {
-		return "", fmt.Errorf("create temp dir: %w", err)
+		return "", "", fmt.Errorf("create temp dir: %w", err)
 	}
 	if out, e := exec.Command("git", "clone", url, root).CombinedOutput(); e != nil {
 		_ = os.RemoveAll(root)
-		return "", gitCmdError("git clone", e, out)
+		return "", "", gitCmdError("git clone", e, out)
 	}
 	co := exec.Command("git", "checkout", ref)
 	co.Dir = root
 	if out, e := co.CombinedOutput(); e != nil {
 		_ = os.RemoveAll(root)
-		return "", gitCmdError(fmt.Sprintf("git checkout %s", ref), e, out)
+		return "", "", gitCmdError(fmt.Sprintf("git checkout %s", ref), e, out)
 	}
-	if subdir != "" {
-		sub := root + "/" + subdir
-		if _, e := os.Stat(sub); e != nil {
-			_ = os.RemoveAll(root)
-			return "", fmt.Errorf("subdir %q not found in repo", subdir)
-		}
-		return sub, nil
+	dir, err = cloneSubdir(root, subdir)
+	if err != nil {
+		_ = os.RemoveAll(root)
+		return "", "", err
 	}
-	return root, nil
+	return dir, root, nil
 }
 
 // gitRevParseHEAD returns the commit the clone's HEAD points at. Only stdout

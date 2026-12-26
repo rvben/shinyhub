@@ -210,16 +210,9 @@ func resolveDeploymentSource(args []string, f *deployFlags) (*deploymentSource, 
 			return nil, validationErr("directory argument and --git cannot be used together",
 				"choose one source: a local path, or --git <url>")
 		}
-		cloned, err := gitClone(f.git, f.branch, f.subdir)
+		cloned, root, err := gitClone(f.git, f.branch, f.subdir)
 		if err != nil {
 			return nil, fmt.Errorf("git clone: %w", err)
-		}
-		root := cloned
-		cleanSubdir := filepath.Clean(f.subdir)
-		if f.subdir != "" && cleanSubdir != "." {
-			for i := 0; i < len(strings.Split(cleanSubdir, string(filepath.Separator))); i++ {
-				root = filepath.Dir(root)
-			}
 		}
 		source.cleanup = func() { _ = os.RemoveAll(root) }
 		source.Dir = cloned
