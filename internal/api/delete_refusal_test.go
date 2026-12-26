@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,9 +40,9 @@ func (f *ledgerStopFixture) deleteRefused(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+f.token)
 	rec := httptest.NewRecorder()
 	f.srv.Router().ServeHTTP(rec, req)
-	// The refusal is the deletion's own: a 500 for an unconfirmed stop, not an
-	// auth or routing failure that never reached the job manager.
-	if rec.Code != http.StatusInternalServerError {
+	// The refusal is the deletion's own and says why, not an auth or routing
+	// failure that never reached the job manager.
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "could not confirm that all its processes have stopped") {
 		t.Fatalf("delete over an unidentifiable live worker: %d %s, want the deletion refused", rec.Code, rec.Body.String())
 	}
 	if _, err := f.store.GetAppBySlug(f.app.Slug); err != nil {

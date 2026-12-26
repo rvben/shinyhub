@@ -4905,6 +4905,11 @@ func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
+		if errors.Is(err, errAppStopUnconfirmed) {
+			slog.Warn("app delete refused", "slug", slug, "app", app.ID, "err", err)
+			writeError(w, http.StatusServiceUnavailable, "the app was not deleted, because the server could not confirm that all its processes have stopped; if they run on a worker that is unreachable, delete the app again once the worker is back or is reported as down, which takes about two minutes")
+			return
+		}
 		writeInternal(w, r, "internal server error", err)
 		return
 	}
@@ -4969,6 +4974,10 @@ func guardedRetry(appID int64) string {
 func deferredDeletionMessage(what, retry string) string {
 	return "the " + what + " is gone, but its deletion could not be finished yet; " + retry + " or the server's next start retries it, and its slug stays reserved until a retry succeeds"
 }
+
+// errAppStopUnconfirmed refuses a deletion while a process of the app may still
+// run: it would keep writing to files that are being removed.
+var errAppStopUnconfirmed = errors.New("confirm app processes stopped for deletion")
 
 // deleteAppLocked performs the crash-safe teardown shared by an explicit
 // DELETE and the ephemeral-app reaper. The caller must hold the per-app deploy
@@ -5036,7 +5045,7 @@ func (s *Server) deleteAppLocked(ctx context.Context, app *db.App) (string, erro
 	}
 	if s.manager != nil {
 		if err := s.confirmAppConsumersStopped(app); err != nil {
-			return "", fmt.Errorf("confirm app processes stopped for deletion: %w", err)
+			return "", fmt.Errorf("%w: %w", errAppStopUnconfirmed, err)
 		}
 	}
 	if s.proxy != nil {
