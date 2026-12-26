@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rvben/shinyhub/internal/htmlpage"
 	xhtml "golang.org/x/net/html"
 )
 
@@ -47,7 +48,7 @@ func PrefixTitle(page []byte, prefix, fallback string) ([]byte, bool) {
 	}
 	start, end, ok := environmentTitleBounds(page)
 	if !ok {
-		at := lastIndexFold(page, []byte("</head>"))
+		at := htmlpage.HeadEnd(page)
 		if at < 0 {
 			return page, false
 		}
@@ -120,7 +121,7 @@ func environmentTitleBounds(page []byte) (int, int, bool) {
 // ReplaceIcons removes only actual rel=icon tokens, preserving touch/mask icons
 // and every unrelated byte (including link-like text inside scripts/comments).
 func ReplaceIcons(page []byte, href string) ([]byte, bool) {
-	if href == "" || lastIndexFold(page, []byte("</head>")) < 0 {
+	if href == "" || htmlpage.HeadEnd(page) < 0 {
 		return page, false
 	}
 	z := xhtml.NewTokenizer(bytes.NewReader(page))

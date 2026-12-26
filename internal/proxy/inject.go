@@ -18,6 +18,7 @@ import (
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/envui"
 	"github.com/rvben/shinyhub/internal/favicon"
+	"github.com/rvben/shinyhub/internal/htmlpage"
 	"github.com/rvben/shinyhub/internal/supportui"
 	xhtml "golang.org/x/net/html"
 )
@@ -337,7 +338,7 @@ func containsMetaCSP(body []byte) bool {
 	// Without a meta start tag there can be no meta policy. Keep the full HTML
 	// parser for candidates so its context handling (including foreign content
 	// and malformed markup) remains the authority for this security decision.
-	if lastHTMLTag(body, "<meta") < 0 || !containsHTTPEquiv(body) {
+	if htmlpage.LastTag(body, "<meta") < 0 || !containsHTTPEquiv(body) {
 		return false
 	}
 	doc, err := xhtml.Parse(bytes.NewReader(body))
@@ -677,7 +678,7 @@ func injectPageHTML(scripts func(*http.Request) []pageScript, faviconHref, title
 			reportPolicies, reportOK := extendedCSPHeaderValues(resp.Header, "Content-Security-Policy-Report-Only", hashes)
 			policyOK = policyOK && !containsMetaCSP(buf) && (!requiresSupportForm || cspHeadersAllowSupportForm(resp.Header))
 			if policyOK && reportOK {
-				if lastHTMLTag(buf, "</body>") >= 0 {
+				if htmlpage.BodyEnd(buf) >= 0 {
 					for _, script := range wanted {
 						markup := script.snippet
 						if script.environment != nil {
@@ -786,22 +787,6 @@ func readPageBody(body io.Reader, length int64) ([]byte, error) {
 	return append(buf, rest...), err
 }
 
-// lastHTMLTag preserves the existing case-insensitive insertion semantics but
-// skips plain text in bulk rather than comparing at every byte of a large page.
-func lastHTMLTag(page []byte, tag string) int {
-	for end := len(page); end > 0; {
-		i := bytes.LastIndexByte(page[:end], '<')
-		if i < 0 {
-			return -1
-		}
-		if len(page)-i >= len(tag) && bytes.EqualFold(page[i:i+len(tag)], []byte(tag)) {
-			return i
-		}
-		end = i
-	}
-	return -1
-}
-
 // splicePageMarkup assembles both edits once, preserving source bytes and even
 // the ordering of malformed pages whose closing body precedes closing head.
 func splicePageMarkup(page []byte, head string, body ...string) ([]byte, bool) {
@@ -811,10 +796,10 @@ func splicePageMarkup(page []byte, head string, body ...string) ([]byte, bool) {
 		bodySize += len(part)
 	}
 	if head != "" {
-		headAt = lastHTMLTag(page, "</head>")
+		headAt = htmlpage.HeadEnd(page)
 	}
 	if bodySize > 0 {
-		bodyAt = lastHTMLTag(page, "</body>")
+		bodyAt = htmlpage.BodyEnd(page)
 	}
 	if headAt < 0 {
 		head = ""

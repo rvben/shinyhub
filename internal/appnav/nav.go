@@ -14,7 +14,6 @@
 package appnav
 
 import (
-	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
@@ -22,6 +21,8 @@ import (
 	"html"
 	"io"
 	"strings"
+
+	"github.com/rvben/shinyhub/internal/htmlpage"
 )
 
 //go:generate node ../../scripts/minify-injected.mjs assets/nav.js
@@ -159,7 +160,7 @@ func scriptTag(slug, name, homeURL, generation, policy string) string {
 // The end of the document is the only correct place: the switcher must never
 // run before the app's own bootstrap, and a script placed last cannot.
 func SpliceIntoBody(page []byte, snippet string) ([]byte, bool) {
-	idx := lastIndexFold(page, []byte("</body>"))
+	idx := htmlpage.BodyEnd(page)
 	if idx < 0 {
 		return page, false
 	}
@@ -168,18 +169,4 @@ func SpliceIntoBody(page []byte, snippet string) ([]byte, bool) {
 	out = append(out, snippet...)
 	out = append(out, page[idx:]...)
 	return out, true
-}
-
-// lastIndexFold is bytes.LastIndex with ASCII case folding, which is all HTML
-// tag names need.
-func lastIndexFold(haystack, needle []byte) int {
-	if len(needle) == 0 || len(haystack) < len(needle) {
-		return -1
-	}
-	for i := len(haystack) - len(needle); i >= 0; i-- {
-		if bytes.EqualFold(haystack[i:i+len(needle)], needle) {
-			return i
-		}
-	}
-	return -1
 }

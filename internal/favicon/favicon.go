@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/rvben/shinyhub/internal/htmlpage"
 	xhtml "golang.org/x/net/html"
 )
 
@@ -61,24 +62,6 @@ func FallbackMarkup(page []byte, href, title string) string {
 	return markup.String()
 }
 
-// lastTagPrefix bounds detection by the final possible tag. It is only a
-// lexical filter: the tokenizer remains responsible for comments, raw text,
-// attributes and malformed markup. It need not tokenize a multi-megabyte body
-// after the final possible icon/title has already been consumed.
-func lastTagPrefix(page []byte, prefix string) int {
-	for end := len(page); end > 0; {
-		i := bytes.LastIndexByte(page[:end], '<')
-		if i < 0 {
-			return -1
-		}
-		if len(page)-i >= len(prefix) && bytes.EqualFold(page[i:i+len(prefix)], []byte(prefix)) {
-			return i
-		}
-		end = i
-	}
-	return -1
-}
-
 // Ensure inserts a favicon link immediately before </head> unless the page
 // already declares a rel=icon link. Existing app-authored identity always wins.
 // The original bytes are returned unchanged when no insertion point exists.
@@ -86,7 +69,7 @@ func Ensure(page []byte, href string) ([]byte, bool) {
 	if href == "" || HasIcon(page) {
 		return page, false
 	}
-	idx := lastIndexFold(page, []byte("</head>"))
+	idx := htmlpage.HeadEnd(page)
 	if idx < 0 {
 		return page, false
 	}
@@ -107,7 +90,7 @@ func EnsureTitle(page []byte, text string) ([]byte, bool) {
 	if hasTitle(page) {
 		return page, false
 	}
-	idx := lastIndexFold(page, []byte("</head>"))
+	idx := htmlpage.HeadEnd(page)
 	if idx < 0 {
 		return page, false
 	}
@@ -142,7 +125,9 @@ func SetTitle(page []byte, text string) ([]byte, bool) {
 }
 
 func hasTitle(page []byte) bool {
-	last := lastTagPrefix(page, "<title")
+	// The final possible tag bounds the scan, so a multi-megabyte body behind it
+	// is not tokenized.
+	last := htmlpage.LastTag(page, "<title")
 	if last < 0 {
 		return false
 	}
@@ -202,7 +187,7 @@ func titleElementBounds(page []byte) (int, int, bool) {
 // "icon". Parsing only for detection lets Ensure preserve the source bytes and
 // tolerate attribute ordering, quoting, case, and additional rel tokens.
 func HasIcon(page []byte) bool {
-	last := lastTagPrefix(page, "<link")
+	last := htmlpage.LastTag(page, "<link")
 	if last < 0 {
 		return false
 	}
@@ -261,16 +246,4 @@ func Write(w http.ResponseWriter, r *http.Request, mime string, data []byte) {
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data)
 	}
-}
-
-func lastIndexFold(haystack, needle []byte) int {
-	if len(needle) == 0 || len(haystack) < len(needle) {
-		return -1
-	}
-	for i := len(haystack) - len(needle); i >= 0; i-- {
-		if bytes.EqualFold(haystack[i:i+len(needle)], needle) {
-			return i
-		}
-	}
-	return -1
 }
