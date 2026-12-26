@@ -1,13 +1,16 @@
 package process
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/rvben/shinyhub/internal/sandbox"
+	"golang.org/x/sys/unix"
 )
 
 // linkedVersion returns a version directory whose .venv holds a package file
@@ -184,6 +187,129 @@ func TestSeparatePackageFiles_RetriesAfterFailure(t *testing.T) {
 	SeparatePackageFiles(dir)
 	if sameFile(t, name, shared) {
 		t.Error("a failed separation was not tried again")
+	}
+}
+
+// An app can plant a sparse file in its version and link it from its data
+// directory. Its holes must stay holes when the version gets its own copy.
+func TestSeparatePackageFiles_KeepsHoles(t *testing.T) {
+	const size = 16 << 20
+	base := t.TempDir()
+	dir, outside := filepath.Join(base, "version"), filepath.Join(base, "data")
+	path := filepath.Join(dir, ".venv", "big")
+	mustMkdirAll(t, filepath.Dir(path))
+	mustMkdirAll(t, outside)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := map[int64]string{0: "start", 8 << 20: "middle"}
+	for at, body := range data {
+		if _, err := f.WriteAt([]byte(body), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(f.Truncate(size), f.Sync(), f.Close()); err != nil {
+		t.Skipf("no sparse files here: %v", err)
+	}
+	if used := allocated(t, path); used > 1<<20 {
+		t.Skipf("no sparse files here: %d bytes allocated", used)
+	}
+	mustLink(t, path, filepath.Join(outside, "big"))
+
+	SeparatePackageFiles(dir)
+
+	if sameFile(t, path, filepath.Join(outside, "big")) {
+		t.Fatal("the file is still shared")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used := allocated(t, path); info.Size() != size || used > 1<<20 {
+		t.Errorf("copy has size %d and takes %d bytes, want size %d and almost no space", info.Size(), used, int64(size))
+	}
+	c, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for at, want := range data {
+		got := make([]byte, len(want))
+		if _, err := c.ReadAt(got, at); err != nil || string(got) != want {
+			t.Errorf("copy holds %q at %d (%v), want %q", got, at, err, want)
+		}
+	}
+}
+
+func allocated(t *testing.T, path string) int64 {
+	t.Helper()
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Blocks * 512
+}
+
+// A file with many names in the version is copied once and its other names
+// point at that copy. Copying every name would take as many copies as the app
+// made links, which cost the app nothing.
+func TestSeparatePackageFiles_CopiesEachFileOnce(t *testing.T) {
+	dir, name, shared := linkedVersion(t)
+	names := []string{name}
+	for _, other := range []string{"a.py", "b.py", "sub/c.py"} {
+		path := filepath.Join(dir, ".venv", "lib", other)
+		mustMkdirAll(t, filepath.Dir(path))
+		mustLink(t, shared, path)
+		names = append(names, path)
+	}
+	SeparatePackageFiles(dir)
+	for _, path := range names {
+		if sameFile(t, path, shared) {
+			t.Errorf("%s is still shared", path)
+		}
+		if !sameFile(t, path, name) {
+			t.Errorf("%s has a copy of its own", path)
+		}
+		if body, err := os.ReadFile(path); err != nil || string(body) != "shared = 1\n" {
+			t.Errorf("%s holds %q (%v)", path, body, err)
+		}
+	}
+}
+
+// A tree deeper than a system path name can be walked only so far. The app can
+// make such a tree, and the walk stops before it gets slower than that.
+func TestSeparatePackageFiles_RefusesPathsTooLong(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "version")
+	if err := os.MkdirAll(filepath.Join(dir, ".venv"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(filepath.Join(dir, ".venv"), unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	component := strings.Repeat("d", 200)
+	depth := 0
+	for depth*(len(component)+1) < maxSeparatedPath {
+		if err := unix.Mkdirat(fd, component, 0o755); err != nil {
+			unix.Close(fd)
+			t.Skipf("cannot create a path longer than %d bytes here: %v", maxSeparatedPath, err)
+		}
+		next, err := unix.Openat(fd, component, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err != nil {
+			unix.Close(fd)
+			t.Fatal(err)
+		}
+		unix.Close(fd)
+		fd = next
+		depth++
+	}
+	unix.Close(fd)
+
+	_, err = separateFiles(dir, ".venv")
+	if err == nil || !strings.Contains(err.Error(), "path too long") {
+		t.Fatalf("separateFiles = %v, want a path too long error", err)
 	}
 }
 

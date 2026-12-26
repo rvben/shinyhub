@@ -10,10 +10,16 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // packageTrees are the directories of a version that uv installs packages into.
 var packageTrees = []string{".venv", ".uv-cache"}
+
+// maxSeparatedPath bounds the names the walk visits. An app can make a tree
+// deeper than the system can name a file in, which only makes the walk slower.
+const maxSeparatedPath = 4096
 
 // separations holds one *separation per version directory this process has
 // started code in.
@@ -86,13 +92,12 @@ func separateFiles(dir string, trees ...string) (copied int, err error) {
 	type linkedFile struct {
 		name  string
 		info  fs.FileInfo
-		id    fileID
 		links uint64
 	}
-	var linked []linkedFile
-	// The links of each file that are inside trees. uv links the files of .venv
-	// to the version's own .uv-cache, which is no reason to copy them.
-	inside := map[fileID]uint64{}
+	// The names of each linked file that are inside trees. uv links the files
+	// of .venv to the version's own .uv-cache, which is no reason to copy them.
+	var ids []fileID
+	groups := map[fileID][]linkedFile{}
 
 	var firstErr error
 	keep := func(err error) {
@@ -112,6 +117,13 @@ func separateFiles(dir string, trees ...string) (copied int, err error) {
 				keep(err)
 				return nil
 			}
+			if len(name) > maxSeparatedPath {
+				keep(fmt.Errorf("path too long: %d bytes", len(name)))
+				if entry.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			if !entry.Type().IsRegular() {
 				return nil
 			}
@@ -125,22 +137,74 @@ func separateFiles(dir string, trees ...string) (copied int, err error) {
 				return nil
 			}
 			id := fileID{dev: uint64(stat.Dev), ino: stat.Ino}
-			inside[id]++
-			linked = append(linked, linkedFile{name: name, info: info, id: id, links: uint64(stat.Nlink)})
+			if _, ok := groups[id]; !ok {
+				ids = append(ids, id)
+			}
+			groups[id] = append(groups[id], linkedFile{name: name, info: info, links: uint64(stat.Nlink)})
 			return nil
 		})
 	}
-	for _, f := range linked {
-		if inside[f.id] >= f.links {
+	for _, id := range ids {
+		files := groups[id]
+		if uint64(len(files)) >= files[0].links {
 			continue
 		}
-		if err := replaceByCopy(root, f.name, f.info); err != nil {
-			keep(fmt.Errorf("copy %s: %w", f.name, err))
-			continue
+		var copyName string
+		for _, f := range files {
+			if copyName == "" {
+				if err := replaceByCopy(root, f.name, f.info); err != nil {
+					keep(fmt.Errorf("copy %s: %w", f.name, err))
+					continue
+				}
+				copyName = f.name
+				copied++
+				continue
+			}
+			if err := replaceByLink(root, copyName, f.name, f.info); err != nil {
+				if err := replaceByCopy(root, f.name, f.info); err != nil {
+					keep(fmt.Errorf("copy %s: %w", f.name, err))
+					continue
+				}
+			}
+			copied++
 		}
-		copied++
 	}
 	return copied, firstErr
+}
+
+// replaceByLink gives name the already separated copy at copyName. Copying each
+// name of a file with many links would take as many copies of it as the app
+// made links, which cost the app nothing.
+func replaceByLink(root *os.Root, copyName, name string, info fs.FileInfo) (err error) {
+	// Check that name still is the file the walk found before replacing it.
+	current, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	opened, statErr := current.Stat()
+	closeErr := current.Close()
+	if statErr != nil {
+		return statErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if !os.SameFile(opened, info) {
+		return errors.New("the file was replaced in the meantime")
+	}
+	tmp := name + ".shinyhub-copy"
+	if err := root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := root.Link(copyName, tmp); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = root.Remove(tmp)
+		}
+	}()
+	return root.Rename(tmp, name)
 }
 
 // replaceByCopy replaces the file name by a copy of it with the same
@@ -154,9 +218,11 @@ func replaceByCopy(root *os.Root, name string, info fs.FileInfo) (err error) {
 		return err
 	}
 	defer src.Close()
-	if opened, err := src.Stat(); err != nil {
+	opened, err := src.Stat()
+	if err != nil {
 		return err
-	} else if !os.SameFile(opened, info) {
+	}
+	if !os.SameFile(opened, info) {
 		return errors.New("the file was replaced in the meantime")
 	}
 	tmp := name + ".shinyhub-copy"
@@ -173,7 +239,7 @@ func replaceByCopy(root *os.Root, name string, info fs.FileInfo) (err error) {
 			_ = root.Remove(tmp)
 		}
 	}()
-	_, err = io.Copy(dst, src)
+	err = copyData(dst, src, opened.Size())
 	if err == nil {
 		err = dst.Chmod(info.Mode().Perm())
 	}
@@ -187,4 +253,68 @@ func replaceByCopy(root *os.Root, name string, info fs.FileInfo) (err error) {
 		return err
 	}
 	return root.Rename(tmp, name)
+}
+
+// copyData copies the data ranges of src to dst and keeps its holes and size.
+// A file that looks huge and takes little space must not take its size on disk
+// once copied: a running app can plant such a file in its version, and writing
+// out its holes could fill the server's disk.
+func copyData(dst, src *os.File, size int64) error {
+	err := copySparse(dst, src, size)
+	if err != nil && (errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.ENOSYS)) {
+		return copyWholesale(dst, src, size)
+	}
+	return err
+}
+
+// copySparse copies the ranges that hold data, as the filesystem reports them.
+func copySparse(dst, src *os.File, size int64) error {
+	var pos int64
+	for pos < size {
+		data, err := unix.Seek(int(src.Fd()), pos, unix.SEEK_DATA)
+		if err != nil {
+			if errors.Is(err, unix.ENXIO) {
+				break
+			}
+			return err
+		}
+		if data >= size {
+			break
+		}
+		hole, err := unix.Seek(int(src.Fd()), data, unix.SEEK_HOLE)
+		if err != nil {
+			return err
+		}
+		if hole > size {
+			hole = size
+		}
+		if hole <= data {
+			return fmt.Errorf("data at %d has no end after it", data)
+		}
+		if _, err := src.Seek(data, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := dst.Seek(data, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := io.CopyN(dst, src, hole-data); err != nil {
+			return err
+		}
+		pos = hole
+	}
+	return dst.Truncate(size)
+}
+
+// copyWholesale copies size bytes for a filesystem that does not report holes.
+func copyWholesale(dst, src *os.File, size int64) error {
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if _, err := dst.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(dst, src, size); err != nil {
+		return err
+	}
+	return dst.Truncate(size)
 }
