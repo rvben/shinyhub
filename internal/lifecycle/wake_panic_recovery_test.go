@@ -31,6 +31,8 @@ func newTestWatcherWithManager(cfg Config, mgr manager, prx *fakeProxy, st *fake
 		lostForgiven:    make(map[replicaKey]bool),
 		driving:         make(map[string]bool),
 		expandingWarm:   make(map[string]bool),
+		wakeWaiting:     make(map[string]time.Time),
+		wakeLeaseWait:   minWakeLeaseWait,
 	}
 }
 

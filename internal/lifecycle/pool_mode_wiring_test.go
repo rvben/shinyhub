@@ -87,6 +87,8 @@ func newPoolModeWatcher(cfg Config, prx *modeRecordingProxy, st *fakeStore,
 		lastCrash:       make(map[replicaKey]time.Time),
 		driving:         make(map[string]bool),
 		expandingWarm:   make(map[string]bool),
+		wakeWaiting:     make(map[string]time.Time),
+		wakeLeaseWait:   minWakeLeaseWait,
 	}
 }
 

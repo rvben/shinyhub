@@ -1804,6 +1804,7 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 		Clustered:                    isClustered(cfg),
 		InstanceID:                   cfg.Server.InstanceID,
 		MaxSuspended:                 cfg.Runtime.Snapshot.MaxSuspended,
+		WakeHold:                     cfg.Lifecycle.WakeHold,
 		DefaultWorkerIsolation:       cfg.Runtime.DefaultWorkerIsolation,
 	}
 	watcher := lifecycle.New(lcCfg, mgr, prx, store, deployFn)

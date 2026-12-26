@@ -50,6 +50,10 @@ type Config struct {
 	// When the count exceeds it, the watcher evicts the oldest-suspended replicas
 	// (stop them; they cold-boot on next wake). 0 disables the cap.
 	MaxSuspended int
+	// WakeHold is how long the proxy keeps a visitor's request open while the
+	// app wakes. A wake request that finds the app busy, on its way to sleep for
+	// example, keeps trying for at least that long.
+	WakeHold time.Duration
 	// DefaultWorkerIsolation is the fleet-level fallback isolation mode from
 	// config.Runtime.DefaultWorkerIsolation, used to resolve each app's
 	// effective isolation on wake when the per-app field is empty.
@@ -519,6 +523,13 @@ type Watcher struct {
 	// immediately without issuing store reads or calling warmExpand again.
 	expandingWarm map[string]bool
 
+	// wakeWaiting holds, for each slug whose wake request found the app's lock
+	// taken, how long to keep trying for it. Every further request moves the time
+	// and leaves the waiting to the first. Guarded by mu.
+	wakeWaiting map[string]time.Time
+	// wakeLeaseWait is how long a wake request keeps trying for the app's lock.
+	wakeLeaseWait time.Duration
+
 	// wakeWG tracks in-flight driveWakingApp goroutines so shutdown can wait
 	// for them to persist replica/PID rows before the store is closed.
 	wakeWG sync.WaitGroup
@@ -587,6 +598,8 @@ func New(cfg Config, mgr *process.Manager, prx *proxy.Proxy, st *db.Store,
 		seenExitSequence: make(map[replicaKey]int),
 		driving:          make(map[string]bool),
 		expandingWarm:    make(map[string]bool),
+		wakeWaiting:      make(map[string]time.Time),
+		wakeLeaseWait:    max(minWakeLeaseWait, cfg.WakeHold),
 		pendingStops:     make(map[pendingStopKey]PendingStopEntry),
 	}
 }
@@ -3145,6 +3158,9 @@ func (w *Watcher) handleWarmExpand(apps []*db.App, repMap map[int64][]*db.Replic
 // drives the wake inline via driveWakingApp; a standby leaves the app in the
 // 'waking' state for the active's runOnce reconciler to pick up.
 //
+// An app that another operation holds, on its way to sleep for example, is woken
+// when that operation ends (see wakeLease).
+//
 // When the BeginWake CAS fails because the app is already running (not
 // hibernated), the trigger checks whether any warm-parked replicas exist and
 // calls warmExpand immediately. This drives the burst-expand path: a request
@@ -3157,10 +3173,7 @@ func (w *Watcher) handleWarmExpand(apps []*db.App, repMap map[int64][]*db.Replic
 // records the intent, so a wake the active later drives is not parented on the
 // standby's request.
 func (w *Watcher) WakeTrigger(ctx context.Context, slug string) {
-	if w.appOperationInFlight(slug) {
-		return
-	}
-	release, ok := w.tryAppLease(slug)
+	release, ok := w.wakeLease(slug)
 	if !ok {
 		return
 	}
@@ -3221,6 +3234,54 @@ func (w *Watcher) WakeTrigger(ctx context.Context, slug string) {
 		return
 	}
 	w.driveWakingApp(spanParent(ctx), slug, "request")
+}
+
+const (
+	// minWakeLeaseWait covers a visitor on the loading page, which asks again
+	// every few seconds.
+	minWakeLeaseWait = 5 * time.Second
+	wakeLeasePoll    = 25 * time.Millisecond
+)
+
+// wakeLease takes the app's lock for a wake request, waiting for an operation
+// that holds it. The app can be on its way to sleep: its pool is gone, so the
+// visitor's request misses, but only the end of that operation makes it an app
+// that can be woken. One request per app waits; it returns ok=false for the
+// others, whose visitors are served by the same wake.
+func (w *Watcher) wakeLease(slug string) (release func(), ok bool) {
+	try := func() (func(), bool) {
+		if w.appOperationInFlight(slug) {
+			return nil, false
+		}
+		return w.tryAppLease(slug)
+	}
+	if release, ok = try(); ok || w.tryAppOperation == nil {
+		return release, ok
+	}
+
+	w.mu.Lock()
+	_, waiting := w.wakeWaiting[slug]
+	w.wakeWaiting[slug] = time.Now().Add(w.wakeLeaseWait)
+	w.mu.Unlock()
+	if waiting {
+		return nil, false
+	}
+	for {
+		time.Sleep(wakeLeasePoll)
+		w.mu.Lock()
+		if w.stopping || time.Now().After(w.wakeWaiting[slug]) {
+			delete(w.wakeWaiting, slug)
+			w.mu.Unlock()
+			return nil, false
+		}
+		w.mu.Unlock()
+		if release, ok = try(); ok {
+			w.mu.Lock()
+			delete(w.wakeWaiting, slug)
+			w.mu.Unlock()
+			return release, true
+		}
+	}
 }
 
 // spanParent keeps only ctx's span context: a wake outlives the request that

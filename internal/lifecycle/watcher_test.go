@@ -1002,6 +1002,8 @@ func newTestWatcher(cfg Config, mgr *fakeManager, prx *fakeProxy, st *fakeStore,
 		lostForgiven:    make(map[replicaKey]bool),
 		driving:         make(map[string]bool),
 		expandingWarm:   make(map[string]bool),
+		wakeWaiting:     make(map[string]time.Time),
+		wakeLeaseWait:   minWakeLeaseWait,
 	}
 }
 
