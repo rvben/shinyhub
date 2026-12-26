@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -841,13 +840,9 @@ func runAppsLogs(cmd *cobra.Command, args []string, f *appsLogsFlags) error {
 		sw.WriteLine(formatLogStartMarker(*selected))
 	}
 	if !stream {
-		// Plain-text response: scan lines and route through the stream writer
+		// Plain-text response: route each line through the stream writer
 		// so NDJSON mode wraps each line correctly.
-		scanner := bufio.NewScanner(resp.Body)
-		for scanner.Scan() {
-			sw.WriteLine(scanner.Text())
-		}
-		if err := scanner.Err(); err != nil {
+		if err := eachLine(resp.Body, sw.WriteLine); err != nil {
 			return err
 		}
 		if selected != nil && selected.FinishedAt != nil {
@@ -856,19 +851,7 @@ func runAppsLogs(cmd *cobra.Command, args []string, f *appsLogsFlags) error {
 		return nil
 	}
 	// SSE stream: strip framing before handing each line to the writer.
-	scanner := bufio.NewScanner(resp.Body)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" || strings.HasPrefix(line, ":") {
-			continue // blank separator or heartbeat comment
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue // ignore non-data SSE fields (event:, id:, retry:)
-		}
-		line = strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
-		sw.WriteLine(line)
-	}
-	return scanner.Err()
+	return eachEventLine(resp.Body, sw.WriteLine)
 }
 
 func fetchAppLogSources(cfg *cliConfig, slug string) ([]appLogSource, error) {

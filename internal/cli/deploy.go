@@ -2,7 +2,6 @@ package cli
 
 import (
 	"archive/zip"
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -1111,16 +1110,14 @@ func writeLogTail(slug string, w io.Writer, lines []string, label string) {
 
 // parsePlainLines reads a plain-text response body (one log line per line,
 // as returned by GET /api/apps/{slug}/logs?follow=false) and returns the last
-// n non-empty lines.
+// n non-empty lines. A read that breaks off keeps the lines that arrived.
 func parsePlainLines(r io.Reader, n int) []string {
 	var all []string
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		line := scanner.Text()
+	_ = eachLine(r, func(line string) {
 		if line != "" {
 			all = append(all, line)
 		}
-	}
+	})
 	if len(all) <= n {
 		return all
 	}

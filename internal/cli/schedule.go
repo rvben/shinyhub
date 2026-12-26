@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -1129,31 +1128,10 @@ func streamRunLogs(cfg *cliConfig, slug string, schedID, runID int64, follow boo
 
 	// Schedule run logs are not replica-scoped, so omit the "replica" key.
 	sw := newStreamWriter(cmd.OutOrStdout(), currentFormat(), nil)
-	isSSE := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
-	scanner := bufio.NewScanner(resp.Body)
-	eventType := ""
-	for scanner.Scan() {
-		line := scanner.Text()
-		if isSSE {
-			if line == "" {
-				eventType = ""
-				continue
-			}
-			if strings.HasPrefix(line, "event:") {
-				eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-				continue
-			}
-			if strings.HasPrefix(line, ":") || eventType == "complete" {
-				continue // heartbeat or end-of-run control event
-			}
-			if !strings.HasPrefix(line, "data:") {
-				continue // ignore non-data SSE fields (event:, id:, retry:)
-			}
-			line = strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
-		}
-		sw.WriteLine(line)
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		return eachEventLine(resp.Body, sw.WriteLine)
 	}
-	return scanner.Err()
+	return eachLine(resp.Body, sw.WriteLine)
 }
 
 func newScheduleStatusCmd() *cobra.Command {
