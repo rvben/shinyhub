@@ -222,7 +222,7 @@ func TestSchedule_Ls_FormatsRows(t *testing.T) {
 	// The server returns the standard {items,total,...} list envelope.
 	setResp(200, `{"items":[
 		{"id":1,"name":"daily","cron_expr":"0 0 * * *","command":["Rscript","run.R"],"enabled":true,"timeout_seconds":3600,"overlap_policy":"skip","missed_policy":"skip"},
-		{"id":2,"name":"hourly","cron_expr":"0 * * * *","command":["python","go.py"],"enabled":false,"timeout_seconds":600,"overlap_policy":"queue","missed_policy":"run_once","deploy_trigger":"never","producer_repair_required":true}
+		{"id":2,"name":"hourly","cron_expr":"0 * * * *","command":["python","-c","print(\"a\")\nprint(\"b\")"],"enabled":false,"timeout_seconds":600,"overlap_policy":"queue","missed_policy":"run_once","deploy_trigger":"never","producer_repair_required":true}
 	],"total":2,"limit":0,"offset":0}`)
 
 	out, err := execCLI(t, "schedule", "ls", "demo", "-o", "table")
@@ -237,6 +237,11 @@ func TestSchedule_Ls_FormatsRows(t *testing.T) {
 	}
 	if !strings.Contains(out, "DATA") || !strings.Contains(out, "repair") {
 		t.Errorf("expected producer repair state to be visible, got:\n%s", out)
+	}
+	for _, command := range []string{"Rscript run.R", `python -c 'print("a")\nprint("b")'`} {
+		if !strings.Contains(out, command+"\n") {
+			t.Errorf("COMMAND column does not show %s, got:\n%s", command, out)
+		}
 	}
 }
 
@@ -272,25 +277,54 @@ func TestSchedule_Rm_ResolvesNameToID(t *testing.T) {
 	}
 }
 
-// TestSchedule_Add_IfNotExists_409ExitsZero verifies that when the server returns
-// 409 Conflict and --if-not-exists is set, the CLI exits 0 with no output.
-func TestSchedule_Add_IfNotExists_409ExitsZero(t *testing.T) {
-	_, _, setResp := setupCLITest(t)
-	setResp(409, `{"error":"schedule with that name already exists for this app"}`)
+// addIfNotExists runs `schedule add --if-not-exists` against a server that
+// refuses the create with a 409 and lists the given schedules.
+func addIfNotExists(t *testing.T, schedules string) (stdout, stderr string, err error) {
+	t.Helper()
+	setupCLITestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"error":"schedule with that name already exists for this app"}`)
+			return
+		}
+		fmt.Fprint(w, schedules)
+	})
+	return execCLISplit(t, "schedule", "add", "demo", "--name", "fetch", "--cron", "0 * * * *", "--cmd", "python run.py", "--if-not-exists")
+}
 
-	var outBuf, errBuf bytes.Buffer
-	cmd := newScheduleCmd()
-	cmd.SetOut(&outBuf)
-	cmd.SetErr(&errBuf)
-	cmd.SetArgs([]string{"add", "demo", "--name", "fetch", "--cron", "0 * * * *", "--cmd", "python run.py", "--if-not-exists"})
-	if err := cmd.Execute(); err != nil {
+// TestSchedule_Add_IfNotExists_409ExitsZero verifies that when the server returns
+// 409 Conflict for a schedule that exists and --if-not-exists is set, the CLI
+// exits 0 with no output.
+func TestSchedule_Add_IfNotExists_409ExitsZero(t *testing.T) {
+	out, errOut, err := addIfNotExists(t, `{"items":[{"id":1,"name":"other","retired":true},{"id":2,"name":"fetch","enabled":true}],"total":2}`)
+	if err != nil {
 		t.Fatalf("expected nil error with --if-not-exists on 409, got: %v", err)
 	}
-	if out := outBuf.String(); out != "" {
-		t.Errorf("expected no stdout with --if-not-exists on 409, got: %q", out)
+	if out != "" || errOut != "" {
+		t.Errorf("expected no output with --if-not-exists on 409, got: %q and %q", out, errOut)
 	}
-	if errOut := errBuf.String(); errOut != "" {
-		t.Errorf("expected no stderr with --if-not-exists on 409, got: %q", errOut)
+}
+
+// A retired schedule keeps its name but never runs, so finding one is not the
+// outcome --if-not-exists asks for.
+func TestSchedule_Add_IfNotExists_RetiredScheduleIsAnError(t *testing.T) {
+	_, _, err := addIfNotExists(t, `{"items":[{"id":2,"name":"fetch","enabled":false,"managed_by":"bundle","retired":true}],"total":1}`)
+	if err == nil {
+		t.Fatal("reports success although the only schedule with that name never runs")
+	}
+	if kind, code := classify(err); kind != KindConflict || code != 5 {
+		t.Errorf("classified as %s, exit %d, want a conflict with exit 5", kind, code)
+	}
+	if !strings.Contains(err.Error(), "retired") {
+		t.Errorf("error does not say that the schedule is retired: %v", err)
+	}
+}
+
+// A refusal that no existing schedule explains stays the server's own error.
+func TestSchedule_Add_IfNotExists_OtherConflictIsReported(t *testing.T) {
+	_, _, err := addIfNotExists(t, `{"items":[],"total":0}`)
+	if err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("error = %v, want the server's 409", err)
 	}
 }
 
@@ -1069,5 +1103,13 @@ func TestShareCmd_RegisteredWithRoot(t *testing.T) {
 	}
 	if !found {
 		t.Error("expected 'share' command to be registered with root")
+	}
+}
+
+func TestScheduleCommandLineShowsControlCharacters(t *testing.T) {
+	got := scheduleCommandLine([]any{"echo", "a\nb", "\x1b[2K\r\x07\u009b\u202e", "é 日"})
+	want := `echo 'a\nb' '\x1b[2K\r\a\u009b\u202e' 'é 日'`
+	if got != want {
+		t.Errorf("command line = %s, want %s", got, want)
 	}
 }

@@ -85,6 +85,8 @@ history. The schedule API reports `managed_by: "bundle"` and `retired: true`;
 `schedule ls` labels them `retired`. They cannot be enabled, edited, or manually
 run until the same name is declared again in the manifest. Redeclaring it
 revives its existing ID and history. Explicit deletion still removes history.
+A retired schedule keeps its name, so `schedule add` with that name fails, also
+with `--if-not-exists`: declare it again, or delete it first.
 Failed deployment recovery and rollback restore the saved declaration state.
 
 Schedules created through the API or CLI have `managed_by: "manual"` and are

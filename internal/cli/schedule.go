@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	neturl "net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mattn/go-shellwords"
 	"github.com/spf13/cobra"
@@ -326,15 +328,35 @@ func newScheduleLsCmd() *cobra.Command {
 					activation = strOrDash(latest["status"])
 				}
 				dataState := scheduleDataState(item)
-				cmdParts, _ := item["command"].([]string)
 				t.row(dimTxt(item["id"]), txt(item["name"]), txt(item["cron_expr"]),
 					enabled, txt(action), statusTxt(activation), dataState, statusTxt(strOrDash(item["last_run_status"])),
-					age, stale, txt(strings.Join(cmdParts, " ")))
+					age, stale, txt(scheduleCommandLine(item["command"])))
 			}
 			t.render(w)
 		})
 	}
 	return lsCmd
+}
+
+// scheduleCommandLine renders a schedule's argument list as one line of text,
+// quoted so that the arguments can be told apart. Characters that a terminal
+// would act on instead of showing are written as escapes.
+func scheduleCommandLine(command any) string {
+	args, _ := command.([]any)
+	words := make([]string, len(args))
+	for i, arg := range args {
+		words[i] = shellQuote(fmt.Sprint(arg))
+	}
+	var line strings.Builder
+	for _, r := range strings.Join(words, " ") {
+		if unicode.IsPrint(r) {
+			line.WriteRune(r)
+			continue
+		}
+		escaped := strconv.QuoteRuneToASCII(r)
+		line.WriteString(escaped[1 : len(escaped)-1])
+	}
+	return line.String()
 }
 
 func newScheduleAddCmd() *cobra.Command {
@@ -371,7 +393,7 @@ func newScheduleAddCmd() *cobra.Command {
 	addCmd.Flags().StringVar(&flags.overlap, "overlap", "skip", "Overlap policy: skip|queue|concurrent")
 	addCmd.Flags().StringVar(&flags.missed, "missed", "skip", "Missed-run policy: skip|run_once")
 	addCmd.Flags().BoolVar(&flags.disabled, "disabled", false, "Create the schedule in disabled state")
-	addCmd.Flags().BoolVar(&flags.ifNotExists, "if-not-exists", false, "Exit silently if a same-named schedule already exists")
+	addCmd.Flags().BoolVar(&flags.ifNotExists, "if-not-exists", false, "Exit silently if a same-named schedule already exists; a retired one never runs and is an error")
 	addCmd.Flags().StringVar(&flags.timezone, "timezone", "", "IANA timezone for this schedule (e.g. Europe/Amsterdam); empty inherits server default")
 	addCmd.Flags().StringVar(&flags.deployTrigger, "deploy-trigger", "never", "Run on deploy: never|first_deploy|bundle_change")
 	addCmd.Flags().BoolVar(&flags.follow, "follow", false, "Stream a deploy-triggered run's logs until it finishes")
@@ -466,8 +488,20 @@ func newScheduleAddCmd() *cobra.Command {
 		}
 		defer resp.Body.Close()
 		out, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == 409 && flags.ifNotExists {
-			return nil
+		if resp.StatusCode == http.StatusConflict && flags.ifNotExists {
+			schedules, err := listSchedules(cfg, slug)
+			if err != nil {
+				return fmt.Errorf("check the existing schedule %q: %w", flags.name, err)
+			}
+			for _, existing := range schedules {
+				if existing.Name != flags.name {
+					continue
+				}
+				if existing.Retired {
+					return retiredScheduleErr(slug, flags.name)
+				}
+				return nil
+			}
 		}
 		if resp.StatusCode >= 400 {
 			return httpError(cfg.Token, "create schedule", resp, out)
@@ -547,6 +581,17 @@ func newScheduleAddCmd() *cobra.Command {
 		return nil
 	}
 	return addCmd
+}
+
+// retiredScheduleErr reports that the only schedule called name is retired. It
+// keeps the name and its history but never runs, and only a deploy that
+// declares the name again can revive it.
+func retiredScheduleErr(slug, name string) error {
+	return &ExitCodeError{Code: 5, Kind: KindConflict, Err: &hintedMsgError{
+		msg: fmt.Sprintf("schedule %q of app %q exists but is retired: it never runs, and nothing was created", name, slug),
+		hint: fmt.Sprintf("declare %q in shinyhub.toml and deploy to revive it with its run history, or run `shinyhub schedule rm %s %s` to delete it and its history and then add it again",
+			name, slug, shellQuote(name)),
+	}}
 }
 
 func newScheduleUpdateCmd() *cobra.Command {
