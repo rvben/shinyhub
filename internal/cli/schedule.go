@@ -417,6 +417,15 @@ func newScheduleAddCmd() *cobra.Command {
 			return err
 		}
 
+		minRollSeconds, err := wholeSeconds("--min-roll-interval", flags.minRollInterval)
+		if err != nil {
+			return err
+		}
+		maxDeferSeconds, err := wholeSeconds("--max-defer-age", flags.maxDeferAge)
+		if err != nil {
+			return err
+		}
+
 		cfg, err := loadConfig()
 		if err != nil {
 			return err
@@ -458,9 +467,9 @@ func newScheduleAddCmd() *cobra.Command {
 			"timezone":                  flags.timezone,
 			"deploy_trigger":            flags.deployTrigger,
 			"on_success":                flags.onSuccess,
-			"min_roll_interval_seconds": int(flags.minRollInterval / time.Second),
+			"min_roll_interval_seconds": minRollSeconds,
 			"roll_fallback":             flags.rollFallback,
-			"max_defer_age_seconds":     int(flags.maxDeferAge / time.Second),
+			"max_defer_age_seconds":     maxDeferSeconds,
 		}
 		// Sent only when asked for, so the command keeps working against a
 		// server that predates the field.
@@ -583,6 +592,17 @@ func newScheduleAddCmd() *cobra.Command {
 	return addCmd
 }
 
+// wholeSeconds converts a duration flag to the whole seconds the server stores.
+// A fraction would be dropped, and less than a second would become 0, which
+// turns the setting off.
+func wholeSeconds(flag string, d time.Duration) (int64, error) {
+	if d%time.Second != 0 {
+		return 0, validationErr(fmt.Sprintf("%s %s is not a whole number of seconds", flag, d),
+			"use a value such as 30s, 15m or 1h")
+	}
+	return int64(d / time.Second), nil
+}
+
 // retiredScheduleErr reports that the only schedule called name is retired. It
 // keeps the name and its history but never runs, and only a deploy that
 // declares the name again can revive it.
@@ -701,13 +721,21 @@ Timezone is tri-state:
 			}
 		}
 		if changed("min-roll-interval") {
-			payload["min_roll_interval_seconds"] = int(flags.minRollInterval / time.Second)
+			seconds, err := wholeSeconds("--min-roll-interval", flags.minRollInterval)
+			if err != nil {
+				return err
+			}
+			payload["min_roll_interval_seconds"] = seconds
 		}
 		if changed("roll-fallback") {
 			payload["roll_fallback"] = flags.rollFallback
 		}
 		if changed("max-defer-age") {
-			payload["max_defer_age_seconds"] = int(flags.maxDeferAge / time.Second)
+			seconds, err := wholeSeconds("--max-defer-age", flags.maxDeferAge)
+			if err != nil {
+				return err
+			}
+			payload["max_defer_age_seconds"] = seconds
 		}
 		if changed("on-failure") {
 			payload["on_failure"] = flags.onFailure
@@ -1103,13 +1131,16 @@ func newScheduleLogsCmd() *cobra.Command {
 				return fmt.Errorf("fetch runs: %w", err)
 			}
 			defer runsResp.Body.Close()
+			runsBody, _ := io.ReadAll(runsResp.Body)
+			if runsResp.StatusCode >= 400 {
+				return httpError(cfg.Token, "fetch runs", runsResp, runsBody)
+			}
 
 			// The server returns the standard {items,...} list envelope; tolerate a
 			// bare array for resilience across versions.
 			type runIDItem struct {
 				ID int64 `json:"id"`
 			}
-			runsBody, _ := io.ReadAll(runsResp.Body)
 			var runsEnv struct {
 				Items []runIDItem `json:"items"`
 			}

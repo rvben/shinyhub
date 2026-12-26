@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1111,5 +1112,62 @@ func TestScheduleCommandLineShowsControlCharacters(t *testing.T) {
 	want := `echo 'a\nb' '\x1b[2K\r\a\u009b\u202e' 'é 日'`
 	if got != want {
 		t.Errorf("command line = %s, want %s", got, want)
+	}
+}
+
+// The server stores whole seconds and reads 0 as "off", so a fraction must not
+// be dropped on the way.
+func TestScheduleDurationsMustBeWholeSeconds(t *testing.T) {
+	for _, flag := range []string{"--min-roll-interval", "--max-defer-age"} {
+		for _, command := range [][]string{
+			{"schedule", "add", "demo", "--name", "fetch", "--cron", "0 * * * *", "--cmd", "python run.py", "--on-success", "roll"},
+			{"schedule", "update", "demo", "fetch"},
+		} {
+			for _, value := range []string{"500ms", "1500ms"} {
+				_, reqs, _ := setupCLITest(t)
+				_, err := execCLI(t, append(slices.Clone(command), flag, value)...)
+				if err == nil || !strings.Contains(err.Error(), flag) {
+					t.Errorf("%s %s %s: error = %v, want one that names the flag", command[1], flag, value, err)
+				}
+				if len(*reqs) != 0 {
+					t.Errorf("%s %s %s: %d requests sent, want none", command[1], flag, value, len(*reqs))
+				}
+			}
+		}
+	}
+}
+
+func TestScheduleAddSendsDurationsInSeconds(t *testing.T) {
+	_, reqs, setResp := setupCLITest(t)
+	setResp(http.StatusCreated, `{"id":1,"name":"fetch"}`)
+	_, err := execCLI(t, "schedule", "add", "demo", "--name", "fetch", "--cron", "0 * * * *", "--cmd", "python run.py",
+		"--on-success", "roll", "--min-roll-interval", "1s", "--max-defer-age", "90m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal((*reqs)[0].Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["min_roll_interval_seconds"] != 1.0 || body["max_defer_age_seconds"] != 5400.0 {
+		t.Fatalf("sent %v and %v seconds, want 1 and 5400", body["min_roll_interval_seconds"], body["max_defer_age_seconds"])
+	}
+}
+
+// `schedule logs` looks up the latest run first. When that request is refused,
+// its reason is the error, not a missing or undecodable run list.
+func TestScheduleLogsReportsWhyTheRunsAreUnavailable(t *testing.T) {
+	scheduleTestServer(t, map[string]http.HandlerFunc{
+		"GET /api/apps/demo/schedules": func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"items":[{"id":7,"name":"job"}]}`)
+		},
+		"GET /api/apps/demo/schedules/7/runs": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":"manager role required"}`)
+		},
+	})
+	_, err := execCLI(t, "schedule", "logs", "demo", "job")
+	if err == nil || !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "manager role required") {
+		t.Fatalf("error = %v, want the server's 403 and its reason", err)
 	}
 }
