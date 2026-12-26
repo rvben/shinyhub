@@ -47,6 +47,17 @@ type cmdAnnotation struct {
 
 func boolp(b bool) *bool { return &b }
 
+// unmountFields is what the two commands that end a shared-data mount report.
+var unmountFields = []fieldSpec{
+	{Name: "status", Type: "string", Desc: "unmounted"},
+	{Name: "slug", Type: "string", Desc: "app that had the mount"},
+	{Name: "source_slug", Type: "string", Desc: "app whose data it was"},
+	{Name: "unmounted", Type: "boolean"},
+	{Name: "restarted", Type: "boolean", Desc: "app that had the mount was restarted"},
+	{Name: "app_status", Type: "string", Nullable: true, Desc: "its status afterwards; present when it was running"},
+	{Name: "restart_error", Type: "string", Nullable: true, Desc: "why it is stopped; present when the restart failed"},
+}
+
 var ro = boolp(false) // read-only
 var mut = boolp(true) // mutating
 
@@ -926,16 +937,23 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "limit", Type: "integer"},
 		{Name: "offset", Type: "integer"},
 	}},
+	"share consumers": {Mutating: ro, OutputFields: []fieldSpec{
+		{Name: "consumer_slug", Type: "string"},
+		{Name: "consumer_id", Type: "integer"},
+		{Name: "created_at", Type: "string", Desc: "when the mount was made"},
+	}, EnvelopeFields: []fieldSpec{
+		{Name: "items", Type: "array"},
+		{Name: "total", Type: "integer"},
+		{Name: "limit", Type: "integer"},
+		{Name: "offset", Type: "integer"},
+	}},
 	"share add": {Mutating: mut, OutputFields: []fieldSpec{
 		{Name: "status", Type: "string", Desc: "mounted"},
 		{Name: "slug", Type: "string"},
 		{Name: "source_slug", Type: "string"},
 	}},
-	"share rm": {Mutating: mut, OutputFields: []fieldSpec{
-		{Name: "status", Type: "string", Desc: "unmounted"},
-		{Name: "slug", Type: "string"},
-		{Name: "source_slug", Type: "string"},
-	}},
+	"share rm":     {Mutating: mut, OutputFields: unmountFields},
+	"share revoke": {Mutating: mut, OutputFields: unmountFields},
 
 	// ── projects ──────────────────────────────────────────────────────────────
 	"projects": {Mutating: ro},

@@ -26,12 +26,15 @@ class FakeXHR {
   abort() { this.aborted = true; this.onabort?.(); }
   complete(status, body) { this.status = status; this.responseText = JSON.stringify(body); this.onload?.(); }
 }
-function harness(t, {api, canManage = true, app = {slug: 'forecast app'}, runtimeMode = 'native', confirm = () => true} = {}) {
+// The list of consumers has its own request, answered by `consumers`, so the
+// other tests count only the files and mounts they are about.
+function harness(t, {api, consumers = async () => response({items: []}), canManage = true, app = {slug: 'forecast app'}, runtimeMode = 'native', confirm = () => true} = {}) {
   const dom = new JSDOM('<button id="outside">Outside</button><main id="panel"></main>', {url: 'https://example.test/'});
   const panel = dom.window.document.querySelector('main');
-  const calls = [], uploads = [];
+  const calls = [], uploads = [], consumerCalls = [];
   let unauthorized = 0;
   const fetcher = (url, options = {}) => {
+    if (url.includes('/shared-data/consumers')) { consumerCalls.push({url, options}); return consumers(url, options); }
     calls.push({url, options});
     return api ? api(url, options, calls) : Promise.resolve(response(url.endsWith('/shared-data') ? {items: []} : envelope()));
   };
@@ -46,7 +49,7 @@ function harness(t, {api, canManage = true, app = {slug: 'forecast app'}, runtim
     el('data-file-input').dispatchEvent(new dom.window.Event('change', {bubbles: true}));
     return selected;
   };
-  return {dom, panel, el, calls, uploads, dispose, submit, input, choose, unauthorized: () => unauthorized};
+  return {dom, panel, el, calls, consumerCalls, uploads, dispose, submit, input, choose, unauthorized: () => unauthorized};
 }
 
 test('manager rows expose encoded downloads and deletion while storage separates data from the whole app', async t => {
@@ -75,6 +78,41 @@ test('metadata readers see filenames and mounts without download or write contro
   assert.equal(h.el('data-file-size').textContent, 'Unavailable');
   assert.equal(h.el('data-app-storage').textContent, 'Unavailable');
   assert.equal(h.panel.querySelector('private,warehouse'), null);
+});
+
+test('managers see which apps use the data and can stop one of them', async t => {
+  let items = [{consumer_slug: '<report>', consumer_id: 7}], asked = '';
+  const h = harness(t, {confirm: message => { asked = message; return true; }, consumers: async (url, options) => {
+    if (options.method !== 'DELETE') return response({items});
+    items = []; return response({unmounted: true, restarted: false, app_status: 'stopped', restart_error: 'the managers of <report> can see why'});
+  }});
+  await settle();
+  assert.equal(h.el('data-consumers').hidden, false);
+  assert.equal(h.el('data-consumer-list').querySelector('strong').textContent, '<report>');
+  h.el('data-consumer-list').querySelector('button').click(); await settle();
+  assert.match(asked, /<report>.*restart/);
+  const [, removal] = h.consumerCalls;
+  assert.equal(removal.url, '/api/apps/forecast%20app/shared-data/consumers/%3Creport%3E?restart=true');
+  assert.equal(removal.options.method, 'DELETE');
+  assert.equal(h.el('data-consumer-list').children.length, 0);
+  assert.match(h.el('data-consumer-status').textContent, /Stopped sharing with <report>.*is stopped: the managers/);
+});
+
+test('a failed list of consumers is not shown as nobody using the data', async t => {
+  let broken = true;
+  const h = harness(t, {consumers: async () => broken ? response({error: 'Temporarily unavailable'}, 503) : response({items: []})});
+  await settle();
+  assert.match(h.el('data-consumer-error').textContent, /Temporarily unavailable/);
+  assert.doesNotMatch(h.el('data-consumer-status').textContent, /No other app/);
+  broken = false; h.el('data-consumer-retry').click(); await settle();
+  assert.equal(h.el('data-consumer-error').hidden, true);
+  assert.equal(h.el('data-consumer-status').textContent, 'No other app uses this data.');
+});
+
+test('people who do not manage the app are not shown, and do not ask, who uses its data', async t => {
+  const h = harness(t, {canManage: false}); await settle();
+  assert.equal(h.el('data-consumers').hidden, true);
+  assert.equal(h.consumerCalls.length, 0);
 });
 
 test('pagination bounds mounted rows and filtering searches the entire loaded list', async t => {

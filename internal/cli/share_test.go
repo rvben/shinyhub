@@ -219,3 +219,48 @@ func TestShareRmDoesNotClaimSuccessWithoutReceipt(t *testing.T) {
 		t.Fatalf("false success: %s", out.String())
 	}
 }
+
+// share revoke addresses the app that owns the data, and its receipt names the
+// two apps the way share rm does.
+func TestShareRevokeEndsAConsumersMount(t *testing.T) {
+	_, reqs, setResp := setupCLITest(t)
+	setResp(200, `{"unmounted":true,"restarted":true,"app_status":"running"}`)
+	cmd := newShareCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"revoke", "warehouse", "forecast", "--restart"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*reqs) != 1 {
+		t.Fatalf("requests: %+v", *reqs)
+	}
+	if r := (*reqs)[0]; r.Method != "DELETE" || r.Path != "/api/apps/warehouse/shared-data/consumers/forecast" || r.Query != "restart=true" {
+		t.Errorf("request = %s %s?%s", r.Method, r.Path, r.Query)
+	}
+	var receipt map[string]any
+	if err := json.Unmarshal(out.Bytes(), &receipt); err != nil {
+		t.Fatalf("receipt: %v in %s", err, out.String())
+	}
+	if receipt["slug"] != "forecast" || receipt["source_slug"] != "warehouse" || receipt["restarted"] != true {
+		t.Errorf("receipt = %v", receipt)
+	}
+}
+
+func TestShareConsumersListsAppsThatMountTheData(t *testing.T) {
+	_, reqs, setResp := setupCLITest(t)
+	setResp(200, `{"items":[{"consumer_slug":"forecast","consumer_id":7,"created_at":"2026-01-02T03:04:05Z"}],"total":1,"limit":0,"offset":0}`)
+	cmd := newShareCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"consumers", "warehouse"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*reqs) != 1 || (*reqs)[0].Method != "GET" || (*reqs)[0].Path != "/api/apps/warehouse/shared-data/consumers" {
+		t.Fatalf("requests: %+v", *reqs)
+	}
+	if !strings.Contains(out.String(), "forecast") {
+		t.Errorf("output = %s", out.String())
+	}
+}

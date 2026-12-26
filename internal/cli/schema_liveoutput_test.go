@@ -87,6 +87,7 @@ func TestSchema_OutputFieldsAgainstLiveServer(t *testing.T) {
 		{"schedule runs", []string{"schedule", "runs", "demo", "nightly"}, "items"},
 		{"schedule status", []string{"schedule", "status", "demo"}, "items"},
 		{"share ls", []string{"share", "ls", "demo"}, "items"},
+		{"share consumers", []string{"share", "consumers", "srcapp"}, "items"},
 		{"users list", []string{"users", "list"}, "items"},
 		{"fleet status", []string{"fleet", "status"}, "items"},
 		{"top", []string{"top"}, "items"},
@@ -300,7 +301,7 @@ func seedContractFixtures(t *testing.T, store *db.Store, cfg *config.Config, dat
 	mustNoErr(t, "grant member", store.GrantAppAccessWithRole("demo", bob.ID, "viewer"))
 	mustNoErr(t, "grant group", store.GrantAppGroupAccess("demo", "eng", "viewer", "manual"))
 
-	// A share mount (share ls): srcapp -> demo.
+	// A share mount (share ls, share consumers): srcapp -> demo.
 	mustNoErr(t, "grant shared data", store.GrantSharedData(demo.ID, src.ID))
 
 	// A schedule named "nightly" + one run (schedule ls / runs / status).

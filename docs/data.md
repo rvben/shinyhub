@@ -85,6 +85,11 @@ business intent (`q4-revenue.parquet`) and are kept off the public surface even
 when the app itself is public. An explicit viewer-member can therefore see that
 `q4-revenue.parquet` exists and how big it is, but cannot read what is in it.
 
+Mounting an app's data into another app requires managing both, since the code of
+the second app can then read every file. Managers of the source app can list and
+end those mounts; see
+[sharing data between apps](schedules.md#sharing-data-between-apps).
+
 Downloads are recorded in the audit log as `data.pull`. It is the only data
 action that changes nothing and is audited anyway, because the trail is there to
 answer who saw an app's data, not only who altered it.

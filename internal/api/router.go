@@ -1260,6 +1260,8 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/api/apps/{slug}/shared-data", s.handleListSharedData)
 		r.With(s.authorizeAfterBody).Post("/api/apps/{slug}/shared-data", s.handleGrantSharedData)
 		r.Delete("/api/apps/{slug}/shared-data/{source_slug}", s.handleRevokeSharedData)
+		r.Get("/api/apps/{slug}/shared-data/consumers", s.handleListSharedDataConsumers)
+		r.Delete("/api/apps/{slug}/shared-data/consumers/{consumer_slug}", s.handleRevokeSharedDataConsumer)
 
 		r.With(rateLimitByUser(s.tokenLimiter), s.callerAfterBody).Post("/api/tokens", s.handleCreateToken)
 		r.With(rateLimitByUser(s.tokenLimiter), s.callerAfterBody).Post("/api/auth/cli-connect/approve", s.handleApproveCLIConnect)

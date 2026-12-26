@@ -361,6 +361,14 @@
       "path": "/api/apps/{slug}/shared-data"
     },
     {
+      "method": "GET",
+      "path": "/api/apps/{slug}/shared-data/consumers"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/apps/{slug}/shared-data/consumers/{consumer_slug}"
+    },
+    {
       "method": "DELETE",
       "path": "/api/apps/{slug}/shared-data/{source_slug}"
     },

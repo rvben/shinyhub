@@ -1343,6 +1343,13 @@ type SharedDataMount struct {
 	CreatedAt   time.Time
 }
 
+// SharedDataConsumer is an app that mounts another app's data.
+type SharedDataConsumer struct {
+	AppID     int64
+	Slug      string
+	CreatedAt time.Time
+}
+
 // Shared-data grant errors. These are typed so the API layer can map them to
 // precise status codes (400/409) instead of leaking a raw 500.
 var (
@@ -1477,6 +1484,29 @@ func (s *Store) ListSharedDataSources(consumerAppID int64) ([]*SharedDataMount, 
 			return nil, err
 		}
 		out = append(out, &m)
+	}
+	return out, rows.Err()
+}
+
+// ListSharedDataConsumers returns the mounts other apps have of sourceAppID's
+// data, by the slug of the app that reads it.
+func (s *Store) ListSharedDataConsumers(sourceAppID int64) ([]*SharedDataConsumer, error) {
+	rows, err := s.db.Query(`
+		SELECT sd.app_id, a.slug, sd.created_at
+		FROM app_shared_data sd
+		JOIN apps a ON a.id = sd.app_id
+		WHERE sd.source_app_id = ? ORDER BY a.slug`, sourceAppID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*SharedDataConsumer{}
+	for rows.Next() {
+		var c SharedDataConsumer
+		if err := rows.Scan(&c.AppID, &c.Slug, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &c)
 	}
 	return out, rows.Err()
 }

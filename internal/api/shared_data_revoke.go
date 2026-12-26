@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/rvben/shinyhub/internal/auth"
@@ -73,8 +74,116 @@ func (s *Server) handleRevokeSharedData(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if err := s.guardActivationLifecycle(app.ID, "unmount shared data "+app.Slug); err != nil {
+	s.unmountSharedData(w, r, app, src, true)
+}
+
+// GET /api/apps/{slug}/shared-data/consumers lists the apps that mount this
+// app's data. Its managers decide who reads that data, so they see every
+// consumer, also one they have no access to themselves. Only the allowlist of a
+// scoped credential narrows that.
+func (s *Server) handleListSharedDataConsumers(w http.ResponseWriter, r *http.Request) {
+	src, ok := s.requireManageApp(w, r, chi.URLParam(r, "slug"))
+	if !ok {
+		return
+	}
+	consumers, err := s.store.ListSharedDataConsumers(src.ID)
+	if err != nil {
+		writeInternal(w, r, "internal server error", err)
+		return
+	}
+	out := make([]sharedDataConsumerDTO, 0, len(consumers))
+	u := auth.UserFromContext(r.Context())
+	for _, c := range consumers {
+		if !u.AppInScope(c.Slug) {
+			continue
+		}
+		out = append(out, sharedDataConsumerDTO{ConsumerSlug: c.Slug, ConsumerID: c.AppID, CreatedAt: c.CreatedAt.UTC()})
+	}
+	limit, offset := parsePagination(r)
+	writeList(w, out, limit, offset, nil)
+}
+
+type sharedDataConsumerDTO struct {
+	ConsumerSlug string    `json:"consumer_slug"`
+	ConsumerID   int64     `json:"consumer_id"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// DELETE /api/apps/{slug}/shared-data/consumers/{consumer_slug}?restart=true
+// is handleRevokeSharedData for a manager of the app whose data is mounted. The
+// mount itself is what gives them a say over the consumer, so nothing happens
+// to an app that does not have one.
+func (s *Server) handleRevokeSharedDataConsumer(w http.ResponseWriter, r *http.Request) {
+	src, ok := s.requireManageApp(w, r, chi.URLParam(r, "slug"))
+	if !ok {
+		return
+	}
+	consumerSlug := chi.URLParam(r, "consumer_slug")
+	consumer, ok := s.sharedDataConsumer(w, r, src.ID, consumerSlug)
+	if !ok {
+		return
+	}
+	release, err := s.acquireAppOperation(consumer.Slug, false)
+	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	defer release()
+	src, ok = s.rereadAuthorizedApp(w, r, src.Slug, src.ID)
+	if !ok {
+		return
+	}
+	consumer, ok = s.sharedDataConsumer(w, r, src.ID, consumerSlug)
+	if !ok {
+		return
+	}
+	manages, err := s.managesApp(auth.UserFromContext(r.Context()), consumer)
+	if err != nil {
+		writeInternal(w, r, "internal server error", err)
+		return
+	}
+	s.unmountSharedData(w, r, consumer, src, manages)
+}
+
+// sharedDataConsumer returns the app named slug when it mounts the data of
+// sourceID and is within the caller's app scope, and answers 404 otherwise.
+func (s *Server) sharedDataConsumer(w http.ResponseWriter, r *http.Request, sourceID int64, slug string) (*db.App, bool) {
+	consumers, err := s.store.ListSharedDataConsumers(sourceID)
+	if err != nil {
+		writeInternal(w, r, "internal server error", err)
+		return nil, false
+	}
+	for _, c := range consumers {
+		if c.Slug != slug || !auth.UserFromContext(r.Context()).AppInScope(slug) {
+			continue
+		}
+		app, err := s.store.GetAppByID(c.AppID)
+		if errors.Is(err, db.ErrNotFound) || err == nil && app.Slug != slug {
+			break
+		}
+		if err != nil {
+			writeInternal(w, r, "internal server error", err)
+			return nil, false
+		}
+		return app, true
+	}
+	writeError(w, http.StatusNotFound, "no app named "+slug+" mounts this data")
+	return nil, false
+}
+
+// unmountSharedData removes app's mount of src and answers the request. The
+// caller holds app's operation lock and is authorized. Details of what went
+// wrong inside app are for the people who manage it, which detailed says the
+// caller does.
+func (s *Server) unmountSharedData(w http.ResponseWriter, r *http.Request, app, src *db.App, detailed bool) {
+	reason := func(err error) string {
+		if detailed {
+			return err.Error()
+		}
+		return "the managers of " + app.Slug + " can see why"
+	}
+	if err := s.guardActivationLifecycle(app.ID, "unmount shared data "+app.Slug); err != nil {
+		writeError(w, http.StatusConflict, "unmount not applied: "+reason(err))
 		return
 	}
 	releaseRuns, err := s.pauseSharedDataRuns(app.ID)
@@ -94,11 +203,11 @@ func (s *Server) handleRevokeSharedData(w http.ResponseWriter, r *http.Request) 
 	// identities. No grant or link changes if a runtime cannot confirm shutdown.
 	if s.manager != nil {
 		if err := s.verifySharedDataConsumerOwnership(app.ID, app.Slug); err != nil {
-			writeError(w, http.StatusConflict, "unmount not applied: "+err.Error())
+			writeError(w, http.StatusConflict, "unmount not applied: "+reason(err))
 			return
 		}
 		if err := s.confirmAppConsumersStopped(app); err != nil {
-			writeError(w, http.StatusConflict, "unmount not applied: app processes could not be confirmed stopped: "+err.Error())
+			writeError(w, http.StatusConflict, "unmount not applied: app processes could not be confirmed stopped: "+reason(err))
 			return
 		}
 	} else {
@@ -147,7 +256,7 @@ func (s *Server) handleRevokeSharedData(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if s.cfg.Storage.AppDataDir != "" {
-		if err := process.RemoveSharedMountLink(filepath.Join(s.cfg.Storage.AppDataDir, app.Slug), sourceSlug); err != nil {
+		if err := process.RemoveSharedMountLink(filepath.Join(s.cfg.Storage.AppDataDir, app.Slug), src.Slug); err != nil {
 			writeInternal(w, r, "app stopped, but the shared mount link could not be removed; unmount not applied", err)
 			return
 		}
@@ -169,7 +278,7 @@ func (s *Server) handleRevokeSharedData(w http.ResponseWriter, r *http.Request) 
 			result["app_status"] = "stopped"
 			message := "app could not be restarted; start it when ready"
 			if restartErr != nil {
-				message = restartErr.Error()
+				message = reason(restartErr)
 			}
 			result["restart_error"] = message
 		}

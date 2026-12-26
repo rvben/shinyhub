@@ -1502,18 +1502,26 @@ func (s *Server) handleGrantSharedData(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "source app not found")
 		return
 	}
-	// The caller must have explicit access to the source app. Public or
-	// shared visibility is not enough — granting a read-only mount of
-	// another app's data dir into your own would otherwise let anyone with
-	// developer access to any public app exfiltrate that app's data over a
-	// schedule run they fully control. See A.2 in v0.2.2 audit.
-	ok, err = s.hasExplicitAccess(user, src)
+	// A mount hands every file of the source app to code the caller controls,
+	// and outlasts the caller's own access. So it takes the right that reading
+	// those files takes, which is managing the source app. Somebody who may not
+	// even see that app learns nothing about it here.
+	visible, err := s.canViewApp(user, src)
 	if err != nil {
 		writeInternal(w, r, "internal server error", err)
 		return
 	}
-	if !ok {
-		writeError(w, http.StatusForbidden, "forbidden")
+	if !visible {
+		writeError(w, http.StatusNotFound, "source app not found")
+		return
+	}
+	manages, err := s.managesApp(user, src)
+	if err != nil {
+		writeInternal(w, r, "internal server error", err)
+		return
+	}
+	if !manages {
+		writeError(w, http.StatusForbidden, "mounting the data of "+src.Slug+" requires managing that app; ask one of its managers")
 		return
 	}
 	releaseRuns, runErr := s.pauseSharedDataRuns(app.ID)

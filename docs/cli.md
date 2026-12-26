@@ -372,6 +372,21 @@ fixture as the historical contract. CI fails if the implementation and the
 declared fixture diverge.
 
 
+## See and end uses of an app's data
+
+Mounting an app's data into another takes managing both apps, because everyone
+who can change the second app can then read those files. A mount stays when the
+person who made it loses access, so the managers of the source app can list the
+apps that use its data and end a mount, also of an app they do not manage:
+
+```bash
+shinyhub share consumers warehouse
+shinyhub share revoke warehouse forecast --restart
+```
+
+`share revoke <source> <consumer>` removes the same mount as
+`share rm <consumer> <source>`, under the rules below.
+
 ## Remove shared data safely
 
 Unmounting stops the app's existing processes before removing access to the

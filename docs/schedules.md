@@ -889,6 +889,11 @@ The consumer now sees `data/shared/fetch/` as a read-only directory inside
 its bundle (the same path in both runtimes - Docker enforces RO; native is
 RO by convention).
 
+This takes manager rights on both apps: whoever can change `report` can read
+everything in `fetch`'s data dir from then on. Managers of `fetch` see its
+consumers with `shinyhub share consumers fetch` or under **Used by** on its Data
+tab, and end a mount with `shinyhub share revoke fetch report`.
+
 ## Worked example: parquet warm + dashboard
 
 `fetch` (the producer):

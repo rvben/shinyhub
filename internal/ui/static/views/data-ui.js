@@ -25,8 +25,8 @@ export function createDataViewer({panel, app, api, canManage = false, onUnauthor
     const raw = doc.cookie.split(';').map(part => part.trim()).find(part => part.startsWith(`${name}=`));
     try { return raw ? decodeURIComponent(raw.slice(name.length + 1)) : ''; } catch { return ''; }
   });
-  let alive = true, files = [], mounts = [], loaded = false, mountLoaded = false, visible = 50, writable = canManage;
-  let filesRequest, mountsRequest, xhr, uploading = false;
+  let alive = true, files = [], mounts = [], consumers = [], loaded = false, mountLoaded = false, consumersLoaded = false, visible = 50, writable = canManage;
+  let filesRequest, mountsRequest, consumersRequest, xhr, uploading = false;
   const writes = new Set();
   const pendingMutations = new Set();
   panel.classList.add('data-surface');
@@ -49,8 +49,11 @@ export function createDataViewer({panel, app, api, canManage = false, onUnauthor
     <div class="data-list-footer"><span id="data-file-count" class="data-help" role="status"></span><button id="data-more" type="button" class="env-btn-secondary" hidden>Show 50 more</button></div>
     <section class="data-mounts" aria-labelledby="data-mounts-title"><div class="data-section-heading"><div><h3 id="data-mounts-title">Shared mounts</h3><p class="data-help">Use another app’s data at <code>data/shared/&lt;source-slug&gt;/</code>.</p></div><button type="button" id="data-mount-toggle" class="env-btn-secondary" aria-expanded="false" aria-controls="data-mount-form" ${canManage ? '' : 'hidden'}>Add mount</button></div>
       <p id="data-runtime-note" class="data-help"></p>
-      <form id="data-mount-form" class="data-form" hidden><label for="data-source-input">Source app slug</label><div class="data-mount-fields"><input id="data-source-input" type="text" required autocomplete="off" spellcheck="false" placeholder="e.g. warehouse" aria-describedby="data-source-help"><button id="data-mount-btn" class="btn-primary" type="submit">Add mount</button><button id="data-mount-cancel" class="env-btn-secondary" type="button">Close</button></div><p id="data-source-help" class="data-help">You need access to the source app. New mounts apply on the next app start; running apps are not restarted.</p><p id="data-mount-form-status" class="data-status" role="status" hidden></p></form>
+      <form id="data-mount-form" class="data-form" hidden><label for="data-source-input">Source app slug</label><div class="data-mount-fields"><input id="data-source-input" type="text" required autocomplete="off" spellcheck="false" placeholder="e.g. warehouse" aria-describedby="data-source-help"><button id="data-mount-btn" class="btn-primary" type="submit">Add mount</button><button id="data-mount-cancel" class="env-btn-secondary" type="button">Close</button></div><p id="data-source-help" class="data-help">You need to manage the source app, because its files become readable here. New mounts apply on the next app start; running apps are not restarted.</p><p id="data-mount-form-status" class="data-status" role="status" hidden></p></form>
       <div id="data-mount-error" class="data-feedback" hidden><p class="error" role="alert"></p><button type="button" id="data-mount-retry" class="env-btn-secondary">Retry mounts</button></div><p id="data-mount-status" class="data-help" role="status">Loading mounts…</p><ul id="shared-data-list" class="data-mount-list"></ul>
+    </section>
+    <section class="data-mounts" id="data-consumers" aria-labelledby="data-consumers-title" ${canManage ? '' : 'hidden'}><div class="data-section-heading"><div><h3 id="data-consumers-title">Used by</h3><p class="data-help">Apps that mount this app’s data and can read all of it.</p></div></div>
+      <div id="data-consumer-error" class="data-feedback" hidden><p class="error" role="alert"></p><button type="button" id="data-consumer-retry" class="env-btn-secondary">Retry</button></div><p id="data-consumer-status" class="data-help" role="status">Loading apps…</p><ul id="data-consumer-list" class="data-mount-list"></ul>
     </section>`;
   const el = id => panel.querySelector(`#${id}`);
   const text = (id, value) => { el(id).textContent = value; };
@@ -68,6 +71,7 @@ export function createDataViewer({panel, app, api, canManage = false, onUnauthor
   function lockWrites() {
     writable = false;
     for (const id of ['data-upload-toggle', 'data-upload-form', 'data-mount-toggle', 'data-mount-form']) el(id).hidden = true;
+    consumersRequest?.abort(); consumers = []; el('data-consumers').hidden = true;
     renderFiles(); renderMounts();
   }
   function revokeAccess() {
@@ -188,6 +192,49 @@ export function createDataViewer({panel, app, api, canManage = false, onUnauthor
       el('shared-data-list').append(item);
     }
   }
+  // Only managers may see who mounts the data, so nothing is asked for others.
+  async function refreshConsumers() {
+    if (!writable) return;
+    consumersRequest?.abort();
+    const request = new AbortController(); consumersRequest = request;
+    const current = () => alive && writable && consumersRequest === request && !request.signal.aborted;
+    el('data-consumer-retry').disabled = true;
+    try {
+      const response = await api(`${base}/shared-data/consumers`, {signal: AbortSignal.any([request.signal, AbortSignal.timeout(20000)])});
+      if (!current()) return;
+      if (response.status === 401) { onUnauthorized(); return; }
+      const body = await bodyOf(response);
+      if (!current()) return;
+      if (!response.ok) throw new Error(messageOf(body, 'Try again.'));
+      if (!Array.isArray(body?.items)) throw new Error('The server returned an invalid list. Try again.');
+      consumers = body.items.filter(item => typeof item.consumer_slug === 'string'); consumersLoaded = true;
+      feedback('data-consumer-error', ''); renderConsumers();
+    } catch (error) { if (current()) { feedback('data-consumer-error', loadError(error, 'apps that use this data', consumersLoaded)); if (!consumersLoaded) status('data-consumer-status', 'The apps that use this data could not be loaded.'); } }
+    finally { if (current()) el('data-consumer-retry').disabled = false; }
+  }
+  function renderConsumers() {
+    el('data-consumer-list').replaceChildren();
+    status('data-consumer-status', consumers.length ? '' : 'No other app uses this data.');
+    for (const {consumer_slug: consumer} of consumers) {
+      const item = doc.createElement('li'); const name = doc.createElement('strong'); name.textContent = consumer;
+      const button = doc.createElement('button'); button.type = 'button'; button.className = 'env-btn-danger'; button.textContent = 'Stop sharing'; button.setAttribute('aria-label', `Stop sharing data with ${consumer}`);
+      const url = `${base}/shared-data/consumers/${encodeURIComponent(consumer)}?restart=true`;
+      button.dataset.mutationUrl = url; button.disabled = pendingMutations.has(url);
+      button.addEventListener('click', () => {
+        if (pendingMutations.has(url)) return;
+        if (!ask(`Stop sharing data with ${consumer}? If it runs it will restart without this data, and its active sessions will disconnect.`)) return;
+        mutate(url, {method: 'DELETE'}, button, 'data-consumer-error', async (body, statusCode) => {
+          if (statusCode !== 204 && body.unmounted !== true) throw new Error('Unmount was not confirmed');
+          consumers = consumers.filter(entry => entry.consumer_slug !== consumer); renderConsumers();
+          await refreshConsumers();
+          if (alive) status('data-consumer-status', body.restart_error
+            ? `Stopped sharing with ${consumer}. That app could not be restarted and is stopped: ${body.restart_error}.`
+            : `Stopped sharing with ${consumer}.${body.restarted ? ' That app restarted.' : ''}`, !!body.restart_error);
+        });
+      });
+      item.append(name, button); el('data-consumer-list').append(item);
+    }
+  }
   async function mutate(url, options, button, errorID, success) {
     if (!alive || !writable || button.disabled || pendingMutations.has(url)) return;
     const controller = new AbortController(); writes.add(controller); pendingMutations.add(url); button.disabled = true;
@@ -286,15 +333,16 @@ export function createDataViewer({panel, app, api, canManage = false, onUnauthor
   el('data-dest-input').addEventListener('input', updateDestination);
   el('data-retry').addEventListener('click', refreshFiles);
   el('data-mount-retry').addEventListener('click', refreshMounts);
+  el('data-consumer-retry').addEventListener('click', refreshConsumers);
   el('data-refresh').addEventListener('click', async () => {
     el('data-refresh').disabled = true;
-    await Promise.all([refreshFiles(), refreshMounts()]);
+    await Promise.all([refreshFiles(), refreshMounts(), refreshConsumers()]);
     if (alive) el('data-refresh').disabled = false;
   });
   el('data-upload-toggle').addEventListener('click', () => toggleForm('data-upload-form', 'data-upload-toggle', el('data-upload-form').hidden));
   el('data-upload-cancel').addEventListener('click', () => toggleForm('data-upload-form', 'data-upload-toggle', false));
   el('data-mount-toggle').addEventListener('click', () => toggleForm('data-mount-form', 'data-mount-toggle', el('data-mount-form').hidden));
   el('data-mount-cancel').addEventListener('click', () => toggleForm('data-mount-form', 'data-mount-toggle', false));
-  refreshFiles(); refreshMounts();
-  return () => { alive = false; filesRequest?.abort(); mountsRequest?.abort(); for (const controller of writes) controller.abort(); xhr?.abort(); };
+  refreshFiles(); refreshMounts(); refreshConsumers();
+  return () => { alive = false; filesRequest?.abort(); mountsRequest?.abort(); consumersRequest?.abort(); for (const controller of writes) controller.abort(); xhr?.abort(); };
 }

@@ -1314,10 +1314,8 @@ func TestSchedules_Patch_Timezone_ValidZone_Sets(t *testing.T) {
 	}
 }
 
-// TestSchedules_GrantSharedData_AllowedForExplicitMember asserts the happy
-// path still works: when the caller is an explicit member of the source app
-// (any role), the grant succeeds.
-func TestSchedules_GrantSharedData_AllowedForExplicitMember(t *testing.T) {
+// Someone who manages the source app without owning it may attach its data.
+func TestSchedules_GrantSharedData_AllowedForSourceManager(t *testing.T) {
 	srv, store, _ := newManagerTestServer(t)
 
 	hashOwner, _ := testHashPassword("pass")
@@ -1332,9 +1330,8 @@ func TestSchedules_GrantSharedData_AllowedForExplicitMember(t *testing.T) {
 	if _, err := store.CreateApp(db.CreateAppParams{Slug: "mine", Name: "Mine", OwnerID: 2}); err != nil {
 		t.Fatalf("create mine: %v", err)
 	}
-	// Make caller an explicit member of src (default role = viewer).
-	if err := store.GrantAppAccess("src", 2); err != nil {
-		t.Fatalf("grant member: %v", err)
+	if err := store.GrantAppAccessWithRole("src", 2, "manager"); err != nil {
+		t.Fatalf("grant manager: %v", err)
 	}
 
 	body, _ := json.Marshal(map[string]any{"source_slug": "src"})
@@ -1349,7 +1346,7 @@ func TestSchedules_GrantSharedData_AllowedForExplicitMember(t *testing.T) {
 
 // grantSharedDataFixture sets up a server where "caller" (user id 2) owns two
 // apps and returns the server plus the caller's JWT. The caller owns both apps
-// so hasExplicitAccess passes for either as a mount source.
+// and so may mount either into the other.
 func grantSharedDataFixture(t *testing.T) (srv *api.Server, store *db.Store, token string) {
 	t.Helper()
 	srv, store, _ = newManagerTestServer(t)
