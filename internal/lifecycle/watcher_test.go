@@ -137,6 +137,15 @@ func (f *fakeManager) Stop(slug string) error {
 	return err
 }
 
+func (f *fakeManager) ReplicaDrainSnapshot(slug string, index int, _ time.Duration) (*process.ProcessInfo, uint64, bool) {
+	for _, info := range f.AllForSlug(slug) {
+		if info.Index == index {
+			return info, 0, false
+		}
+	}
+	return nil, 0, false
+}
+
 func (f *fakeManager) Suspend(_ string) (bool, error) {
 	f.mu.Lock()
 	f.suspendCalls++
@@ -942,6 +951,37 @@ func (f *fakeStore) HibernateApp(slug string) (bool, error) {
 		f.appStatus[slug] = "hibernated"
 	}
 	return true, nil
+}
+
+func (f *fakeStore) AbortHibernate(appID int64) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for slug, app := range f.apps {
+		if app.ID == appID && (app.Status == "hibernated" || app.Status == "waking") {
+			app.Status = "running"
+			f.appStatus[slug] = "running"
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeStore) RecordInterruptedSleep(slot *db.Replica, target int, exited bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.replicas[slot.AppID] {
+		if r.Index == slot.Index && *r == *slot && slot.Index < target {
+			r.Status = "stopped"
+			if r.DesiredState == "draining" {
+				r.DesiredState = "running"
+			}
+			if exited {
+				r.PID, r.Port, r.EndpointURL, r.WorkerID = nil, nil, "", ""
+			}
+			return nil
+		}
+	}
+	return errors.New("replica changed")
 }
 
 // AppFleetLoad returns the configured fake fleet load values. The real signature
@@ -2861,11 +2901,8 @@ func TestClusteredHibernation_FleetIdleAndLocalIdleHibernates(t *testing.T) {
 		return &deploy.Result{}, nil
 	})
 
-	// Patch mgr.Stop to record that HibernateApp was already called before Stop.
-	// We verify order by inspecting hibernateAppCalls at Stop time.
-	origMgr := w.mgr
 	w.mgr = &orderCheckingManager{
-		inner: origMgr,
+		manager: w.mgr,
 		onStop: func(slug string) {
 			st.mu.Lock()
 			hasCalls := len(st.hibernateAppCalls)
@@ -3006,55 +3043,15 @@ func TestClusteredHibernation_OtherInstanceRecentActivityBlocksHibernation(t *te
 	}
 }
 
-// orderCheckingManager wraps a manager and fires onStop before delegating.
+// The app must be marked asleep before the first stop signal is sent.
 type orderCheckingManager struct {
-	inner  manager
+	manager
 	onStop func(slug string)
 }
 
-func (m *orderCheckingManager) All() []*process.ProcessInfo { return m.inner.All() }
 func (m *orderCheckingManager) Stop(slug string) error {
-	if m.onStop != nil {
-		m.onStop(slug)
-	}
-	return m.inner.Stop(slug)
-}
-func (m *orderCheckingManager) Suspend(slug string) (bool, error) { return m.inner.Suspend(slug) }
-func (m *orderCheckingManager) LastExit(slug string, index int) (process.ExitVerdict, bool) {
-	return m.inner.LastExit(slug, index)
-}
-func (m *orderCheckingManager) LogTail(slug string, index, n int) string {
-	return m.inner.LogTail(slug, index, n)
-}
-func (m *orderCheckingManager) StopReplica(slug string, index int) error {
-	return m.inner.StopReplica(slug, index)
-}
-func (m *orderCheckingManager) StopReplicaConfirmed(slug string, index int) error {
-	return m.inner.StopReplicaConfirmed(slug, index)
-}
-func (m *orderCheckingManager) TransportForWorker(tier, nodeID string) http.RoundTripper {
-	return m.inner.TransportForWorker(tier, nodeID)
-}
-func (m *orderCheckingManager) StopReplicaIncarnation(slug string, index int, gen uint64) error {
-	return m.inner.StopReplicaIncarnation(slug, index, gen)
-}
-func (m *orderCheckingManager) StopReplicaIncarnationWithin(slug string, index int, gen uint64, budget time.Duration) error {
-	return m.inner.StopReplicaIncarnationWithin(slug, index, gen, budget)
-}
-func (m *orderCheckingManager) ReleaseStopPending(slug string, index int, gen uint64) {
-	m.inner.ReleaseStopPending(slug, index, gen)
-}
-func (m *orderCheckingManager) AllForSlug(slug string) []*process.ProcessInfo {
-	return m.inner.AllForSlug(slug)
-}
-func (m *orderCheckingManager) RuntimeForTier(tier string) process.Runtime {
-	return m.inner.RuntimeForTier(tier)
-}
-func (m *orderCheckingManager) ReplicaIncarnation(slug string, index int) (gen uint64, pid int, ok bool) {
-	return m.inner.ReplicaIncarnation(slug, index)
-}
-func (m *orderCheckingManager) ClaimStopPending(slug string, index int, gen uint64) bool {
-	return m.inner.ClaimStopPending(slug, index, gen)
+	m.onStop(slug)
+	return m.manager.Stop(slug)
 }
 
 // --- warm-shrink replaces hibernation tests ---

@@ -127,3 +127,44 @@ func TestHibernateApp_ConcurrentSingleWinner(t *testing.T) {
 		t.Fatalf("concurrent HibernateApp winners = %d, want exactly 1", wins.Load())
 	}
 }
+
+// Only the app that failed to sleep can return to running. A concurrent wake
+// is satisfied by the surviving workers, but a newer operator decision stands.
+func TestAbortHibernate(t *testing.T) {
+	for status, want := range map[string]string{
+		"hibernated": "running",
+		"waking":     "running",
+		"running":    "running",
+		"deploying":  "deploying",
+		"stopped":    "stopped",
+		"crashed":    "crashed",
+		"degraded":   "degraded",
+		"deleting":   "deleting",
+	} {
+		t.Run(status, func(t *testing.T) {
+			store := dbtest.New(t)
+			u := mustCreateUser(t, store, "hib-owner", "developer")
+			app := mustCreateApp(t, store, "hib-demo", u.ID)
+			other := mustCreateApp(t, store, "hib-other", u.ID)
+			for _, slug := range []string{app.Slug, other.Slug} {
+				if err := store.UpdateAppStatus(db.UpdateAppStatusParams{Slug: slug, Status: status}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if restored, err := store.AbortHibernate(app.ID); err != nil || restored != (want != status) {
+				t.Fatalf("AbortHibernate = %v, %v, want restored=%v", restored, err, want != status)
+			}
+
+			for slug, want := range map[string]string{"hib-demo": want, "hib-other": status} {
+				app, err := store.GetAppBySlug(slug)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if app.Status != want {
+					t.Errorf("status of %s = %q, want %q", slug, app.Status, want)
+				}
+			}
+		})
+	}
+}

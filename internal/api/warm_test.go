@@ -1576,6 +1576,52 @@ func (slowEviction) Resume(_ context.Context, h process.RunHandle) (process.Repl
 	return process.ReplicaEndpoint{Handle: h, URL: "http://127.0.0.1:19302"}, nil
 }
 
+type parkedSleepRuntime struct {
+	slowEviction
+	refuse bool
+}
+
+func (r parkedSleepRuntime) Signal(h process.RunHandle, sig syscall.Signal) error {
+	if r.refuse {
+		return syscall.EPERM
+	}
+	return r.slowEviction.Signal(h, sig)
+}
+
+func TestFailedSleepKeepsParkedWorkerResumable(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refuse), func(t *testing.T) {
+			rt := parkedSleepRuntime{slowEviction{lateParkExit{newDrainingCheckRuntime(), false, make(chan struct{})}}, refuse}
+			s, app, info := newIdlePool(t, rt)
+			t.Cleanup(func() { rt.exitOnce.Do(func() { close(rt.exited) }) })
+			s.manager.SetStopGrace(20 * time.Millisecond)
+			s.proxy.SetPoolAppID(app.Slug, app.ID)
+			if changed, err := s.WarmShrink(app.Slug, 1, 30*time.Second); err != nil || !changed {
+				t.Fatalf("park worker: changed=%t err=%v", changed, err)
+			}
+			w := lifecycle.NewStandalone(lifecycle.Config{}, s.manager, s.proxy, s.store, nil)
+			if err := w.SleepNow(app.Slug); !errors.Is(err, lifecycle.ErrSleepTeardownFailed) {
+				t.Fatalf("SleepNow = %v, want ErrSleepTeardownFailed", err)
+			}
+			s.resumeReplica = func(p deploy.Params, index int) (*deploy.Result, error) {
+				p.HealthCheck = func(string, time.Duration, http.RoundTripper) error { return nil }
+				return deploy.ResumeReplica(p, index)
+			}
+			s.deployReplica = func(deploy.Params, int) (*deploy.Result, error) {
+				return nil, errors.New("cold boot attempted while the parked worker still exists")
+			}
+			expanded, err := s.WarmExpand(app.Slug)
+			if expanded != refuse || (refuse && err != nil) || (!refuse && !errors.Is(err, process.ErrReplicaStopPending)) {
+				t.Errorf("WarmExpand = %t, %v, want expansion only after a refused signal", expanded, err)
+			}
+			rows, err := s.store.ListReplicas(app.ID)
+			if err != nil || len(rows) != 2 || rows[1].PID == nil || *rows[1].PID != info.PID || rows[1].CrashCount != 0 {
+				t.Errorf("lost parked worker identity or recorded a crash: %v, %v", rows, err)
+			}
+		})
+	}
+}
+
 func TestRaisedWarmFloorThawSafety(t *testing.T) {
 	for _, state := range []string{"ready", "not ready", "evicting"} {
 		t.Run(state, func(t *testing.T) {

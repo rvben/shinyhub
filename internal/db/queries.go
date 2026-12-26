@@ -2399,6 +2399,33 @@ func (s *Store) HibernateApp(slug string) (bool, error) {
 	return n == 1, nil
 }
 
+// AbortHibernate undoes a failed clustered sleep, including a wake requested
+// during the stop. Leave a newer operator decision or a reused slug alone.
+func (s *Store) AbortHibernate(appID int64) (bool, error) {
+	res, err := s.db.Exec(
+		`UPDATE apps SET status = 'running', operator_stopped = 0, updated_at = CURRENT_TIMESTAMP
+		   WHERE id = ? AND status IN ('hibernated', 'waking')`, appID,
+	)
+	if err != nil {
+		return false, fmt.Errorf("abort hibernate: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// RecordInterruptedSleep takes a worker out of routing after a partial stop.
+// As with a stopped consumer awaiting cleanup, retain its identity until exit
+// is confirmed. A drain inside the current pool still needs a replacement.
+func (s *Store) RecordInterruptedSleep(slot *Replica, target int, exited bool) error {
+	set := `status = 'stopped',
+		desired_state = CASE WHEN desired_state = 'draining' THEN 'running' ELSE desired_state END,
+		updated_at = ` + s.d.nowEpoch()
+	if exited {
+		set += `, pid = NULL, port = NULL, endpoint_url = '', worker_id = ''`
+	}
+	return s.changeReplicaDrain(slot, target, set)
+}
+
 func (s *Store) IncrementDeployCount(slug string) error {
 	_, err := s.db.Exec(`UPDATE apps SET deploy_count = deploy_count + 1 WHERE slug = ?`, slug)
 	if err != nil {
