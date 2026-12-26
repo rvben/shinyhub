@@ -13,6 +13,7 @@ import (
 
 	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/spanerr"
+	"github.com/rvben/shinyhub/internal/storage"
 )
 
 // CheckUV verifies that the uv binary is available in PATH.
@@ -185,7 +186,7 @@ func requirementDistName(line string) string {
 // ModuleNotFoundError. EnsureProject adds pydantic for shiny apps so they run.
 // Remove this once shinychat stops importing an optional dependency.
 func requirementsImplyPydantic(requirements string) bool {
-	for _, line := range strings.Split(requirements, "\n") {
+	for line := range strings.SplitSeq(requirements, "\n") {
 		if requirementDistName(line) == "shiny" {
 			return true
 		}
@@ -221,7 +222,7 @@ func EnsureProject(ctx context.Context, dir string, appEnv []string, run BuildSt
 		return nil
 	}
 	// Read before uv runs: a build backend can write to the bundle.
-	requirements, err := os.ReadFile(filepath.Join(dir, "requirements.txt"))
+	requirements, err := storage.ReadBundleFile(dir, "requirements.txt", maxRequirementsBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

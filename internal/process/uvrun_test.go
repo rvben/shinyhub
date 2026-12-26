@@ -1,6 +1,7 @@
 package process
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -372,6 +373,33 @@ func TestUVRunEnvironmentProbe_ReadsOnlyBoundedRegularFiles(t *testing.T) {
 				f.Close()
 			}
 			t.Fatalf("%s: planning the check blocked on its input", c.name)
+		}
+	}
+}
+
+// Includes can name one large file often, or more files than the check reads.
+// Either way the check does not know what they name.
+func TestUVRunEnvironmentProbe_BoundsWhatIncludesAddUpTo(t *testing.T) {
+	large, many := t.TempDir(), t.TempDir()
+	writeProbeFile(t, large, "big.txt", strings.Repeat("six\n", 1<<20))
+	var links, names strings.Builder
+	for i := range 20 {
+		name := fmt.Sprintf("link%d.txt", i)
+		if err := os.Symlink("big.txt", filepath.Join(large, name)); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&links, "-r %s\n", name)
+	}
+	writeProbeFile(t, large, "requirements.txt", links.String())
+	for i := range 2 * maxRequirementsReads {
+		fmt.Fprintf(&names, "-r missing%d.txt\n", i)
+	}
+	writeProbeFile(t, many, "requirements.txt", names.String()+"-r last.txt\n")
+	writeProbeFile(t, many, "last.txt", "-r data/requirements.txt\n")
+	for name, dir := range map[string]string{"large": large, "many": many} {
+		probe, _ := UVRunEnvironmentProbe([]string{"uv", "run", "--with-requirements", "requirements.txt", "python"}, nil, dir)
+		if probe.Argv != nil || !strings.Contains(probe.NotChecked, "requirements.txt cannot be inspected") {
+			t.Errorf("%s: argv = %q notChecked = %q, want not checked", name, probe.Argv, probe.NotChecked)
 		}
 	}
 }

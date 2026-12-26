@@ -3,13 +3,14 @@ package process
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/rvben/shinyhub/internal/fsx"
 )
 
 // uvRunFlagOptions are the uv options, global and `uv run`'s own, that take
@@ -283,7 +284,7 @@ func UVRunEnvironmentProbe(argv, env []string, dir string) (probe UVRunProbe, ok
 		readsData := isWithin(data, path)
 		if !readsData && input[0] == "--with-requirements" {
 			var err error
-			if readsData, err = requirementsReadData(data, cwd, path, map[string]bool{}); err != nil {
+			if readsData, err = requirementsReadData(data, cwd, path); err != nil {
 				return notChecked("uv %s %s cannot be inspected: %v", input[0], input[1], err)
 			}
 		}
@@ -353,61 +354,63 @@ func UVRunEnvironmentProbe(argv, env []string, dir string) (probe UVRunProbe, ok
 
 // requirementsReadData reports whether the requirements file at path names a
 // path in data: an include (-r, -c) or --find-links there, in it or in a file
-// it includes. A missing or unreadable file is uv's to report; one that is not
-// a regular file of bounded size is an error, as reading it could block or
-// never end.
-func requirementsReadData(data, cwd, path string, seen map[string]bool) (bool, error) {
-	if isWithin(data, path) {
-		return true, nil
-	}
-	if seen[path] || len(seen) >= maxRequirementsReads {
+// it includes. A missing or unreadable file is uv's to report. A file that is
+// not a regular one, or more to read than maxRequirementsReads files and
+// maxProbeInputBytes, is an error, as reading it could block or never end.
+func requirementsReadData(data, cwd, path string) (bool, error) {
+	seen, left := map[string]bool{}, int64(maxProbeInputBytes)
+	var check func(path string) (bool, error)
+	check = func(path string) (bool, error) {
+		if isWithin(data, path) {
+			return true, nil
+		}
+		if seen[path] {
+			return false, nil
+		}
+		if len(seen) >= maxRequirementsReads {
+			return false, fmt.Errorf("more than %d files are included", maxRequirementsReads)
+		}
+		seen[path] = true
+		raw, err := readProbeInput(path, left)
+		if errors.Is(err, errUninspectable) {
+			return false, err
+		}
+		if err != nil {
+			return false, nil
+		}
+		left -= int64(len(raw))
+		for name, value := range requirementsOptions(string(raw)) {
+			value, ok := localPath(value)
+			if !ok {
+				continue
+			}
+			if (name == "--requirement" || name == "--constraint" || name == "--find-links") && requirementsEnvRef.MatchString(value) {
+				// uv expands the reference against the launch env, so the path
+				// it names is not known here.
+				return false, fmt.Errorf("%s names %s through an env var reference", filepath.Base(path), name)
+			}
+			switch name {
+			case "--requirement", "--constraint":
+				// An include is relative to the file that declares it.
+				if !filepath.IsAbs(value) {
+					value = filepath.Join(filepath.Dir(path), value)
+				}
+				if readsData, err := check(filepath.Clean(value)); readsData || err != nil {
+					return readsData, err
+				}
+			case "--find-links":
+				// uv resolves --find-links from its working directory.
+				if !filepath.IsAbs(value) {
+					value = filepath.Join(cwd, value)
+				}
+				if isWithin(data, filepath.Clean(value)) {
+					return true, nil
+				}
+			}
+		}
 		return false, nil
 	}
-	seen[path] = true
-	raw, err := readProbeInput(path)
-	if errors.Is(err, errUninspectable) {
-		return false, err
-	}
-	if err != nil {
-		return false, nil
-	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\\\n", " "), "\n") {
-		fields := strings.Fields(stripRequirementsComment(line))
-		if len(fields) == 0 || !strings.HasPrefix(fields[0], "-") {
-			continue
-		}
-		name, value, ok := splitRequirementsOption(fields)
-		if !ok {
-			continue
-		}
-		if value, ok = localPath(value); !ok {
-			continue
-		}
-		if (name == "--requirement" || name == "--constraint" || name == "--find-links") && requirementsEnvRef.MatchString(value) {
-			// uv expands the reference against the launch env, so the path
-			// it names is not known here.
-			return false, fmt.Errorf("%s names %s through an env var reference", filepath.Base(path), name)
-		}
-		switch name {
-		case "--requirement", "--constraint":
-			// An include is relative to the file that declares it.
-			if !filepath.IsAbs(value) {
-				value = filepath.Join(filepath.Dir(path), value)
-			}
-			if readsData, err := requirementsReadData(data, cwd, filepath.Clean(value), seen); readsData || err != nil {
-				return readsData, err
-			}
-		case "--find-links":
-			// uv resolves --find-links from its working directory.
-			if !filepath.IsAbs(value) {
-				value = filepath.Join(cwd, value)
-			}
-			if isWithin(data, filepath.Clean(value)) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return check(path)
 }
 
 // withRequirementPath is the local path a `uv run --with` requirement names,
@@ -433,27 +436,25 @@ func localPath(value string) (path string, ok bool) {
 	return value, !strings.Contains(value, "://")
 }
 
-// errUninspectable marks a probe input that is not a regular file of at most
-// maxProbeInputBytes.
+// errUninspectable marks a probe input that is not a regular file, or is
+// larger than the probe reads.
 var errUninspectable = errors.New("not a regular file of bounded size")
 
 // readProbeInput reads the file at path if it is a regular file of at most
-// maxProbeInputBytes, and no more than that if it grows. It checks before
-// opening, since opening a FIFO blocks.
-func readProbeInput(path string) ([]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
+// limit bytes.
+func readProbeInput(path string, limit int64) ([]byte, error) {
+	f, err := fsx.OpenRegular(path)
+	if err == nil {
+		defer f.Close()
+		var data []byte
+		if data, err = fsx.ReadLimited(f, limit); err == nil {
+			return data, nil
+		}
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxProbeInputBytes {
-		return nil, fmt.Errorf("%s is %w", filepath.Base(path), errUninspectable)
+	if errors.Is(err, fsx.ErrNotRegular) || errors.Is(err, fsx.ErrTooLarge) {
+		err = fmt.Errorf("%s is %w", filepath.Base(path), errUninspectable)
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, maxProbeInputBytes))
+	return nil, err
 }
 
 // launchEnvValue is the value of name in env, the last entry winning as it does
@@ -554,14 +555,14 @@ func isRepeatedShortFlag(arg string) bool {
 // hasInlineScriptMetadata reports whether a Python file carries a PEP 723
 // `# /// script` block, which makes `uv run file.py` build the script's own
 // environment instead of the project's. A file that exists but cannot be read,
-// or is not a regular file of bounded size, is reported as carrying one, so the probe declines rather than checks the
-// wrong environment.
+// or is not a regular file of bounded size, is reported as carrying one, so the
+// probe declines rather than checks the wrong environment.
 func hasInlineScriptMetadata(path string) bool {
-	data, err := readProbeInput(path)
+	data, err := readProbeInput(path, maxProbeInputBytes)
 	if err != nil {
 		return !os.IsNotExist(err)
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if strings.TrimRight(line, " \t\r") == "# /// script" {
 			return true
 		}

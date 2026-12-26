@@ -9,8 +9,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
-	"github.com/BurntSushi/toml"
+	"github.com/rvben/shinyhub/internal/boundtoml"
+	"github.com/rvben/shinyhub/internal/storage"
 )
 
 // ErrStaleLock marks a uv.lock whose recorded project requirements no longer
@@ -101,25 +103,49 @@ func RunnerLockMode(dir string) string {
 // The check is deliberately one-sided about certainty: whenever the files do
 // not have the shape it understands (no uv.lock or [project] table, dynamic
 // dependencies, a root package it cannot find, a requirement or marker it
-// cannot parse, an unreadable or malformed file) it returns nil and leaves the
-// verdict to uv. It rejects only a lock it can show is stale. Dependency groups
-// it cannot resolve are left out of the comparison rather than failing it.
+// cannot parse, an unreadable, malformed or enormous file) it returns nil and
+// leaves the verdict to uv. It rejects only a lock it can show is stale.
+// Dependency groups it cannot resolve are left out of the comparison rather
+// than failing it.
 func CheckLockCurrent(dir string) error {
-	pyproject, err := os.ReadFile(filepath.Join(dir, "pyproject.toml"))
+	pyproject, err := storage.ReadBundleFile(dir, "pyproject.toml", pyprojectMaxBytes)
 	if err != nil {
 		return nil
 	}
-	lock, err := os.ReadFile(filepath.Join(dir, "uv.lock"))
+	lock, err := storage.ReadBundleFile(dir, "uv.lock", uvLockMaxBytes)
 	if err != nil {
 		return nil
 	}
 	return CheckLockFiles(pyproject, lock)
 }
 
+// The limits of what the check reads. An app can change both files once it
+// runs, and the server reads them again whenever it builds or starts the
+// version. The costs are limits for boundtoml.Decode. A lock of a thousand
+// packages is a few megabytes.
+const (
+	pyprojectMaxBytes = 1 << 20
+	pyprojectMaxCost  = 1 << 20
+	uvLockMaxBytes    = 16 << 20
+	uvLockMaxCost     = 4 << 20
+	// groupsMaxWork limits resolveDependencyGroups, whose result can double
+	// with every group that includes another one twice.
+	groupsMaxWork = 16 << 20
+)
+
+// lockCheck makes the memory one check needs the most that all of them need
+// together.
+var lockCheck sync.Mutex
+
 // CheckLockFiles is CheckLockCurrent over the contents of a project's
 // pyproject.toml and uv.lock, for a caller that holds them outside a
 // directory, such as the archive a deploy is about to upload.
 func CheckLockFiles(pyproject, lock []byte) error {
+	if len(pyproject) > pyprojectMaxBytes || len(lock) > uvLockMaxBytes {
+		return nil
+	}
+	lockCheck.Lock()
+	defer lockCheck.Unlock()
 	var project struct {
 		Project *struct {
 			Name                 string              `toml:"name"`
@@ -134,7 +160,7 @@ func CheckLockFiles(pyproject, lock []byte) error {
 			} `toml:"uv"`
 		} `toml:"tool"`
 	}
-	if _, err := toml.Decode(string(pyproject), &project); err != nil {
+	if _, err := boundtoml.Decode(pyproject, &project, pyprojectMaxCost); err != nil {
 		return nil
 	}
 	p := project.Project
@@ -166,7 +192,7 @@ func CheckLockFiles(pyproject, lock []byte) error {
 	var lockFile struct {
 		Package []uvLockPackage `toml:"package"`
 	}
-	if _, err := toml.Decode(string(lock), &lockFile); err != nil {
+	if _, err := boundtoml.Decode(lock, &lockFile, uvLockMaxCost); err != nil {
 		return nil
 	}
 	root := normalizePackageName(p.Name)
@@ -189,7 +215,7 @@ func CheckLockFiles(pyproject, lock []byte) error {
 		for _, r := range pkg.Metadata.RequiresDist {
 			scope := ""
 			if strings.Contains(r.Marker, "extra") {
-				m := extraMarker.FindAllStringSubmatch(r.Marker, -1)
+				m := extraMarker.FindAllStringSubmatch(r.Marker, 2)
 				if len(m) != 1 {
 					return nil
 				}
@@ -244,8 +270,16 @@ func CheckLockFiles(pyproject, lock []byte) error {
 // `{include-group = ...}` entries expanded from [dependency-groups], then
 // legacy `[tool.uv] dev-dependencies` added to the "dev" group (an include of
 // "dev" does not pick those up). ok is false for a group entry it does not
-// understand or an include that is missing or cyclic.
+// understand, an include that is missing or cyclic, or groups that take more
+// than groupsMaxWork to expand.
 func resolveDependencyGroups(groups map[string][]any, legacyDev []string) (labels map[string]bool, ok bool) {
+	// Roughly the bytes handled: every entry costs its length and a little more.
+	const perEntry = 16
+	work := 0
+	spend := func(n int) bool {
+		work += n
+		return work <= groupsMaxWork
+	}
 	byName := map[string][]any{}
 	for name, entries := range groups {
 		key := normalizePackageName(name)
@@ -263,6 +297,9 @@ func resolveDependencyGroups(groups map[string][]any, legacyDev []string) (label
 		for _, entry := range entries {
 			switch e := entry.(type) {
 			case string:
+				if !spend(perEntry + len(e)) {
+					return nil, false
+				}
 				name, ok := requirementName(e)
 				if !ok {
 					return nil, false
@@ -270,11 +307,11 @@ func resolveDependencyGroups(groups map[string][]any, legacyDev []string) (label
 				out = append(out, name)
 			case map[string]any:
 				include, isString := e["include-group"].(string)
-				if len(e) != 1 || !isString {
+				if len(e) != 1 || !isString || !spend(perEntry+len(include)) {
 					return nil, false
 				}
 				included, ok := names(normalizePackageName(include), visiting)
-				if !ok {
+				if !ok || !spend(perEntry*len(included)) {
 					return nil, false
 				}
 				out = append(out, included...)
@@ -291,6 +328,9 @@ func resolveDependencyGroups(groups map[string][]any, legacyDev []string) (label
 			return nil, false
 		}
 		for _, name := range reqs {
+			if !spend(perEntry + len(name) + len(group)) {
+				return nil, false
+			}
 			labels[requirementLabel(name, "group "+group)] = true
 		}
 	}

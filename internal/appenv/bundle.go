@@ -1,14 +1,27 @@
 package appenv
 
 import (
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"regexp"
 	"sort"
 	"strings"
 
-	"github.com/BurntSushi/toml"
+	"github.com/rvben/shinyhub/internal/boundtoml"
+	"github.com/rvben/shinyhub/internal/storage"
+)
+
+// The limits of a manifest the server reads. An app can change the version it
+// runs from, so they also hold for a manifest that was accepted at its upload.
+const (
+	// MaxManifestBytes leaves room for the largest environment ValidateBundle
+	// accepts.
+	MaxManifestBytes = 8 << 20
+	// MaxManifestCost is the limit for boundtoml.Decode. Decoding at most this
+	// cost stays within a bounded amount of memory; values cost nothing by
+	// their length.
+	MaxManifestCost = 1 << 20
 )
 
 var bundleEnvKey = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
@@ -45,8 +58,8 @@ func LoadBundle(dir string) (map[string]string, error) {
 	if dir == "" {
 		return nil, nil
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "shinyhub.toml"))
-	if os.IsNotExist(err) {
+	data, err := storage.ReadBundleFile(dir, "shinyhub.toml", MaxManifestBytes)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
@@ -57,7 +70,7 @@ func LoadBundle(dir string) (map[string]string, error) {
 			Env map[string]string `toml:"env"`
 		} `toml:"app"`
 	}
-	meta, err := toml.Decode(string(data), &manifest)
+	meta, err := boundtoml.Decode(data, &manifest, MaxManifestCost)
 	if err != nil {
 		return nil, fmt.Errorf("parse bundle env: %w", err)
 	}

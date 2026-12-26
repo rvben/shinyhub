@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/process"
 )
 
@@ -195,8 +195,8 @@ func TestReadRequirementsIndex_IncludeErrorsMaskExpandedValues(t *testing.T) {
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("error leaks the expanded value: %v", err)
 		}
-		if !errors.Is(err, syscall.EISDIR) {
-			t.Errorf("err = %v, want it to still wrap EISDIR", err)
+		if !errors.Is(err, fsx.ErrNotRegular) {
+			t.Errorf("err = %v, want it to still wrap ErrNotRegular", err)
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -21,12 +22,12 @@ import (
 // The overlay lives alongside the app's interpreter, so it is retained with
 // the deployment and excluded from bundles with the rest of the venv.
 func pythonOverlayDir(bundleDir string, packages []string) (string, error) {
-	lock, err := os.ReadFile(filepath.Join(bundleDir, "uv.lock"))
-	if err != nil {
+	hash := sha256.New()
+	_, _ = io.WriteString(hash, strings.Join(packages, "\x00")+"\x00")
+	if err := hashLockfile(hash, bundleDir, "uv.lock"); err != nil {
 		return "", err
 	}
-	key := sha256.Sum256(append([]byte(strings.Join(packages, "\x00")+"\x00"), lock...))
-	return filepath.Abs(filepath.Join(bundleDir, ".venv", fmt.Sprintf(".shinyhub-otel-%x", key)))
+	return filepath.Abs(filepath.Join(bundleDir, ".venv", fmt.Sprintf(".shinyhub-otel-%x", hash.Sum(nil))))
 }
 
 func appPython(bundleDir string) string {

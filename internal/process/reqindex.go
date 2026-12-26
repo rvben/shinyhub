@@ -1,10 +1,10 @@
 package process
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/spanerr"
 )
 
@@ -83,7 +84,15 @@ func ReadRequirementsIndex(dir string, env []string) (RequirementsIndex, error) 
 	if err != nil {
 		return idx, err
 	}
-	p := &requirementsParser{root: root, env: envLookup(env), active: map[string]bool{}}
+	bundle, err := os.OpenRoot(root)
+	if err != nil {
+		return idx, err
+	}
+	defer bundle.Close()
+	p := &requirementsParser{
+		root: root, bundle: bundle, env: envLookup(env), active: map[string]bool{},
+		bytesLeft: maxRequirementsBytes, optionsLeft: maxRequirementsOptions,
+	}
 	if err := p.parseFile(filepath.Join(root, "requirements.txt")); err != nil {
 		// Include paths are expanded before they are resolved and read, so
 		// the error can quote a value a ${NAME} reference expanded to.
@@ -102,23 +111,40 @@ func (e redactedError) Error() string { return e.msg }
 func (e redactedError) Unwrap() error { return e.err }
 
 type requirementsParser struct {
-	root string
-	env  map[string]string
+	root   string
+	bundle *os.Root // root, which no file read can leave
+	env    map[string]string
 	// active holds the files being read, so an include cycle ends at the
 	// file that started it; a file included again elsewhere is read again,
 	// keeping options in declaration order.
 	active map[string]bool
-	// reads counts files read, bounded by maxRequirementsReads.
+	// reads counts the files named, bounded by maxRequirementsReads.
 	reads int
-	idx   RequirementsIndex
+	// bytesLeft and optionsLeft are what remains of maxRequirementsBytes and
+	// maxRequirementsOptions.
+	bytesLeft   int64
+	optionsLeft int
+	idx         RequirementsIndex
 }
 
-// maxRequirementsReads bounds how many files one requirements.txt may pull
-// in through includes, counting repeats, so a fanned-out include graph fails
-// instead of stalling the deploy.
-const maxRequirementsReads = 1000
+// The limits of one requirements.txt and what it includes, counting a file
+// again each time it is included. An app can change these files once it runs,
+// and the server reads them again when it starts the app.
+const (
+	// maxRequirementsReads bounds the files, so a fanned-out include graph
+	// fails instead of stalling the deploy.
+	maxRequirementsReads = 1000
+	maxRequirementsBytes = 16 << 20
+	// maxRequirementsOptions bounds the values of the index options together,
+	// and every single value. Linux starts no process with a longer string in
+	// its environment, which is where the values go.
+	maxRequirementsOptions = 128 << 10
+)
 
 func (p *requirementsParser) parseFile(path string) error {
+	if p.reads++; p.reads > maxRequirementsReads {
+		return fmt.Errorf("requirements includes name more than %d files", maxRequirementsReads)
+	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		// A missing top-level file means there is nothing to read; a missing
@@ -135,54 +161,49 @@ func (p *requirementsParser) parseFile(path string) error {
 	if p.active[resolved] {
 		return nil
 	}
-	if p.reads++; p.reads > maxRequirementsReads {
-		return fmt.Errorf("requirements includes read more than %d files", maxRequirementsReads)
-	}
 	p.active[resolved] = true
 	defer delete(p.active, resolved)
 
-	f, err := os.Open(resolved)
+	content, err := p.read(rel)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	baseDir := filepath.Dir(resolved)
-
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	var pending string
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasSuffix(line, "\\") {
-			pending += strings.TrimSuffix(line, "\\") + " "
-			continue
-		}
-		line, pending = pending+line, ""
-		if err := p.parseLine(line, baseDir); err != nil {
+	for name, value := range requirementsOptions(content) {
+		if err := p.apply(name, value, filepath.Dir(resolved)); err != nil {
 			return err
 		}
 	}
-	if pending != "" {
-		if err := p.parseLine(pending, baseDir); err != nil {
-			return err
-		}
-	}
-	return scanner.Err()
+	return nil
 }
 
-// parseLine handles one logical line. Requirement lines are uv's to parse;
-// only the index-related options and includes matter here.
-func (p *requirementsParser) parseLine(line, baseDir string) error {
-	fields := strings.Fields(stripRequirementsComment(line))
-	if len(fields) == 0 || !strings.HasPrefix(fields[0], "-") {
-		return nil
+func (p *requirementsParser) read(name string) (string, error) {
+	f, err := fsx.OpenRegularIn(p.bundle, name)
+	if err != nil {
+		return "", err
 	}
-	name, value, ok := splitRequirementsOption(fields)
-	if !ok {
-		return nil
+	defer f.Close()
+	content, err := fsx.ReadLimited(f, p.bytesLeft)
+	if errors.Is(err, fsx.ErrTooLarge) {
+		return "", fmt.Errorf("requirements.txt and the files it includes add up to more than %d bytes", maxRequirementsBytes)
 	}
-	raw := value
-	value = p.expand(value)
+	p.bytesLeft -= int64(len(content))
+	return string(content), err
+}
+
+// apply records one option of a file in baseDir, or reads the file it
+// includes.
+func (p *requirementsParser) apply(name, raw, baseDir string) error {
+	value, err := p.expand(raw)
+	if err != nil {
+		return fmt.Errorf("requirements option %s: %w", name, err)
+	}
+	switch name {
+	case "--index-url", "--extra-index-url", "--find-links":
+		// Also what a list of them costs apart from their values.
+		if p.optionsLeft -= len(value) + 16; p.optionsLeft < 0 {
+			return errors.New("requirements options name too many package locations")
+		}
+	}
 	switch name {
 	case "--index-url":
 		p.idx.DefaultIndex = value
@@ -208,9 +229,35 @@ func (p *requirementsParser) parseLine(line, baseDir string) error {
 		if !filepath.IsAbs(value) {
 			value = filepath.Join(baseDir, value)
 		}
-		return p.parseFile(value)
+		return p.parseFile(filepath.Clean(value))
 	}
 	return nil
+}
+
+// requirementsOptions iterates over the options in a requirements file that
+// this parser knows: their long name and their value. Requirement lines are
+// uv's to parse.
+func requirementsOptions(content string) iter.Seq2[string, string] {
+	// A backslash at the end of a line continues it on the next one.
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	content = strings.TrimSuffix(strings.ReplaceAll(content, "\\\n", " "), "\\")
+	return func(yield func(name, value string) bool) {
+		for line := range strings.SplitSeq(content, "\n") {
+			// An option is the first field, its value at most the second.
+			fields := make([]string, 0, 2)
+			for field := range strings.FieldsSeq(stripRequirementsComment(line)) {
+				if fields = append(fields, field); len(fields) == cap(fields) {
+					break
+				}
+			}
+			if len(fields) == 0 || !strings.HasPrefix(fields[0], "-") {
+				continue
+			}
+			if name, value, ok := splitRequirementsOption(fields); ok && !yield(name, value) {
+				return
+			}
+		}
+	}
 }
 
 // requirementsOptionNames maps every accepted spelling to its long form.
@@ -261,16 +308,35 @@ func stripRequirementsComment(line string) string {
 	return line
 }
 
-func (p *requirementsParser) expand(value string) string {
-	return requirementsEnvRef.ReplaceAllStringFunc(value, func(ref string) string {
-		if v, ok := p.env[ref[2:len(ref)-1]]; ok {
-			if v != "" && !slices.Contains(p.idx.expanded, v) {
-				p.idx.expanded = append(p.idx.expanded, v)
-			}
-			return v
+// expand replaces the ${NAME} references in value. The error does not repeat
+// the value, which can be long and can hold a credential.
+func (p *requirementsParser) expand(value string) (string, error) {
+	errTooLong := fmt.Errorf("the value is longer than %d bytes", maxRequirementsOptions)
+	if len(value) > maxRequirementsOptions {
+		return "", errTooLong
+	}
+	var out strings.Builder
+	done := 0
+	for _, ref := range requirementsEnvRef.FindAllStringSubmatchIndex(value, -1) {
+		v, ok := p.env[value[ref[2]:ref[3]]]
+		if !ok {
+			continue
 		}
-		return ref
-	})
+		if v != "" && !slices.Contains(p.idx.expanded, v) {
+			p.idx.expanded = append(p.idx.expanded, v)
+		}
+		if out.Len()+ref[0]-done+len(v) > maxRequirementsOptions {
+			return "", errTooLong
+		}
+		out.WriteString(value[done:ref[0]])
+		out.WriteString(v)
+		done = ref[1]
+	}
+	if out.Len()+len(value)-done > maxRequirementsOptions {
+		return "", errTooLong
+	}
+	out.WriteString(value[done:])
+	return out.String(), nil
 }
 
 func appendUnique(list []string, v string) []string {
@@ -317,8 +383,9 @@ func (r RequirementsIndex) Env(base []string) []string {
 		out = append(out, "UV_DEFAULT_INDEX="+r.DefaultIndex)
 	}
 	var extra []string
+	inherited := strings.Fields(have["UV_INDEX"])
 	for _, v := range r.Indexes {
-		if !slices.Contains(strings.Fields(have["UV_INDEX"]), v) {
+		if !slices.Contains(inherited, v) {
 			extra = append(extra, v)
 		}
 	}

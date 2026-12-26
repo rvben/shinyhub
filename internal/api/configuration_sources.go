@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,37 +52,22 @@ func (s *Server) configurationSources(app *db.App) configurationSources {
 	dep, err := s.store.GetServingDeployment(app.ID)
 	if err == nil && dep.Status == db.DeploymentSucceeded {
 		out.BundleVersion = dep.Version
-		// A missing directory is unavailable, not proof that the bundle has no manifest.
-		if info, e := os.Stat(dep.BundleDir); e == nil && info.IsDir() {
-			path := filepath.Join(dep.BundleDir, deploy.ManifestFilename)
-			info, e := os.Lstat(path)
-			if os.IsNotExist(e) {
-				out.BundleStatus = "absent"
-			} else if e == nil && info.Mode().IsRegular() && info.Size() <= 1<<20 {
-				f, e := os.Open(path)
-				if e == nil {
-					data, re := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-					f.Close()
-					if re == nil && len(data) <= 1<<20 {
-						m, pe := deploy.ParseManifest(data)
-						if pe == nil {
-							out.BundleStatus = "available"
-							for key, value := range configurationManifestValues(m.App) {
-								if field, ok := out.Fields[key]; ok {
-									field.Source = "bundle"
-									field.Declared = value
-									field.Differs = field.Current != value
-									out.Fields[key] = field
-								}
-							}
-							for key := range m.App.Env {
-								out.BundleEnvKeys = append(out.BundleEnvKeys, key)
-							}
-							sort.Strings(out.BundleEnvKeys)
-						}
-					}
+		if m, ok := servingManifest(dep); ok && m == nil {
+			out.BundleStatus = "absent"
+		} else if ok {
+			out.BundleStatus = "available"
+			for key, value := range configurationManifestValues(m.App) {
+				if field, ok := out.Fields[key]; ok {
+					field.Source = "bundle"
+					field.Declared = value
+					field.Differs = field.Current != value
+					out.Fields[key] = field
 				}
 			}
+			for key := range m.App.Env {
+				out.BundleEnvKeys = append(out.BundleEnvKeys, key)
+			}
+			sort.Strings(out.BundleEnvKeys)
 		}
 	} else if err == db.ErrNotFound {
 		out.BundleStatus = "not_deployed"

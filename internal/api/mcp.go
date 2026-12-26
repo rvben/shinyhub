@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
+	"github.com/rvben/shinyhub/internal/fsx"
 )
 
 type mcpApp struct {
@@ -85,16 +85,16 @@ func servingManifest(dep *db.Deployment) (manifest *deploy.Manifest, ok bool) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, true
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+	if err != nil || !info.Mode().IsRegular() {
 		return nil, false
 	}
-	f, err := root.Open(deploy.ManifestFilename)
+	f, err := fsx.OpenRegularIn(root, deploy.ManifestFilename)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 {
+	data, err := fsx.ReadLimited(f, 1<<20)
+	if err != nil {
 		return nil, false
 	}
 	manifest, err = deploy.ParseManifest(data)

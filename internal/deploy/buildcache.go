@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/rvben/shinyhub/internal/fsx"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/sandbox"
+	"github.com/rvben/shinyhub/internal/storage"
 	"golang.org/x/sys/unix"
 )
 
@@ -517,10 +519,11 @@ func (c *buildCache) reuseRepositoryIndex(lockfile string, appEnv []string) (env
 	index := filepath.Join(c.renv, repositoryIndexDir)
 	marker := filepath.Join(c.dir, buildCacheRestored)
 	hash, err := func() (string, error) {
-		hash, err := hashLockfile(lockfile)
-		if err != nil {
+		h := sha256.New()
+		if err := hashLockfile(h, filepath.Dir(lockfile), filepath.Base(lockfile)); err != nil {
 			return "", err
 		}
+		hash := fmt.Sprintf("%x", h.Sum(nil))
 		last, err := os.ReadFile(marker)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", err
@@ -563,29 +566,19 @@ func envSets(env []string, name string) bool {
 // lockfileMaxBytes is far above the size of any real lockfile.
 const lockfileMaxBytes = 64 * MiB
 
-// hashLockfile returns the hash of a lockfile in a version directory. A running
-// app can write there, so what it finds may be a pipe or a device, which would
-// block the server or never end.
-func hashLockfile(path string) (string, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+// hashLockfile adds the lockfile called name in bundleDir to hash.
+func hashLockfile(hash hash.Hash, bundleDir, name string) error {
+	f, err := storage.OpenBundleFile(bundleDir, name)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", path)
-	}
-	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(f, lockfileMaxBytes+1))
 	if err != nil {
-		return "", err
+		return err
 	}
 	if n > lockfileMaxBytes {
-		return "", fmt.Errorf("%s is too large for a lockfile", path)
+		return fmt.Errorf("%s: %w for a lockfile", f.Name(), fsx.ErrTooLarge)
 	}
-	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+	return nil
 }

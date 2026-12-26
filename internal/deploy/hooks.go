@@ -10,24 +10,24 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/mattn/go-shellwords"
 	"github.com/rvben/shinyhub/internal/appenv"
 	"github.com/rvben/shinyhub/internal/appmetaspec"
 	"github.com/rvben/shinyhub/internal/autoscalespec"
+	"github.com/rvben/shinyhub/internal/boundtoml"
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/entitlementpolicy"
 	"github.com/rvben/shinyhub/internal/process"
 	"github.com/rvben/shinyhub/internal/pythontrace"
 	"github.com/rvben/shinyhub/internal/schedulespec"
 	slugpkg "github.com/rvben/shinyhub/internal/slug"
+	"github.com/rvben/shinyhub/internal/storage"
 )
 
 // ManifestFilename is the canonical bundle manifest name. It lives at the
@@ -358,8 +358,7 @@ func LoadSourceManifest(dir string) (*Manifest, error) {
 }
 
 func loadManifest(bundleDir string, parse func([]byte) (*Manifest, error)) (*Manifest, error) {
-	path := filepath.Join(bundleDir, ManifestFilename)
-	data, err := os.ReadFile(path)
+	data, err := storage.ReadBundleFile(bundleDir, ManifestFilename, appenv.MaxManifestBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -383,7 +382,7 @@ func ParseSourceManifest(data []byte) (*Manifest, error) {
 
 func parseManifest(data []byte, allowEntitlements bool) (*Manifest, error) {
 	var m Manifest
-	meta, err := toml.Decode(string(data), &m)
+	meta, err := boundtoml.Decode(data, &m, appenv.MaxManifestCost)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", ManifestFilename, err)
 	}

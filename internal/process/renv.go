@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/rvben/shinyhub/internal/fsx"
+	"github.com/rvben/shinyhub/internal/storage"
 )
 
 // RProjectLibraryDir is the bundle-relative library ShinyHub provisions for an
@@ -128,7 +129,7 @@ func EnsureInterposedRLibrary(bundleDir string) (string, error) {
 // against a host-installed renv, which needs no script in the bundle. An
 // activate.R that no profile sources is never run either way.
 func renvActivates(bundleDir string) bool {
-	f, err := os.Open(filepath.Join(bundleDir, ".Rprofile"))
+	f, err := storage.OpenBundleFile(bundleDir, ".Rprofile")
 	if err != nil {
 		return false
 	}
