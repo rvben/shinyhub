@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/rvben/shinyhub/internal/db"
 	"github.com/rvben/shinyhub/internal/deploy"
@@ -367,8 +366,8 @@ func projectedManifestSchedule(appID int64, base *db.Schedule, spec deploy.Sched
 	if err != nil {
 		return nil, err
 	}
-	out.MinRollIntervalSeconds = int(spec.MinRollInterval / time.Second)
-	out.MaxDeferAgeSeconds = int(spec.MaxDeferAge / time.Second)
+	out.MinRollIntervalSeconds = schedulespec.WholeSeconds(spec.MinRollInterval)
+	out.MaxDeferAgeSeconds = schedulespec.WholeSeconds(spec.MaxDeferAge)
 	out.OnFailure, err = schedulespec.ValidateOnFailure(spec.OnFailure, out.DeployTrigger, out.OnSuccess)
 	if err != nil {
 		return nil, err

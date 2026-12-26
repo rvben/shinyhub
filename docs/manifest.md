@@ -489,9 +489,9 @@ mirrors the CLI fields.
 | `disabled` | no | When `true`, the schedule row exists but the runner skips ticks. |
 | `deploy_trigger` | no | `never` (default), `first_deploy`, or `bundle_change`. `bundle_change` requires the authoritative last writer to match the current content digest and canonical command; changing code behind an unchanged `cmd` therefore dispatches again. See [Deploy-triggered runs](#deploy-triggered-runs). |
 | `on_success` | no | `none` (default) or `roll`. A roll replaces serving replicas after a successful job so process-global data is re-imported. |
-| `min_roll_interval` | no | Minimum duration between completed successful rolls, such as `1h`. |
+| `min_roll_interval` | no | Minimum duration between completed successful rolls, such as `1h`. A fraction of a second is rounded up. |
 | `roll_fallback` | no | `defer` (default) retries when a surge cannot fit; `restart` accepts downtime and replaces the pool stop-first. Requires `on_success = "roll"`. |
-| `max_defer_age` | no | Capacity-deferral deadline such as `6h`; `0` means unlimited. Requires `on_success = "roll"`. |
+| `max_defer_age` | no | Capacity-deferral deadline such as `6h`; `0` means unlimited. A fraction of a second is rounded up. Requires `on_success = "roll"`. |
 | `on_failure` | no | `quarantine` (default) stops the app when a cron or manual run fails after it may have written data. `keep_serving` keeps the app on the data of the last successful run and lets it start during a run, for a job that replaces its output atomically. Deployment runs always quarantine. Deploy and `plan` print a note for a data-publishing schedule that leaves it out; declare either value to settle it. Requires `deploy_trigger != "never"` or `on_success = "roll"`. See [Keeping the app up when a refresh fails](schedules.md#keeping-the-app-up-when-a-refresh-fails). |
 
 `run_on_register` is intentionally no longer accepted. Use `deploy_trigger =

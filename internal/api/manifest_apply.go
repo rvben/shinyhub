@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
-	"time"
 
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/db"
@@ -475,9 +474,9 @@ func manifestScheduleParams(appID int64, spec deploy.ScheduleSpec, deployTrigger
 		DeployTrigger:          deployTrigger,
 		Timezone:               tzPtr,
 		OnSuccess:              spec.OnSuccess,
-		MinRollIntervalSeconds: int(spec.MinRollInterval / time.Second),
+		MinRollIntervalSeconds: schedulespec.WholeSeconds(spec.MinRollInterval),
 		RollFallback:           spec.RollFallback,
-		MaxDeferAgeSeconds:     int(spec.MaxDeferAge / time.Second),
+		MaxDeferAgeSeconds:     schedulespec.WholeSeconds(spec.MaxDeferAge),
 		OnFailure:              spec.OnFailure,
 	}, nil
 }

@@ -213,3 +213,14 @@ func ValidateActivationPolicySeconds(action string, minRollIntervalSeconds int64
 	return ValidateActivationPolicy(action, time.Duration(minRollIntervalSeconds)*time.Second,
 		rollFallback, time.Duration(maxDeferAgeSeconds)*time.Second)
 }
+
+// WholeSeconds is the stored form of a duration from shinyhub.toml. A fraction
+// is rounded up, so that a short duration never turns into 0, which means that
+// none was set.
+func WholeSeconds(d time.Duration) int {
+	seconds := int(d / time.Second)
+	if d%time.Second > 0 && int64(seconds) < MaxRollIntervalSeconds {
+		seconds++
+	}
+	return seconds
+}

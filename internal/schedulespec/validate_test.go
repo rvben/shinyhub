@@ -318,3 +318,14 @@ func TestValidateOnFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestWholeSecondsNeverDropsAShortDuration(t *testing.T) {
+	for in, want := range map[time.Duration]int{
+		0: 0, 1: 1, 500 * time.Millisecond: 1, time.Second: 1, 1500 * time.Millisecond: 2, time.Hour: 3600,
+		1<<63 - 1: int(schedulespec.MaxRollIntervalSeconds),
+	} {
+		if got := schedulespec.WholeSeconds(in); got != want {
+			t.Errorf("%s is stored as %d s, want %d", in, got, want)
+		}
+	}
+}
