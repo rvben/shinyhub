@@ -185,11 +185,21 @@ and the creation and revocation of one-use tokens (`create_worker_join_token`,
   Cross-node shared mounts are rejected at deploy time, so an app's data always
   lives on the same node as the app.
 - A data directory on a worker belongs to one app. Deleting an app has every
-  worker that is up delete the app's files. A worker that is offline at that
-  moment, or does not answer in time, keeps them until an app with the same slug
-  starts on it; that app gets an empty directory and the old files are removed.
-  To free the space sooner, delete `<data-dir>/app-data/<slug>` on the worker
-  yourself.
+  worker that is up delete the app's files. The control plane remembers which
+  workers did not confirm that, because they were offline or did not answer in
+  time, and asks them again once they are up. Until such a worker has done it, no
+  app with the same slug, and no app that mounts data of that slug, starts on it.
+- A worker with an older version cannot delete these files and refuses the
+  request. After you delete an app and create one with the same slug, update the
+  worker before the new app can run there.
+- A worker that was away so long that it had to join as a new node no longer gets
+  these requests. It recognizes the files of another app by the owner it recorded
+  when that app started, and deletes them when the new app with that slug starts.
+  Until then, an app that mounts data of that slug does not start on that worker,
+  and the error says to start the new app there first. For an app that never
+  started with a worker version that records owners, delete
+  `<data-dir>/app-data/<slug>` on the worker yourself before you use the slug
+  again.
 - A worker can download only the bundles of apps the control plane told it to
   run, within ten minutes of the start or job that needs them.
 - App bundles are cached in `<data-dir>/bundles`. The worker checks the cache at

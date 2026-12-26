@@ -77,6 +77,9 @@ func (c *ElasticLauncher) Launch(ctx context.Context, owner db.ElasticOwner, res
 	if err := c.Store.BindElasticLaunch(ctx, owner, a.ReservationID, a.NodeID, a.RequestDigest); err != nil {
 		return nil, err
 	}
+	if err := FinishAppRemovals(ctx, c.Dialer, c.Store, worker, append([]string{request.Slug}, request.SharedMountSlugs...)...); err != nil {
+		return nil, err
+	}
 	if request.ContentDigest != "" {
 		if err := c.Store.GrantWorkerBundle(worker.NodeID, request.ContentDigest, bundleGrantTTL); err != nil {
 			return nil, err

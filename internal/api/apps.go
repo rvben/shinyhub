@@ -5064,7 +5064,6 @@ func (s *Server) deleteAppLocked(ctx context.Context, app *db.App) (string, erro
 	if s.metrics != nil {
 		s.metrics.ForgetApp(slug)
 	}
-	s.removeAppFromWorkers(ctx, app)
 	// This removal does not take the backup fence, unlike version/bundle
 	// pruning: a concurrent backup's DB snapshot either lists this app's
 	// active deployment or it doesn't. If it doesn't (the tombstone above
@@ -5096,6 +5095,7 @@ func (s *Server) deleteAppLocked(ctx context.Context, app *db.App) (string, erro
 		slog.Error("app delete: row removal failed after cleanup; tombstone retained", "slug", slug, "err", err)
 		return detail, nil
 	}
+	s.removeAppFromWorkers(ctx, app)
 	return "", nil
 }
 

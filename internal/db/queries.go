@@ -2409,9 +2409,18 @@ func (s *Store) IncrementDeployCount(slug string) error {
 
 // DeleteApp permanently removes the app and all its associated data.
 // FK cascades in the schema remove app_members and deployments automatically.
+// What workers keep of the app is recorded for removal at the same time.
 // Returns ErrNotFound if no app with the given slug exists.
 func (s *Store) DeleteApp(slug string) error {
-	result, err := s.db.Exec(`DELETE FROM apps WHERE slug = ?`, slug)
+	tx, err := s.d.beginWrite(context.Background(), s.rawDB(), 0)
+	if err != nil {
+		return fmt.Errorf("delete app: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(insertWorkerAppRemovals, slug); err != nil {
+		return fmt.Errorf("delete app: record it for the workers: %w", err)
+	}
+	result, err := tx.Exec(`DELETE FROM apps WHERE slug = ?`, slug)
 	if err != nil {
 		return fmt.Errorf("delete app: %w", err)
 	}
@@ -2422,7 +2431,7 @@ func (s *Store) DeleteApp(slug string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // --- Deployments ---
@@ -7012,6 +7021,10 @@ func (s *Store) RevokeWorker(nodeID string) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	// The hub never calls a revoked worker again.
+	if _, err := s.db.Exec(`DELETE FROM worker_app_removals WHERE node_id = ?`, nodeID); err != nil {
+		slog.Warn("remove app removals of a revoked worker", "node", nodeID, "err", err)
 	}
 	return nil
 }

@@ -379,6 +379,7 @@ func (r *ownerRuntime) run(octx context.Context, epoch int64) {
 		startLoop(func() { monitor.Run(octx, monitorInterval) })
 		slog.Info("worker-down monitor started", "timeout", workerTimeout, "interval", monitorInterval, "retention", workerRetention)
 	}
+	startLoop(func() { srv.RunWorkerAppRemovals(octx, time.Minute) })
 	startLoop(func() { watcher.Start(octx) })
 	startLoop(func() { srv.ReconcilePythonInstrumentation(octx) })
 	if !isClustered(cfg) {

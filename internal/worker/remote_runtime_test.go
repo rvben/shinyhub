@@ -932,7 +932,13 @@ func TestReplicaServer_WaitFrameMarksExitProof(t *testing.T) {
 	}
 }
 
-type refusingGranter struct{}
+// noRemovals is the store of a hub that has no deleted apps to report.
+type noRemovals struct{}
+
+func (noRemovals) ListWorkerAppRemovals(string) ([]db.WorkerAppRemoval, error) { return nil, nil }
+func (noRemovals) CompleteWorkerAppRemoval(string, int64) error                { return nil }
+
+type refusingGranter struct{ noRemovals }
 
 func (refusingGranter) GrantWorkerBundle(string, string, time.Duration) error {
 	return errors.New("database is down")
@@ -945,7 +951,7 @@ func TestRemoteRuntimeDoesNotStartWithoutABundleGrant(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dialed++ }))
 	defer ts.Close()
 	lookup := newStubLookup(db.Worker{NodeID: "node-a", Tier: "remote", Status: "up", AdvertiseAddr: "192.0.2.1:9443"})
-	for name, grants := range map[string]BundleGranter{"failing store": refusingGranter{}, "no store": nil} {
+	for name, grants := range map[string]HubStore{"failing store": refusingGranter{}, "no store": nil} {
 		rt := NewRemoteRuntime(lookup, "remote", &stubDialer{client: ts.Client(), base: ts.URL}, grants)
 		params := process.StartParams{Slug: "app", ContentDigest: "sha256:d"}
 		if _, err := rt.Start(context.Background(), params, io.Discard); err == nil {

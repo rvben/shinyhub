@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -14,38 +15,84 @@ import (
 // A worker that needs longer finishes its removal after the wait has ended.
 const workerAppRemovalTimeout = 10 * time.Second
 
-// removeAppFromWorkers has every reachable worker delete the files it keeps for
-// app, which can be on a worker the app has not run on for a long time. It is
-// best effort: a worker that is offline or fails keeps the files until another
-// app with the same slug starts on it, which removes them before it runs.
+// removeAppFromWorkers has the workers that are up delete the files they keep
+// for a deleted app, which can be on a worker the app has not run on for a long
+// time. What a worker does not confirm stays recorded: RunWorkerAppRemovals asks
+// again, and no app with the same slug starts on that worker before.
 func (s *Server) removeAppFromWorkers(ctx context.Context, app *db.App) {
-	if s.workerDialer == nil {
+	due, err := s.store.ListDueWorkerAppRemovals()
+	if err != nil {
+		slog.Warn("app delete: list workers; files on them are removed later", "slug", app.Slug, "app", app.ID, "err", err)
 		return
 	}
-	workers, err := s.store.ListWorkers()
-	if err != nil {
-		slog.Warn("app delete: list workers; files on them stay until the slug is used again", "slug", app.Slug, "app", app.ID, "err", err)
-		return
+	var removals []db.WorkerAppRemoval
+	for _, r := range due {
+		if r.AppID == app.ID {
+			removals = append(removals, r)
+		}
 	}
 	// The deletion goes on when its caller disconnects, and so does this.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerAppRemovalTimeout)
 	defer cancel()
+	s.finishWorkerAppRemovals(ctx, removals, slog.LevelWarn)
+}
+
+// RunWorkerAppRemovals has workers that come back delete the files of apps that
+// were deleted meanwhile, until ctx is done.
+func (s *Server) RunWorkerAppRemovals(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		due, err := s.store.ListDueWorkerAppRemovals()
+		if err != nil {
+			slog.Warn("list files of deleted apps on workers", "err", err)
+		}
+		// A worker that cannot do it, such as one with an older version, fails
+		// every time, so that is not worth a warning each round.
+		s.finishWorkerAppRemovals(ctx, due, slog.LevelDebug)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// finishWorkerAppRemovals asks all workers at the same time and returns when
+// each has answered or failed. The removals of one worker are done in turn.
+func (s *Server) finishWorkerAppRemovals(ctx context.Context, removals []db.WorkerAppRemoval, failed slog.Level) {
+	if s.workerDialer == nil {
+		return
+	}
+	perNode := map[string][]db.WorkerAppRemoval{}
+	for _, r := range removals {
+		perNode[r.NodeID] = append(perNode[r.NodeID], r)
+	}
 	var wg sync.WaitGroup
-	for _, w := range workers {
-		if w.Revoked() {
-			continue
-		}
-		if w.Status != "up" {
-			slog.Info("app delete: worker is not up; files it has of the app stay until the slug is used again", "slug", app.Slug, "app", app.ID, "node", w.NodeID, "status", w.Status)
-			continue
-		}
-		wg.Add(1)
-		go func(w db.Worker) {
-			defer wg.Done()
-			if err := worker.RemoveAppFiles(ctx, s.workerDialer, w, app.Slug, app.ID); err != nil {
-				slog.Warn("app delete: worker did not confirm the removal of the app's files", "slug", app.Slug, "app", app.ID, "node", w.NodeID, "err", err)
+	for node, removals := range perNode {
+		wg.Go(func() {
+			for _, r := range removals {
+				if err := s.finishWorkerAppRemoval(ctx, r); err != nil {
+					slog.Log(ctx, failed, "worker did not confirm the removal of a deleted app's files; it is asked again", "slug", r.Slug, "app", r.AppID, "node", node, "err", err)
+					if errors.Is(err, worker.ErrFilesNotRemoved) {
+						continue // it says nothing about the next app's files
+					}
+					return
+				}
+				slog.Info("worker removed the files of a deleted app", "slug", r.Slug, "app", r.AppID, "node", node)
 			}
-		}(*w)
+		})
 	}
 	wg.Wait()
+}
+
+func (s *Server) finishWorkerAppRemoval(ctx context.Context, r db.WorkerAppRemoval) error {
+	w, err := s.store.GetWorker(r.NodeID)
+	if err != nil {
+		return err
+	}
+	if err := worker.RemoveAppFiles(ctx, s.workerDialer, *w, r.Slug, r.AppID); err != nil {
+		return err
+	}
+	return s.store.CompleteWorkerAppRemoval(r.NodeID, r.AppID)
 }

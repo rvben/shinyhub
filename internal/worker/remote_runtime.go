@@ -50,9 +50,11 @@ const waitRetryBackoff = 2 * time.Second
 // takes, and every start grants anew.
 const bundleGrantTTL = 10 * time.Minute
 
-// BundleGranter records that a worker may download an app bundle. *db.Store
-// satisfies it.
-type BundleGranter interface {
+// HubStore is what the hub records about a worker before it tells the worker to
+// run an app. *db.Store satisfies it.
+type HubStore interface {
+	AppRemovals
+	// GrantWorkerBundle lets the worker download an app bundle.
 	GrantWorkerBundle(nodeID, digest string, ttl time.Duration) error
 }
 
@@ -87,9 +89,9 @@ type remoteRuntime struct {
 	lookup WorkerLookup
 	tier   string
 	dialer AgentDialer
-	// grants is asked before a worker is told to run an app. Without it no app
+	// store is asked before a worker is told to run an app. Without it no app
 	// with a bundle starts.
-	grants BundleGranter
+	store HubStore
 	// waitRetry paces Wait's re-dial of an unreachable worker. Tests shorten it.
 	waitRetry time.Duration
 }
@@ -99,24 +101,31 @@ func newRemoteRuntime(lookup WorkerLookup, tier string, dialer AgentDialer) *rem
 }
 
 // NewRemoteRuntime builds a tier-bound runtime that delegates to whichever
-// worker is currently live for the tier, dialing it over the mTLS tunnel. grants
-// lets that worker download the bundle of each app it is told to run.
-func NewRemoteRuntime(lookup WorkerLookup, tier string, dialer AgentDialer, grants BundleGranter) process.Runtime {
+// worker is currently live for the tier, dialing it over the mTLS tunnel.
+func NewRemoteRuntime(lookup WorkerLookup, tier string, dialer AgentDialer, store HubStore) process.Runtime {
 	r := newRemoteRuntime(lookup, tier, dialer)
-	r.grants = grants
+	r.store = store
 	return r
 }
 
-// grantBundle lets w download the bundle of p. A start without a digest names no
-// bundle; the worker refuses it.
-func (r *remoteRuntime) grantBundle(w db.Worker, p process.StartParams) error {
+// prepareWorker makes w ready to run p: it has the worker remove what deleted
+// apps left under the names p uses, and lets it download the bundle. A start
+// without a digest names no bundle; the worker refuses it.
+func (r *remoteRuntime) prepareWorker(ctx context.Context, w db.Worker, p process.StartParams) error {
 	if p.ContentDigest == "" {
 		return nil
 	}
-	if r.grants == nil {
+	if r.store == nil {
 		return fmt.Errorf("tier %q: no store for bundle grants", r.tier)
 	}
-	return r.grants.GrantWorkerBundle(w.NodeID, p.ContentDigest, bundleGrantTTL)
+	slugs := []string{p.Slug}
+	for _, m := range p.SharedMounts {
+		slugs = append(slugs, m.SourceSlug)
+	}
+	if err := FinishAppRemovals(ctx, r.dialer, r.store, w, slugs...); err != nil {
+		return err
+	}
+	return r.store.GrantWorkerBundle(w.NodeID, p.ContentDigest, bundleGrantTTL)
 }
 
 func encodeRemoteHandle(nodeID, containerID string) string {
@@ -383,15 +392,15 @@ func (r *remoteRuntime) Start(ctx context.Context, p process.StartParams, logWri
 	if err != nil {
 		return process.ReplicaEndpoint{}, err
 	}
-	if err := r.grantBundle(w, p); err != nil {
-		return process.ReplicaEndpoint{}, err
-	}
 	body, _ := json.Marshal(toStartRequest(p))
 
 	for attempt := 0; ; attempt++ {
-		ep, err := r.startOnce(ctx, w, body, logWriter)
+		err := r.prepareWorker(ctx, w, p)
 		if err == nil {
-			return ep, nil
+			var ep process.ReplicaEndpoint
+			if ep, err = r.startOnce(ctx, w, body, logWriter); err == nil {
+				return ep, nil
+			}
 		}
 		// Retry only a refused connection: the request never reached the worker,
 		// so re-POSTing cannot double-start a container. Any other failure (a
@@ -502,28 +511,6 @@ func checkContainerID(id string) error {
 // container.
 func isConnRefused(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED)
-}
-
-// RemoveAppFiles has a worker delete the files it keeps for a deleted app. The
-// worker answers when they are gone.
-func RemoveAppFiles(ctx context.Context, dialer AgentDialer, w db.Worker, slug string, appID int64) error {
-	client, base, err := dialer.DialWorker(w)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, fmt.Sprintf("%s/v1/apps/%s/%d", base, url.PathEscape(slug), appID), nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("worker app removal returned %d", resp.StatusCode)
-	}
-	return nil
 }
 
 func (r *remoteRuntime) Signal(h process.RunHandle, sig syscall.Signal) error {
@@ -667,7 +654,7 @@ func (r *remoteRuntime) RunOnce(ctx context.Context, p process.StartParams, logW
 	if err != nil {
 		return process.ExitInfo{}, err
 	}
-	if err := r.grantBundle(w, p); err != nil {
+	if err := r.prepareWorker(ctx, w, p); err != nil {
 		return process.ExitInfo{}, err
 	}
 	client, base, err := r.dialer.DialWorker(w)
