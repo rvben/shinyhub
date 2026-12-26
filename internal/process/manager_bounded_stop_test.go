@@ -78,8 +78,7 @@ func TestStopReplicaIncarnationWithin_BoundsAHungSignal(t *testing.T) {
 // is signalled again after KILL.
 func TestStopReplicaIncarnationWithin_EscalatesAcrossCalls(t *testing.T) {
 	rt := newPerPIDRuntime()
-	grace := 300 * time.Millisecond
-	mgr, gen, pid := startIgnoringSignals(t, rt, grace)
+	mgr, gen, pid := startIgnoringSignals(t, rt, time.Hour)
 	step := func() error { return mgr.StopReplicaIncarnationWithin("slow", 0, gen, 20*time.Millisecond) }
 
 	if err := step(); !errors.Is(err, process.ErrStopUnconfirmed) {
@@ -95,6 +94,10 @@ func TestStopReplicaIncarnationWithin_EscalatesAcrossCalls(t *testing.T) {
 		t.Fatalf("a step inside the grace window signalled again: %v", got)
 	}
 
+	// A short window that has passed takes the place of the long one, so that no
+	// step above can outlast its window on a busy machine.
+	grace := 10 * time.Millisecond
+	mgr.SetStopGrace(grace)
 	time.Sleep(grace)
 	if err := step(); !errors.Is(err, process.ErrStopUnconfirmed) {
 		t.Fatalf("step after grace = %v, want ErrStopUnconfirmed", err)
