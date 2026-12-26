@@ -49,6 +49,15 @@ detailed diagnostic sources. `deploy-hooks.log` records each hook's command,
 completion or failure, duration, and exit status; the deploy result separately
 reports declared, run, and runtime-skipped hook counts.
 
+## Rolling back while another deploy runs
+
+`shinyhub apps rollback <slug>` without `--to` returns to the version before the
+one that is live when you ask. If a deploy is running, the rollback waits for it.
+When that deploy goes live, the rollback changes nothing and answers `409` with
+the version that is live now, so that you can choose again. A rollback to a named
+deployment (`--to <id>`, `deployment_id` in the API, or a row in **Deployments**)
+goes ahead after the wait.
+
 ## Inspecting a failed attempt
 
 In **Deployments**, choose **Attempt logs** on the failed row. The viewer

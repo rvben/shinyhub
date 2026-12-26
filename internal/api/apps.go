@@ -4184,7 +4184,8 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var prev *db.Deployment
+	// live is what a rollback without a target steps back from.
+	var prev, live *db.Deployment
 
 	if reqBody.DeploymentID != nil {
 		// Targeted rollback: fetch the specific deployment and verify it belongs to this app.
@@ -4218,7 +4219,7 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "no previous deployment to roll back to")
 			return
 		}
-		prev = deployments[1]
+		live, prev = deployments[0], deployments[1]
 	}
 
 	if s.manager == nil {
@@ -4237,6 +4238,27 @@ func (s *Server) handleRollbackApp(w http.ResponseWriter, r *http.Request) {
 	app, ok = s.rereadAuthorizedApp(w, r, slug, app.ID)
 	if !ok {
 		return
+	}
+	if live != nil {
+		// "The previous version" was chosen before the wait for the lock. A
+		// deploy that finished meanwhile makes it the one before the previous,
+		// and what the caller wants to undo may be what just went live.
+		latest, err := s.store.ListRecentDeployments(app.ID, 1)
+		if err != nil {
+			writeInternal(w, r, "internal server error", err)
+			return
+		}
+		if len(latest) == 0 {
+			writeError(w, http.StatusConflict, "no previous deployment to roll back to")
+			return
+		}
+		if latest[0].ID != live.ID {
+			writeError(w, http.StatusConflict, fmt.Sprintf(
+				"%s was deployed again while this rollback waited: version %s (deployment #%d) is live now and nothing was rolled back. "+
+					"Choose again: repeat the rollback to go back from that version, or name the deployment to return to.",
+				slug, latest[0].Version, latest[0].ID))
+			return
+		}
 	}
 	if prev.Status == db.DeploymentSucceeded {
 		origin.PublisherName, origin.PublisherFingerprint = prev.Origin.PublisherName, prev.Origin.PublisherFingerprint

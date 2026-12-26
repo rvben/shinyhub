@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -627,6 +629,80 @@ func TestRollback_BootsSettingsCommittedWhileQueued(t *testing.T) {
 		t.Fatalf("rollback booted %+v, want the committed replicas 3", runs)
 	}
 	wantOutcome(t, h.lastRedeploy(), seq, db.RedeployCompleted, "rollback")
+}
+
+// "The previous version" means the one before what the caller saw live. When a
+// deploy finishes while the rollback waits for it, that is no longer one step
+// back from the live version, so the rollback asks again instead of going two.
+func TestRollback_AsksAgainWhenADeployFinishedWhileItWaited(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		deployed      bool // v3 goes live while the rollback waits
+		target        bool // the rollback names v1
+		wantStatus    int
+		wantRunsAtAll bool
+	}{
+		{"plain, new version", true, false, http.StatusConflict, false},
+		{"plain, unchanged", false, false, http.StatusOK, true},
+		{"explicit, new version", true, true, http.StatusOK, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const slug = "rbmoved"
+			h := newOutcomeHarness(t, slug, false)
+			promote := func(version string) *db.Deployment {
+				t.Helper()
+				dep, err := h.store.BeginDeployment(h.app.ID, version, t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := h.store.RecordDeploymentScheduleSnapshot(dep.ID, h.app.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.store.PromoteDeployment(dep.ID); err != nil {
+					t.Fatal(err)
+				}
+				return dep
+			}
+			first := promote("v1")
+			promote("v2")
+
+			release := sync.OnceFunc(h.srv.acquireDeployLock(slug))
+			defer release()
+			var body io.Reader
+			if tc.target {
+				body = strings.NewReader(fmt.Sprintf(`{"deployment_id":%d}`, first.ID))
+			}
+			req := httptest.NewRequest("POST", "/api/apps/"+slug+"/rollback", body)
+			req.Header.Set("Authorization", "Bearer "+h.token)
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				rec := httptest.NewRecorder()
+				h.srv.Router().ServeHTTP(rec, req)
+				done <- rec
+			}()
+			waitForGoroutineIn(t, done, "(*Server).handleRollbackApp", "(*Server).acquireDeployLock")
+			var third *db.Deployment
+			if tc.deployed {
+				third = promote("v3")
+			}
+			release()
+
+			rec := <-done
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("rollback: %d %s, want %d", rec.Code, rec.Body.String(), tc.wantStatus)
+			}
+			if runs := h.runs(); (len(runs) != 0) != tc.wantRunsAtAll {
+				t.Errorf("booted %+v, want any = %v", runs, tc.wantRunsAtAll)
+			}
+			if tc.wantStatus == http.StatusConflict {
+				for _, want := range []string{"v3", fmt.Sprintf("#%d", third.ID)} {
+					if !strings.Contains(rec.Body.String(), want) {
+						t.Errorf("answer %s does not name the live version (%s)", rec.Body.String(), want)
+					}
+				}
+			}
+		})
+	}
 }
 
 // blockingBody signals when a handler starts reading it and returns EOF only
