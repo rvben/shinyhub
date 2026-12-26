@@ -290,9 +290,10 @@ func (s *Server) handleDataPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Require a known Content-Length — chunked encoding makes quota math
-	// impossible without buffering the entire body first.
-	if r.ContentLength <= 0 {
+	// Require a known Content-Length: chunked encoding makes quota math
+	// impossible without buffering the entire body first. Zero is known, an
+	// empty file is a file.
+	if r.ContentLength < 0 {
 		writeError(w, http.StatusLengthRequired, "Content-Length required")
 		return
 	}

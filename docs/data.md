@@ -38,7 +38,10 @@ shinyhub data ls   <slug>
 shinyhub data rm   <slug> stale.csv
 ```
 
-The same operations are available from the UI under **Settings -> Data**.
+The same operations are available from the UI under **Settings -> Data**. An
+empty file, such as a `_SUCCESS` marker, can be pushed like any other. In the
+API, `PUT` needs a `Content-Length`, which may be `0`; a chunked upload is
+refused with `411`.
 
 ## Reading data back
 
@@ -96,8 +99,9 @@ uploaded `.html` or `.svg` rendered inline would execute as the dashboard.
 bundles (including retained versions and their runtime environments) plus its
 data dir. Allow headroom for retained versions and the next deployment. The
 check runs on every deployment upload and data `PUT` and is
-overwrite-aware: replacing a 100 MB file with a 50 MB one always succeeds. Set
-it to `0` to disable.
+overwrite-aware: replacing a 100 MB file with a 50 MB one always succeeds. An
+empty file adds nothing and is accepted even when the app is over its quota.
+Set it to `0` to disable.
 
 When publication fails, ShinyHub removes the rejected upload's archive and
 extracted files once it confirms the workers have stopped. If a backup or

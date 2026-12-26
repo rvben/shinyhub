@@ -3,8 +3,10 @@ package cli
 import (
 	"bytes"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/rvben/shinyhub/internal/api"
@@ -141,5 +143,55 @@ func TestIntegration_WrongDeployTokenIsRejected(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(out+err.Error()), "unauthorized") {
 		t.Fatalf("expected an unauthorized failure, got: %v / %q", err, out)
+	}
+}
+
+// An empty file goes through the real command and the real server, which need
+// to agree on how a length of zero is sent.
+func TestIntegration_DataPushStoresAnEmptyFile(t *testing.T) {
+	const token = "3f8a1c9b7e2d4f6a8b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a"
+	host := bootDeployTokenServer(t, token)
+	if _, err := runApps(t, host, token, "list"); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if err := ensureAppWithOutput(&cliConfig{Host: host, Token: token}, "demo", "", &stderr); err != nil {
+		t.Fatalf("create app: %v\n%s", err, stderr.String())
+	}
+	local := filepath.Join(t.TempDir(), "_SUCCESS")
+	if err := os.WriteFile(local, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := execCLI(t, "data", "push", "demo", local); err != nil {
+		t.Fatalf("data push: %v\n%s", err, out)
+	}
+	pulled := filepath.Join(t.TempDir(), "pulled")
+	if out, err := execCLI(t, "data", "pull", "demo", "_SUCCESS", "--dest", pulled); err != nil {
+		t.Fatalf("data pull: %v\n%s", err, out)
+	}
+	if got, err := os.ReadFile(pulled); err != nil || len(got) != 0 {
+		t.Errorf("pulled %q, %v; want the empty file back", got, err)
+	}
+}
+
+// A pipe has no size to send. It must not be taken for an empty file.
+func TestDataPush_RefusesAFileOfUnknownSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if w, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+			_, _ = w.WriteString("content")
+			_ = w.Close()
+		}
+	}()
+	srv, reqs, _ := setupCLITest(t)
+	_, err := runDataPush(srv.URL, "tok", "demo", path, "", false, dataStallTimeout)
+	if err == nil || !strings.Contains(err.Error(), "size") {
+		t.Errorf("error = %v, want one about the unknown size", err)
+	}
+	if len(*reqs) != 0 {
+		t.Errorf("sent %d requests, want none", len(*reqs))
 	}
 }

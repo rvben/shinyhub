@@ -233,7 +233,20 @@ for (const failure of ['onerror', 'ontimeout', 'onabort', 'status0', 'invalid-su
   });
 }
 
-test('invalid paths and empty files never start an upload; a replacement is visibly named', async t => {
+test('an empty file uploads like any other', async t => {
+  const h = harness(t); await settle();
+  const selected = h.choose('_SUCCESS', ''); h.submit('data-upload-form');
+  assert.equal(h.uploads.length, 1);
+  const xhr = h.uploads[0];
+  assert.equal(xhr.body, selected);
+  assert.equal(xhr.url, '/api/apps/forecast%20app/data/_SUCCESS');
+  xhr.upload.progress(0, 0);
+  assert.doesNotMatch(h.el('data-upload-status').textContent, /NaN/);
+  xhr.complete(200, {path: '_SUCCESS', size: 0, restarted: false}); await settle();
+  assert.match(h.el('data-upload-status').textContent, /File saved/);
+});
+
+test('invalid paths never start an upload; a replacement is visibly named', async t => {
   const h = harness(t, {api: async url => response(url.endsWith('/shared-data') ? [] : envelope([file('values.csv')]))}); await settle();
   h.choose();
   assert.equal(h.el('data-upload-btn').textContent, 'Replace file');
@@ -242,8 +255,6 @@ test('invalid paths and empty files never start an upload; a replacement is visi
     h.input('data-dest-input', path); h.submit('data-upload-form');
     assert.match(h.el('data-upload-status').textContent, /relative file path/);
   }
-  h.choose('empty.csv', ''); h.input('data-dest-input', 'empty.csv'); h.submit('data-upload-form');
-  assert.match(h.el('data-upload-status').textContent, /not empty/);
   assert.equal(h.uploads.length, 0);
 });
 

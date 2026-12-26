@@ -39,6 +39,26 @@ func TestQuotaCheck(t *testing.T) {
 	if err := QuotaCheck(900_000_000, 100_000_000, 200_000_000, quota); err != nil {
 		t.Errorf("want OK at exact cap, got %v", err)
 	}
+	// Usage above the quota, as after the quota was lowered.
+	for _, tc := range []struct {
+		name               string
+		existing, incoming int64
+		want               bool
+	}{
+		{"new empty file", 0, 0, true},
+		{"emptied file", 100, 0, true},
+		{"smaller file", 100, 99, true},
+		{"same size", 100, 100, true},
+		{"one byte more", 100, 101, false},
+		{"new file", 0, 1, false},
+	} {
+		if err := QuotaCheck(quota+1000, tc.existing, tc.incoming, quota); (err == nil) != tc.want {
+			t.Errorf("over quota, %s: %v, want accepted = %v", tc.name, err, tc.want)
+		}
+	}
+	if err := QuotaCheck(quota, 0, 0, quota); err != nil {
+		t.Errorf("an empty file fits a full quota, got %v", err)
+	}
 	if err := QuotaCheck(900_000_000, 0, 200_000_000, 0); err != nil {
 		t.Errorf("quota=0 means unlimited, got %v", err)
 	}

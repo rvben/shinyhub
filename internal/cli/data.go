@@ -487,6 +487,15 @@ func runDataPush(host, token, slug, localFile, dest string, restart bool, timeou
 		return dataPushResult{}, fmt.Errorf("stat file: %w", err)
 	}
 
+	if info.Size() == 0 {
+		// A pipe or a device reports no size either, whatever it holds.
+		if n, err := f.Read(make([]byte, 1)); n > 0 {
+			return dataPushResult{}, fmt.Errorf("the size of %s is not known in advance; copy it to a regular file and push that", localFile)
+		} else if err != nil && err != io.EOF {
+			return dataPushResult{}, fmt.Errorf("read file: %w", err)
+		}
+	}
+
 	encodedPath := encodeDataPath(dest)
 	rawURL := host + "/api/apps/" + slug + "/data/" + encodedPath
 	rawURL += fmt.Sprintf("?restart=%v", restart)
@@ -497,7 +506,13 @@ func runDataPush(host, token, slug, localFile, dest string, restart bool, timeou
 	watchdog := newStallWatchdogReader(f, timeout, cancel)
 	defer watchdog.stop()
 
-	req, err := http.NewRequestWithContext(ctx, "PUT", rawURL, watchdog)
+	var content io.Reader = watchdog
+	if info.Size() == 0 {
+		// net/http sends "Content-Length: 0" only for a body it knows to be
+		// empty. Any other reader of length 0 is one of unknown length to it.
+		content = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(ctx, "PUT", rawURL, content)
 	if err != nil {
 		return dataPushResult{}, fmt.Errorf("build request: %w", err)
 	}

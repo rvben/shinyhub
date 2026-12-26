@@ -388,24 +388,50 @@ func TestDataPut_AuditRecorded(t *testing.T) {
 	}
 }
 
-// TestDataPut_ZeroContentLength verifies that Content-Length: 0 is rejected
-// with 411 Length Required.
+// An empty file has a known length and is stored like any other, also when it
+// replaces a file and when the app has a quota.
 func TestDataPut_ZeroContentLength(t *testing.T) {
 	appsDir := t.TempDir()
 	dataDir := t.TempDir()
-	srv, store := newDataTestServer(t, appsDir, dataDir, 0)
+	srv, store := newDataTestServer(t, appsDir, dataDir, 1)
 
 	_, token := seedOwnerAndApp(t, store, "owner", "demo")
+	if err := os.MkdirAll(filepath.Join(dataDir, "demo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "demo", "old.txt"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	req := httptest.NewRequest(http.MethodPut, "/api/apps/demo/data/file.txt", http.NoBody)
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.ContentLength = 0
+	for _, name := range []string{"new.txt", "old.txt"} {
+		req := httptest.NewRequest(http.MethodPut, "/api/apps/demo/data/"+name, http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rr, req)
+
+		var stored struct {
+			Path   string `json:"path"`
+			Size   *int64 `json:"size"`
+			SHA256 string `json:"sha256"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &stored); rr.Code != http.StatusOK || err != nil {
+			t.Fatalf("PUT %s: %d %s (%v)", name, rr.Code, rr.Body.String(), err)
+		}
+		const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		if stored.Path != name || stored.Size == nil || *stored.Size != 0 || stored.SHA256 != emptySHA256 {
+			t.Errorf("PUT %s answered %s", name, rr.Body.String())
+		}
+		if got, err := os.ReadFile(filepath.Join(dataDir, "demo", name)); err != nil || len(got) != 0 {
+			t.Errorf("%s = %q, %v; want an empty file", name, got, err)
+		}
+	}
 
 	rr := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusLengthRequired {
-		t.Fatalf("expected 411, got %d: %s", rr.Code, rr.Body.String())
+	srv.Router().ServeHTTP(rr, dataListReq(t, "demo", token))
+	for _, name := range []string{"new.txt", "old.txt"} {
+		if !strings.Contains(rr.Body.String(), `"path":"`+name+`","size":0`) {
+			t.Errorf("listing lacks the empty %s: %s", name, rr.Body.String())
+		}
 	}
 }
 

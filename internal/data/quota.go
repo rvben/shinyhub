@@ -29,7 +29,8 @@ func ProjectedSize(used, existingDestSize, incoming int64) int64 {
 	return base + incoming
 }
 
-// QuotaCheck returns nil when the projected size fits inside quotaBytes.
+// QuotaCheck returns nil when the projected size fits inside quotaBytes or is
+// not larger than what is used already.
 // quotaBytes <= 0 disables the check.
 func QuotaCheck(used, existingDestSize, incoming, quotaBytes int64) error {
 	if quotaBytes <= 0 {
@@ -38,8 +39,9 @@ func QuotaCheck(used, existingDestSize, incoming, quotaBytes int64) error {
 	proj := ProjectedSize(used, existingDestSize, incoming)
 	remaining := quotaBytes - used + existingDestSize
 	// Compare against the space left: adding a client-supplied length to
-	// used can overflow, including when the quota itself is MaxInt64.
-	if incoming > remaining {
+	// used can overflow, including when the quota itself is MaxInt64. A write
+	// that adds nothing is fine even in an app that is over its quota.
+	if incoming > remaining && incoming > existingDestSize {
 		return &QuotaError{
 			QuotaBytes:     quotaBytes,
 			UsedBytes:      used,

@@ -233,7 +233,7 @@ export function createDataViewer({panel, app, api, canManage = false, onUnauthor
     const file = el('data-file-input').files?.[0]; if (!file) return;
     const rawPath = destination(); const invalid = validateDataPath(rawPath);
     const path = cleanPath(rawPath);
-    if (invalid || !file.size) { status('data-upload-status', invalid || 'Choose a file that is not empty.', true); return; }
+    if (invalid) { status('data-upload-status', invalid, true); return; }
     const restart = el('data-restart-input').checked;
     const request = xhrFactory ? xhrFactory() : new win.XMLHttpRequest(); xhr = request;
     const current = () => alive && xhr === request;
@@ -247,7 +247,7 @@ export function createDataViewer({panel, app, api, canManage = false, onUnauthor
     request.setRequestHeader('X-CSRF-Token', cookie('csrf_token'));
     request.upload.addEventListener('progress', event => {
       if (!current() || settled) return;
-      if (event.lengthComputable) { el('data-progress').value = Math.round(event.loaded / event.total * 100); status('data-upload-status', event.loaded >= event.total ? 'Upload sent. Waiting for the server to save the file…' : `Uploading… ${el('data-progress').value}%`); }
+      if (event.lengthComputable && event.total > 0) { el('data-progress').value = Math.round(event.loaded / event.total * 100); status('data-upload-status', event.loaded >= event.total ? 'Upload sent. Waiting for the server to save the file…' : `Uploading… ${el('data-progress').value}%`); }
       else el('data-progress').removeAttribute('value');
     });
     request.onload = () => {
