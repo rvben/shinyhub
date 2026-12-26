@@ -309,7 +309,7 @@ alert; the retry and overflow results are useful early warnings.
 | `shinyhub_app_state_transitions_total` | counter | `event` | App lifecycle transitions (`hibernate`, `wake`). |
 | `shinyhub_replica_restarts_total` | counter | - | Replica crash-restarts performed by the watchdog. A flapping app shows up as a rising restart rate. |
 | `shinyhub_schedule_runs_total` | counter | `slug`, `schedule`, `status` | Finished runs by terminal status: `succeeded`, `failed`, `timed_out`, `interrupted`, `cancelled`, or `superseded`. Counted once per run, by the writer that recorded the outcome. `succeeded`, `failed`, `timed_out` and `interrupted` are published at 0 as soon as a schedule is registered. Process-local: resets on restart and is recorded by the instance that runs the scheduler. |
-| `shinyhub_schedule_dispatch_failures_total` | counter | `slug`, `schedule`, `reason` | Cron and catch-up dispatches rejected before a run existed, so no run, audit event or `runs_total` sample records them. `reason` is `app_deploying`, `quarantined`, or `error`; all three are published at 0 per schedule. A shutdown is not counted. |
+| `shinyhub_schedule_dispatch_failures_total` | counter | `slug`, `schedule`, `reason` | Cron and catch-up dispatches rejected before a run existed, so no run, audit event or `runs_total` sample records them. `reason` is `app_deploying`, `quarantined`, or `error`; all three are published at 0 per schedule. A dispatch that waits for a deployment to finish is not a failure; `app_deploying` counts only the further boundaries that pass while one waits. A shutdown is not counted. |
 | `shinyhub_schedule_last_success_seconds` | gauge | `slug`, `schedule` | Unix timestamp of the most recent successful command run; absent until the first success. |
 | `shinyhub_schedule_last_failure_seconds` | gauge | `slug`, `schedule` | Unix timestamp at which the newest `failed` or `timed_out` run finished; absent when there is none. |
 | `shinyhub_schedule_last_interrupted_seconds` | gauge | `slug`, `schedule` | Unix timestamp at which the newest `interrupted` run was closed; absent when there is none. |
@@ -391,6 +391,9 @@ alerting pipeline:
 - `schedule_dispatch_rejected`, at `WARN`, when a cron or catch-up dispatch is
   rejected before a run starts. Fields: `app`, `schedule`, `schedule_id`,
   `trigger`, `reason`, and `err`.
+- `schedule_dispatch_deferred`, at `INFO`, when a cron or catch-up dispatch waits
+  for the app's deployment to finish. Fields: `app`, `schedule`, `schedule_id`,
+  and `trigger`.
 
 Run outcomes are also written to the audit log; see
 [schedules audit log](schedules.md#audit-log).

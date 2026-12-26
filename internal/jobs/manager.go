@@ -196,6 +196,10 @@ var ErrScheduleBusy = fmt.Errorf("a required deployment run of this schedule is 
 // It covers another admission's brief hold, not a producer run's execution.
 var manualAdmissionBudget = 2 * time.Second
 
+// scheduledAdmissionCheck is how often a waiting cron or catch-up run looks
+// whether a deployment has begun.
+const scheduledAdmissionCheck = time.Second
+
 // defaultMaxConcurrentRuns bounds total simultaneously executing schedule
 // runs across the manager.
 const defaultMaxConcurrentRuns = 32
@@ -741,6 +745,40 @@ func (m *Manager) Run(scheduleID int64, trigger string, userID *int64) (int64, e
 	return m.runAdmitted(context.Background(), scheduleID, trigger, userID, nil)
 }
 
+// RunScheduled starts the run a cron boundary or a catch-up asks for. It waits
+// as long as it takes for other work on the schedule to finish, but a
+// deployment ends the wait with ErrAppDeploying, and ctx ends it too. Once
+// admitted, the run no longer depends on ctx.
+func (m *Manager) RunScheduled(ctx context.Context, scheduleID int64, trigger string) (int64, error) {
+	return m.runAdmitted(ctx, scheduleID, trigger, nil, nil)
+}
+
+// waitScheduledAdmission enters a lock of the schedule. A deployment holds the
+// producer gate until it is finished, and what is due in that time is one run
+// after it, so its boundaries leave instead of lining up behind it.
+func (m *Manager) waitScheduledAdmission(ctx context.Context, scheduleID int64, try func() bool) error {
+	for !try() {
+		sched, err := m.store.GetSchedule(scheduleID)
+		if err != nil {
+			return fmt.Errorf("get schedule %d: %w", scheduleID, err)
+		}
+		pending, err := m.store.HasPendingDeployment(sched.AppID)
+		if err != nil {
+			return fmt.Errorf("check pending deployment for app %d: %w", sched.AppID, err)
+		}
+		if pending {
+			return ErrAppDeploying
+		}
+		step, cancel := context.WithTimeout(ctx, scheduledAdmissionCheck)
+		err = waitAdmission(step, try)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *Manager) runAdmitted(ctx context.Context, scheduleID int64, trigger string, userID *int64, refresh *refreshAdmission) (int64, error) {
 	if err := m.beginAdmission(false); err != nil {
 		return 0, err
@@ -756,18 +794,18 @@ func (m *Manager) runAdmitted(ctx context.Context, scheduleID int64, trigger str
 	// that publishes command B, and then execute stale A against B's bundle.
 	//
 	// A manual caller holds the app's deploy lock while it waits for an answer,
-	// so it gets a bounded wait. A cron boundary queues for as long as it takes.
+	// so it gets a bounded wait.
 	manual := refresh == nil && trigger == "manual"
+	scheduled := refresh == nil && !manual
 	waitCtx := ctx
 	if manual {
 		var cancel context.CancelFunc
 		waitCtx, cancel = context.WithTimeout(ctx, manualAdmissionBudget)
 		defer cancel()
 	}
-	enter := func(lock func(), try func() bool) error {
-		if refresh == nil && !manual {
-			lock()
-			return nil
+	enter := func(try func() bool) error {
+		if scheduled {
+			return m.waitScheduledAdmission(ctx, scheduleID, try)
 		}
 		err := waitAdmission(waitCtx, try)
 		if err != nil && manual && ctx.Err() == nil {
@@ -775,7 +813,7 @@ func (m *Manager) runAdmitted(ctx context.Context, scheduleID int64, trigger str
 		}
 		return err
 	}
-	if err := enter(admission.Lock, admission.TryLock); err != nil {
+	if err := enter(admission.TryLock); err != nil {
 		return 0, err
 	}
 	// Keep ordinary and recovery admission serialized through durable insertion.
@@ -785,7 +823,7 @@ func (m *Manager) runAdmitted(ctx context.Context, scheduleID int64, trigger str
 			return id, err
 		}
 	}
-	if err := enter(gate.RLock, gate.TryRLock); err != nil {
+	if err := enter(gate.TryRLock); err != nil {
 		return 0, err
 	}
 	if refresh != nil {

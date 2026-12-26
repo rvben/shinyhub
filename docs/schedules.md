@@ -912,6 +912,7 @@ either sees the old file or the new one - never a partial write.
 - **No per-schedule env or resource overrides.** Schedules inherit from the app.
 - **Timezone.** Each schedule fires in its effective timezone (see "Timezone resolution" above). Schedules without an explicit timezone inherit the server default; the fallback is always UTC, never the host `TZ`. Server-default changes take effect on restart - running schedules are not hot-reloaded on config change.
 - **`run_once` catch-up runs at startup only.** It starts one run however many boundaries passed, and a run that failed while the server was up is retried only at the next startup.
+- **A boundary during a deployment waits for it.** A cron or catch-up run that is due while its app is being deployed starts when the deployment finishes, with the new bundle, and keeps its `trigger`. However many boundaries the deployment spans, one run follows it. The wait is not stored: if the server stops first, `missed` decides at the next startup.
 - **Native runtime read-only enforcement.** RO is a convention for native (filesystem permits writes through the symlink). Producer semantics require native execution; use atomic replacement and appropriate filesystem permissions for the data contract.
 - **Activation scope.** `on_success = "roll"` supports self-rolls for multiplex and grouped apps on the native runtime. Unsupported topology is rejected when the schedule or app placement is written; `roll_fallback` applies only to a supported roll that fails capacity admission.
 

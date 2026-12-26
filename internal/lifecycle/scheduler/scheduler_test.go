@@ -21,7 +21,7 @@ type fakeJobs struct {
 	err      error // returned by Run after recording the call
 }
 
-func (f *fakeJobs) Run(id int64, trigger string, userID *int64) (int64, error) {
+func (f *fakeJobs) RunScheduled(_ context.Context, id int64, trigger string) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, id)
@@ -36,7 +36,7 @@ func (f *fakeJobs) Run(id int64, trigger string, userID *int64) (int64, error) {
 }
 
 func (f *fakeJobs) RunDeployObligation(obligation *db.ScheduleDeployObligation) (int64, error) {
-	return f.Run(obligation.ScheduleID, TriggerDeploy, nil)
+	return f.RunScheduled(context.Background(), obligation.ScheduleID, TriggerDeploy)
 }
 
 func (f *fakeJobs) callCount() int {

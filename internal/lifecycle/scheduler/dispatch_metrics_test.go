@@ -44,7 +44,6 @@ func TestScheduler_Dispatch_CountsRejectionsByReason(t *testing.T) {
 		err  error
 		want []dispatchFailure
 	}{
-		{"deploying", fmt.Errorf("run: %w", jobspkg.ErrAppDeploying), []dispatchFailure{{"sales", "nightly", DispatchRejectAppDeploying}}},
 		{"quarantined", fmt.Errorf("run: %w", jobspkg.ErrAppCompatibilityQuarantined), []dispatchFailure{{"sales", "nightly", DispatchRejectQuarantined}}},
 		{"other", errors.New("disk full"), []dispatchFailure{{"sales", "nightly", DispatchRejectError}}},
 		// A stopping manager is shutdown, not a rejection.
@@ -82,7 +81,7 @@ func TestScheduler_MissedRunRejection_IsNamed(t *testing.T) {
 			1: {ID: 99, ScheduleID: 1, StartedAt: time.Now().Add(-25 * time.Hour).UTC(), Status: "succeeded"},
 		},
 	}
-	fj := &fakeJobs{err: jobspkg.ErrAppDeploying}
+	fj := &fakeJobs{err: jobspkg.ErrAppCompatibilityQuarantined}
 	m := &fakeMetrics{}
 	s := New(fj, store, time.UTC)
 	s.SetMetrics(m)
@@ -96,7 +95,7 @@ func TestScheduler_MissedRunRejection_IsNamed(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if _, got := m.snapshot(); len(got) > 0 {
-			want := dispatchFailure{"app-4", "refresh", DispatchRejectAppDeploying}
+			want := dispatchFailure{"app-4", "refresh", DispatchRejectQuarantined}
 			if len(got) != 1 || got[0] != want {
 				t.Fatalf("dispatch failures = %v, want [%v]", got, want)
 			}

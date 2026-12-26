@@ -37,7 +37,7 @@ const (
 // Jobs is the narrow interface scheduler needs from the jobs package, satisfied
 // by *jobs.Manager. Kept here to avoid an import cycle in tests.
 type Jobs interface {
-	Run(scheduleID int64, trigger string, userID *int64) (int64, error)
+	RunScheduled(ctx context.Context, scheduleID int64, trigger string) (int64, error)
 	RunDeployObligation(obligation *db.ScheduleDeployObligation) (int64, error)
 }
 
@@ -95,6 +95,22 @@ type Scheduler struct {
 	cron    *cron.Cron
 	entries map[int64]cron.EntryID
 	started bool
+	// deferred holds, by schedule, the one dispatch that waits for the app's
+	// deployment to finish.
+	deferred map[int64]*deferredDispatch
+	// retries counts the dispatches retryDeferred has under way.
+	retries sync.WaitGroup
+	// waitCtx ends the wait of dispatches that are not admitted yet.
+	waitCtx    context.Context
+	cancelWait context.CancelFunc
+}
+
+// deferredDispatch is a cron or catch-up run that is due while its app is being
+// deployed. The run must not use the bundle that is about to be replaced, and
+// it is still owed: the next boundary can be a week away.
+type deferredDispatch struct {
+	trigger string
+	running bool // a retry is under way
 }
 
 // New creates a Scheduler. defaultLoc is the server-level timezone fallback
@@ -110,6 +126,9 @@ func New(jobs Jobs, store Store, defaultLoc *time.Location) *Scheduler {
 		store:      store,
 		defaultLoc: defaultLoc,
 		entries:    map[int64]cron.EntryID{},
+		deferred:   map[int64]*deferredDispatch{},
+		waitCtx:    context.Background(),
+		cancelWait: func() {},
 	}
 }
 
@@ -130,6 +149,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	// API/UI validation surface; the seconds field is intentionally not exposed.
 	s.cron = cron.New()
 	s.started = true
+	s.waitCtx, s.cancelWait = context.WithCancel(ctx)
 	s.mu.Unlock()
 
 	// Owner startup terminalizes inherited running rows while holding every
@@ -171,24 +191,30 @@ func (s *Scheduler) Start(ctx context.Context) error {
 				return
 			case <-ticker.C:
 				s.reconcileDeployRuns()
+				s.retryDeferred()
 			}
 		}
 	}()
 	return nil
 }
 
-// Stop cancels the cron loop, waiting for in-flight callbacks to return.
+// Stop cancels the cron loop, waiting for in-flight dispatches to return. A
+// dispatch that is not admitted yet is dropped: the missed-run policy decides
+// at the next start whether its boundary is caught up.
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
 	c := s.cron
 	s.cron = nil
 	s.started = false
 	s.entries = map[int64]cron.EntryID{}
+	s.deferred = map[int64]*deferredDispatch{}
+	s.cancelWait()
 	s.mu.Unlock()
 	if c == nil {
 		return
 	}
 	<-c.Stop().Done()
+	s.retries.Wait()
 }
 
 // Reload re-registers a schedule (post-create or post-update). If the schedule
@@ -254,13 +280,12 @@ func (s *Scheduler) register(sched *db.Schedule) error {
 		return ErrNotStarted
 	}
 	spec := s.prefixedSpec(sched)
-	app, err := s.store.GetAppByID(sched.AppID)
-	if err != nil {
-		return fmt.Errorf("get app %d: %w", sched.AppID, err)
-	}
 	// A rename or app change reaches here through Reload, so the identity
 	// captured now is current for every dispatch of this entry.
-	target := dispatchTarget{scheduleID: sched.ID, name: sched.Name, slug: app.Slug}
+	target, err := s.target(sched)
+	if err != nil {
+		return err
+	}
 	id, err := c.AddFunc(spec, func() { s.dispatch(target, TriggerSchedule) })
 	if err != nil {
 		return fmt.Errorf("parse cron %q: %w", spec, err)
@@ -282,22 +307,122 @@ type dispatchTarget struct {
 	slug       string
 }
 
-// dispatch starts one cron or catch-up run. A rejection here leaves no run
-// row, audit event or run counter behind, so it is logged by name and counted
-// by reason; otherwise a schedule that never runs looks like one that is idle.
+func (s *Scheduler) target(sched *db.Schedule) (dispatchTarget, error) {
+	app, err := s.store.GetAppByID(sched.AppID)
+	if err != nil {
+		return dispatchTarget{}, fmt.Errorf("get app %d: %w", sched.AppID, err)
+	}
+	return dispatchTarget{scheduleID: sched.ID, name: sched.Name, slug: app.Slug}, nil
+}
+
+// dispatch starts one cron or catch-up run, or leaves it for retryDeferred when
+// the app is being deployed.
 func (s *Scheduler) dispatch(t dispatchTarget, trigger string) {
-	_, err := s.jobs.Run(t.scheduleID, trigger, nil)
+	err := s.run(t.scheduleID, trigger)
 	if err == nil {
+		s.settleDeferred(t.scheduleID)
 		return
 	}
+	if errors.Is(err, jobs.ErrAppDeploying) && s.deferDispatch(t.scheduleID, trigger) {
+		slog.Info("schedule_dispatch_deferred", "app", t.slug, "schedule", t.name, "schedule_id", t.scheduleID, "trigger", trigger)
+		return
+	}
+	s.reportRejected(t, trigger, err)
+}
+
+func (s *Scheduler) run(scheduleID int64, trigger string) error {
+	s.mu.Lock()
+	ctx := s.waitCtx
+	s.mu.Unlock()
+	_, err := s.jobs.RunScheduled(ctx, scheduleID, trigger)
+	return err
+}
+
+// settleDeferred drops a waiting dispatch that a later boundary has overtaken:
+// the run that boundary got is the one owed after the deployment.
+func (s *Scheduler) settleDeferred(scheduleID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d := s.deferred[scheduleID]; d != nil && !d.running {
+		delete(s.deferred, scheduleID)
+	}
+}
+
+// deferDispatch keeps a dispatch until the app's deployment has finished. It
+// reports false when one for the schedule already waits, because that run
+// covers this boundary too, and when the scheduler has stopped.
+func (s *Scheduler) deferDispatch(scheduleID int64, trigger string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started || s.deferred[scheduleID] != nil {
+		return false
+	}
+	s.deferred[scheduleID] = &deferredDispatch{trigger: trigger}
+	return true
+}
+
+// retryDeferred starts every deferred dispatch again. Each runs by itself,
+// since starting a run can wait for another producer of the same app.
+func (s *Scheduler) retryDeferred() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, d := range s.deferred {
+		if d.running {
+			continue
+		}
+		d.running = true
+		s.retries.Go(func() {
+			settled := s.retryDispatch(id, d.trigger)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			d.running = false
+			if settled && s.deferred[id] == d {
+				delete(s.deferred, id)
+			}
+		})
+	}
+}
+
+// retryDispatch starts the deferred dispatch of a schedule and reports whether
+// it is settled: started, rejected for a reason that waiting does not solve, or
+// no longer wanted because the schedule was deleted or disabled.
+func (s *Scheduler) retryDispatch(scheduleID int64, trigger string) bool {
+	sched, err := s.store.GetSchedule(scheduleID)
+	if errors.Is(err, db.ErrNotFound) || err == nil && !sched.Enabled {
+		slog.Info("deferred schedule dispatch dropped: schedule is gone or disabled", "schedule_id", scheduleID)
+		return true
+	}
+	if err != nil {
+		slog.Warn("deferred schedule dispatch: get schedule", "schedule_id", scheduleID, "err", err)
+		return false
+	}
+	target, err := s.target(sched)
+	if err != nil {
+		slog.Warn("deferred schedule dispatch", "schedule_id", scheduleID, "err", err)
+		return errors.Is(err, db.ErrNotFound)
+	}
+	err = s.run(scheduleID, trigger)
+	if errors.Is(err, jobs.ErrAppDeploying) {
+		return false
+	}
+	if err != nil {
+		s.reportRejected(target, trigger, err)
+	}
+	return true
+}
+
+// reportRejected accounts for a dispatch that made no run. It leaves no run
+// row, audit event or run counter behind, so it is logged by name and counted
+// by reason; otherwise a schedule that never runs looks like one that is idle.
+func (s *Scheduler) reportRejected(t dispatchTarget, trigger string, err error) {
 	attrs := []any{
 		"app", t.slug, "schedule", t.name, "schedule_id", t.scheduleID,
 		"trigger", trigger, "err", err,
 	}
-	if errors.Is(err, jobs.ErrManagerStopped) {
+	if errors.Is(err, jobs.ErrManagerStopped) || errors.Is(err, context.Canceled) {
 		// Shutdown, not a missed run: the next owner's missed-run policy
 		// decides whether this boundary is caught up.
-		slog.Info("schedule dispatch skipped: jobs manager stopped", attrs...)
+		slog.Info("schedule dispatch skipped: the server is stopping", attrs...)
 		return
 	}
 	reason := DispatchRejectError
@@ -333,12 +458,12 @@ func (s *Scheduler) dispatchMissedIfDue(sched *db.Schedule) {
 	}
 	next := schedule.Next(last.StartedAt)
 	if next.Before(time.Now()) {
-		app, err := s.store.GetAppByID(sched.AppID)
+		target, err := s.target(sched)
 		if err != nil {
-			slog.Warn("missed-run dispatch: get app", "schedule", sched.Name, "schedule_id", sched.ID, "err", err)
+			slog.Warn("missed-run dispatch", "schedule", sched.Name, "schedule_id", sched.ID, "err", err)
 			return
 		}
-		go s.dispatch(dispatchTarget{scheduleID: sched.ID, name: sched.Name, slug: app.Slug}, TriggerMissed)
+		go s.dispatch(target, TriggerMissed)
 	}
 }
 
