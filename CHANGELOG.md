@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.27.7](https://github.com/rvben/shinyhub/compare/v0.27.6...v0.27.7) - 2026-12-26
+
+### Fixed
+
+- **process**: keep sparse files sparse and link one separated copy ([79c11ec](https://github.com/rvben/shinyhub/commit/79c11ecd9a87a778098ee2608c511c61273c9c1e))
+- **deploy**: let only a new version change the app's managed Pythons ([13c0f0a](https://github.com/rvben/shinyhub/commit/13c0f0af89772032248069d99c4c6666cf2437b1))
+- **deploy**: bound what the server reads from an app's bundle ([92f87dd](https://github.com/rvben/shinyhub/commit/92f87dda51b7a6fb0fd3813ba658bbf3705062d8))
+- **lifecycle**: keep surviving replicas reachable after failed sleep ([bc19e52](https://github.com/rvben/shinyhub/commit/bc19e529c92c64cee2c757e963d3ce42da9e4dc7))
+
 ## [0.27.6](https://github.com/rvben/shinyhub/compare/v0.27.5...v0.27.6) - 2026-12-26
 
 ### Upgrade notes
