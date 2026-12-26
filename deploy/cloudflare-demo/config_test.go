@@ -230,11 +230,23 @@ func TestCloudflareDemoDeploysAfterSuccessfulReleases(t *testing.T) {
 		`steps.transport-smoke.outcome == 'success' && steps.browser-smoke.outcome == 'success'`,
 		`node ./scripts/demo-alert-silence.mjs success`,
 		`node ./scripts/demo-alert-silence.mjs failure`,
-		`run: npm run test:runtime`,
+		`run: make test-worker-runtime`,
 	} {
 		if !strings.Contains(workflowSource, required) {
 			t.Errorf("demo deployment workflow is missing %q", required)
 		}
+	}
+	makefile, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, runtimeTarget, found := strings.Cut(string(makefile), "\ntest-worker-runtime:")
+	if !found {
+		t.Fatal("the Makefile must have a test-worker-runtime target")
+	}
+	runtimeRecipe, _, _ := strings.Cut(runtimeTarget, "\n\n")
+	if !strings.Contains(runtimeRecipe, "npm run test:runtime") {
+		t.Errorf("test-worker-runtime must run the Workers runtime tests, got %q", runtimeRecipe)
 	}
 	deployStart := strings.Index(workflowSource, "\n  deploy:\n")
 	restoreStart := strings.Index(workflowSource, "\n  restore-alerting:\n")
