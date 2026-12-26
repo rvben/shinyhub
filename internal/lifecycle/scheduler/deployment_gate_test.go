@@ -116,3 +116,77 @@ func TestScheduler_StopDoesNotWaitForADeployment(t *testing.T) {
 	release()
 	<-stopped
 }
+
+// A reload that waits for running work pauses admissions. The server goes on
+// when the reload gives up, so a run that fell due meanwhile is still owed,
+// whether a deployment ran at the time or not.
+func TestScheduler_RunDueWhileAReloadWaitsIsKept(t *testing.T) {
+	for _, deploying := range []bool{false, true} {
+		s, jm, store, m, id, deploy := startWithJobManager(t)
+		t.Cleanup(s.Stop)
+		target := dispatchTarget{scheduleID: id, name: "refresh", slug: "demo"}
+		var pending *db.Deployment
+		if deploying {
+			pending = deploy("v2")
+			s.dispatch(target, TriggerSchedule)
+		}
+		resume := jm.PauseAdmissions()
+		if !deploying {
+			s.dispatch(target, TriggerSchedule)
+		}
+		s.retryNow(t)
+		if s.waiting() != 1 {
+			t.Fatalf("deploying %v: %d runs wait during the reload, want 1", deploying, s.waiting())
+		}
+		resume()
+		if deploying {
+			if err := store.PromoteDeployment(pending.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		eventually(t, "the run after the reload", func() bool {
+			runs, err := store.ListScheduleRuns(id, 50, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(runs) == 1 && runs[0].Status == "succeeded" && s.waiting() == 0
+		})
+		if _, failures := m.snapshot(); len(failures) != 0 {
+			t.Errorf("deploying %v: dispatch failures = %v, want none", deploying, failures)
+		}
+	}
+}
+
+// Unmounting shared data pauses the runs of one app while its processes stop.
+// The run that falls due then starts afterwards, and trying it every second
+// leaves no records of runs that never were.
+func TestScheduler_RunDueWhileTheAppIsPausedLeavesOneRecord(t *testing.T) {
+	s, jm, store, m, id, _ := startWithJobManager(t)
+	t.Cleanup(s.Stop)
+	app, err := store.GetAppBySlug("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume, err := jm.TryPauseAppRuns(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.dispatch(dispatchTarget{scheduleID: id, name: "refresh", slug: "demo"}, TriggerSchedule)
+	for range 3 {
+		s.retryNow(t)
+	}
+	resume()
+	eventually(t, "the run after the pause", func() bool {
+		runs, err := store.ListScheduleRuns(id, 50, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runs) > 1 {
+			t.Fatalf("%d records for one boundary, the last %q", len(runs), runs[0].Status)
+		}
+		return len(runs) == 1 && runs[0].Status == "succeeded" && s.waiting() == 0
+	})
+	if _, failures := m.snapshot(); len(failures) != 0 {
+		t.Errorf("dispatch failures = %v, want none", failures)
+	}
+}

@@ -445,6 +445,13 @@ func (m *Manager) commitAdmission(runID, appID int64, cancel context.CancelFunc,
 	return nil
 }
 
+// appRunsClosed reports whether the app admits no runs for now.
+func (m *Manager) appRunsClosed(appID int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.blockedApps[appID] || m.pausedApps[appID] > 0
+}
+
 // unregisterActive removes a completed run from the active set.
 func (m *Manager) unregisterActive(runID int64) {
 	m.mu.Lock()
@@ -873,6 +880,12 @@ func (m *Manager) runAdmitted(ctx context.Context, scheduleID int64, trigger str
 	} else if quarantined && !schedulePublishesData(sched, trigger) {
 		gate.RUnlock()
 		return 0, ErrAppCompatibilityQuarantined
+	}
+	// commitAdmission decides, but only after the run has its record. A caller
+	// that tries again until the app admits runs would leave one each time.
+	if m.appRunsClosed(app.ID) {
+		gate.RUnlock()
+		return 0, ErrManagerStopped
 	}
 	// Hold a read admission fence from the pending-deployment check through
 	// transfer to the launched run. A deploy's exclusive producer barrier can

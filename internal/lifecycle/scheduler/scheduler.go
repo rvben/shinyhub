@@ -316,18 +316,26 @@ func (s *Scheduler) target(sched *db.Schedule) (dispatchTarget, error) {
 }
 
 // dispatch starts one cron or catch-up run, or leaves it for retryDeferred when
-// the app is being deployed.
+// the app is being deployed or the server admits no work for now.
 func (s *Scheduler) dispatch(t dispatchTarget, trigger string) {
 	err := s.run(t.scheduleID, trigger)
 	if err == nil {
 		s.settleDeferred(t.scheduleID)
 		return
 	}
-	if errors.Is(err, jobs.ErrAppDeploying) && s.deferDispatch(t.scheduleID, trigger) {
+	if passes(err) && s.deferDispatch(t.scheduleID, trigger) {
 		slog.Info("schedule_dispatch_deferred", "app", t.slug, "schedule", t.name, "schedule_id", t.scheduleID, "trigger", trigger)
 		return
 	}
 	s.reportRejected(t, trigger, err)
+}
+
+// passes reports whether a dispatch rejected with err can succeed later. The job
+// manager also gives ErrManagerStopped while a reload waits for running work or
+// the runs of one app are paused, and admits runs again afterwards. When the
+// server does stop, Stop drops what still waits.
+func passes(err error) bool {
+	return errors.Is(err, jobs.ErrAppDeploying) || errors.Is(err, jobs.ErrManagerStopped)
 }
 
 func (s *Scheduler) run(scheduleID int64, trigger string) error {
@@ -402,7 +410,7 @@ func (s *Scheduler) retryDispatch(scheduleID int64, trigger string) bool {
 		return errors.Is(err, db.ErrNotFound)
 	}
 	err = s.run(scheduleID, trigger)
-	if errors.Is(err, jobs.ErrAppDeploying) {
+	if passes(err) {
 		return false
 	}
 	if err != nil {
