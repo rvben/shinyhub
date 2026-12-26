@@ -6,6 +6,119 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.27.6](https://github.com/rvben/shinyhub/compare/v0.27.5...v0.27.6) - 2026-12-26
+
+### Upgrade notes
+
+Do these with the upgrade:
+
+- Update the hub and its workers together. After you delete an app, a worker with an older version starts no app with the same name, and no app that mounts data of that name, until you update the worker.
+- Restart running apps after the upgrade. Each `requirements.txt` app then gets its own copy of its Python packages; earlier versions shared package files between apps. Redeploy an app if you want its packages installed again from the index.
+- On hosts with native user isolation, install and restart the new `shinyhub-native-broker` too. It does not upgrade with ShinyHub.
+
+Check whether these apply to you:
+
+- Docker: if a network named `shinyhub-apps` exists that is not a bridge with `com.docker.network.bridge.enable_icc=false`, apps and scheduled runs do not start. Stop the containers on it, run `docker network rm shinyhub-apps` and start the apps again. ShinyHub creates the network itself.
+- On Postgres, the upgrade adds indexes to the schedule and fleet history. That takes about 10 seconds per million recorded runs, and writes to those tables wait meanwhile.
+- `requirements.txt` builds no longer read the uv cache of the service user. A host without a package index that relied on filling that cache beforehand needs another source.
+- With forward-auth enabled next to GitHub, Google or OIDC sign-up, new accounts from that sign-up get a suffix in their name (not with `username_claim`). Existing accounts keep their names. Check the accounts that the startup log lists.
+- With a separate app origin, opening an app needs cookies, and a sign-in link works only in the browser that asked for it. Someone who opens an app during the upgrade may have to open it again.
+- Mounting another app's data needs manager rights on both apps. Existing mounts stay.
+- A service credential can open the private apps in its allowlist, and apps receive the credential's own role in `X-Shinyhub-App-Role`.
+- `fleet apply --prune` keeps old apps while any app in the file failed, conflicted or still needs `--adopt`.
+- `fleet verify` fails when it gets no freshness information.
+- `--min-roll-interval` and `--max-defer-age` accept whole seconds only.
+- `schedule add --if-not-exists` exits with 5 when a retired schedule has that name.
+- The deploy event stream no longer has events for the cleanup phase.
+
+What you may notice:
+
+- The first deploy of every app after the upgrade, and the first start of an existing `requirements.txt` version, take longer once. Later deploys reuse the app's own build cache.
+- Apps use more disk: packages are no longer shared between apps, and each app keeps a build cache.
+- Workers download and unpack each bundle again at the next start of an app. They remove old bundle folders once no container uses them, and bundles that were not used for seven days.
+- The version that the latest deploy replaced is always kept, for rollback.
+- Viewers and visitors see a general message instead of an app's crash text. Status, exit code and time stay visible.
+
+### Added
+
+- **worker**: add one-use join tokens for workers ([8fc8c34](https://github.com/rvben/shinyhub/commit/8fc8c343e63b261cccde460cd1a73ab897c6a439))
+
+### Fixed
+
+- **deploy**: let processes start at different app ports ([6ac15bb](https://github.com/rvben/shinyhub/commit/6ac15bb302016df6bd3354aa8b82b9c4e77a1add))
+- **db**: answer schedule and fleet pages from indexes on a long history ([425ebfd](https://github.com/rvben/shinyhub/commit/425ebfd03e48772e2940630afa881cb7c107244f))
+- **lifecycle**: wake an app that a visitor asks for while it goes to sleep ([fd0ba73](https://github.com/rvben/shinyhub/commit/fd0ba738e39c4a094a811044d0fe06bc39c2b63f))
+- **lifecycle**: record what warm wake did when a freeze fails ([28c4789](https://github.com/rvben/shinyhub/commit/28c4789eb213b29e681960e497818fb337b6d2c2))
+- **process**: freeze sleeping apps that warm wake stopped instead ([b7af170](https://github.com/rvben/shinyhub/commit/b7af170eb1aee9e256f5883d7ee5b2949cb04e36))
+- **deploy**: stop apps from sharing package files through the uv cache ([7f7da29](https://github.com/rvben/shinyhub/commit/7f7da2953f836f300d619c3c3e776a4e9dff1a87))
+- **api**: say why an app that may still run is not deleted ([da11e44](https://github.com/rvben/shinyhub/commit/da11e440fd611ce1574934a38e33129fc8ef7700))
+- **schedules**: keep a run that falls due while a reload waits ([acbc984](https://github.com/rvben/shinyhub/commit/acbc984d48d54570ba917762e95ac716c26271e5))
+- **schedules**: keep roll durations shorter than a second ([c8d240f](https://github.com/rvben/shinyhub/commit/c8d240ffb409baa93cc7f4d9cd468b0481995b86))
+- **worker**: have workers that were away remove a deleted app's files ([b1e001b](https://github.com/rvben/shinyhub/commit/b1e001b3c79d9d5e4a610cbce9658c3ac68525d5))
+- **api**: let the managers of an app decide who mounts its data ([cb129f8](https://github.com/rvben/shinyhub/commit/cb129f81cc9b7cdce7175bedbef405a38f960b95))
+- **schedules**: run a schedule after the deployment it fell in ([84f4342](https://github.com/rvben/shinyhub/commit/84f4342bdddfe13494559b9c8bc2e4db6eea8b40))
+- **auth**: exchange an app sign-in code only in the browser that asked for it ([106e459](https://github.com/rvben/shinyhub/commit/106e4594be2a919149e43f5a4a722248b1e76aac))
+- **access**: let a service credential open the private apps in its allowlist ([94892a5](https://github.com/rvben/shinyhub/commit/94892a503176ba2c7207a41764e2ab198476d8d5))
+- **proxy**: end a streamed app response when access is withdrawn ([f8886c5](https://github.com/rvben/shinyhub/commit/f8886c5483263163e0b2108e3efc92330e904ef0))
+- **api**: end a followed log when its reader loses access ([286c399](https://github.com/rvben/shinyhub/commit/286c399b0b2b2d3c7b90d62b62ae43def4e2ec30))
+- **api**: authorize a waiting request by the caller's current identity ([1d2a744](https://github.com/rvben/shinyhub/commit/1d2a7442ead68f97f136edefc962dd7d7ad33812))
+- **auth**: keep names from self sign-up apart from forward-auth names ([2abd5db](https://github.com/rvben/shinyhub/commit/2abd5dbbf587642fc0b012c558347783003874be))
+- **api**: answer a schedule rename to a used name with a conflict ([e5c0e4a](https://github.com/rvben/shinyhub/commit/e5c0e4acbaa29ecaa8f35513c4191def59efe664))
+- **api**: start the metric history of an app at its creation ([4a826e0](https://github.com/rvben/shinyhub/commit/4a826e09d2fb785a98f34fbb2b2bf12d9286d4b4))
+- **cli**: remove the whole clone of a git source with a subdirectory ([5598401](https://github.com/rvben/shinyhub/commit/5598401cf352c62dae47343c5e91c68fc9574c69))
+- **cli**: fail fleet verify when freshness is not reported ([2f75471](https://github.com/rvben/shinyhub/commit/2f75471b0341e5aeed5c6926cfaa292d78f7b70c))
+- **cli**: reject schedule durations that are not whole seconds ([1103a19](https://github.com/rvben/shinyhub/commit/1103a192143095ee31d46584bf8f0d50493b3cfe))
+- **cli**: show schedule commands and report a retired schedule on add ([5d1f3f7](https://github.com/rvben/shinyhub/commit/5d1f3f7aa73401ac9c16f1f7d40f288e8572ca65))
+- **cli**: give ownership back when the server refuses an adoption ([ee4bd01](https://github.com/rvben/shinyhub/commit/ee4bd015fab15e0fa507755b6a2dd460498ff8db))
+- **cli**: show log lines of any length ([6b8459c](https://github.com/rvben/shinyhub/commit/6b8459cc07f6b78b76735e68503937b46ac7f4b2))
+- **proxy**: add page markup only at the real end of the head and body ([e3b6156](https://github.com/rvben/shinyhub/commit/e3b615608899fa501abae817f0faf3078759758d))
+- **proxy**: fetch the full page on every load that gets platform markup ([ee34570](https://github.com/rvben/shinyhub/commit/ee3457091207b1f9399ba078e52d94df038642c1))
+- **data**: accept empty files in data uploads ([0ada39e](https://github.com/rvben/shinyhub/commit/0ada39eb9a3d84e12f9e54f3a9051520bb3b2d64))
+- **api**: stop a queued rollback from going back one version too far ([39f29a7](https://github.com/rvben/shinyhub/commit/39f29a78e4e050a1290a5bc8bab0aa11720db999))
+- **docker**: refuse an app network that lets containers reach each other ([8303028](https://github.com/rvben/shinyhub/commit/8303028b67333d1a65d7f1787f5c99b6532d4036))
+- **native**: apply an app's variables only once it is confined ([5116474](https://github.com/rvben/shinyhub/commit/51164741b1cac7c0682c5be512355f0be9e7278f))
+- **process**: keep apps running when their log cannot be written ([e6ada3d](https://github.com/rvben/shinyhub/commit/e6ada3d09b069bfb91d101a1096b95d76ba03652))
+- **deploy**: confine the uv steps that prepare a requirements.txt app ([15b394b](https://github.com/rvben/shinyhub/commit/15b394b69014f27bda0b820a23a96a8b09d8d20a))
+- **deploy**: keep server writes in an app's directories from following links ([abce5c0](https://github.com/rvben/shinyhub/commit/abce5c0f5e59567f5ab7f711bdb6911f2bd0ac1d))
+- **worker**: give a worker only the bundles it was told to run ([839fa9a](https://github.com/rvben/shinyhub/commit/839fa9a258133ca69cb77362e7f34c4b62fefff6))
+- **worker**: remove app bundles nothing uses any more ([62cfacf](https://github.com/rvben/shinyhub/commit/62cfacf23598a17c31346f8873ea9253e3e929da))
+- **worker**: keep a deleted app's files from the next app with its name ([308fa09](https://github.com/rvben/shinyhub/commit/308fa097ac8941aaeadccb0b10a0273e11904359))
+- **backup**: put the current state back when a restore cannot start ([4ad5953](https://github.com/rvben/shinyhub/commit/4ad59533d7fbb534799cbe2f4ec9c0be3e65a076))
+- **api**: refuse a data file from a caller who lost the app ([ce55193](https://github.com/rvben/shinyhub/commit/ce5519313019bb8355df58da009d4ae8371a872d))
+- **worker**: keep an escaped slash in the path of a request ([202359d](https://github.com/rvben/shinyhub/commit/202359dced4f2664d2209f970e27abff7846fa8e))
+- **proxy**: recognize reserved cookies that are set without a name ([4e10039](https://github.com/rvben/shinyhub/commit/4e100391c74560e753e78b62ab6bbdb088e119ce))
+- **data**: count nested folders named like the upload folder ([316759a](https://github.com/rvben/shinyhub/commit/316759a49b88ff6914fcee6f9023fd7ca6cab7a0))
+- **native**: give a deploying app a resource group no other app can have ([7fe8199](https://github.com/rvben/shinyhub/commit/7fe819909ef878a85fe12c943fa61b7dcea49fb1))
+- **tracing**: leave session ids and long errors out of recorded paths ([943c138](https://github.com/rvben/shinyhub/commit/943c138431c1ae3fb6f7c1fa5695202d522cb3b9))
+- **auth**: derive a service credential's app role from its own role ([11303a3](https://github.com/rvben/shinyhub/commit/11303a3de5ea8a10a2109ebf8c25098547c904bf))
+- **proxy**: end responses of grouped and per-session apps at the login deadline ([0f159d4](https://github.com/rvben/shinyhub/commit/0f159d4e44a94ed87036d0fa634b6e46ea102da6))
+- **deploy**: keep the version a deploy replaces ([12a6fda](https://github.com/rvben/shinyhub/commit/12a6fdaa4f24f26c257d4ab4ea3d562dab0bcf15))
+- **native**: prepare app storage that holds sockets, pipes or vanishing files ([d4ec495](https://github.com/rvben/shinyhub/commit/d4ec4957320c2c25241fdac58cfe9188b1485492))
+- **worker**: give every app its own copy of a bundle ([adc198e](https://github.com/rvben/shinyhub/commit/adc198eee560b7bcb456272159e976ab83e1a489))
+- **workers**: end all traffic of a worker when it is revoked ([81bf338](https://github.com/rvben/shinyhub/commit/81bf338b840f4d3b1cf8f3df00c071ac409b95c7))
+- **worker**: take a replica's address from the worker's registration ([c70ad76](https://github.com/rvben/shinyhub/commit/c70ad76cc7a91062d398e581bf653bb503d329ad))
+- **api**: authorize an app change again once it can start ([ef17e12](https://github.com/rvben/shinyhub/commit/ef17e12b60ae5538d9094622d49d17d37e789bd4))
+- **cli**: prune only after every declared app is in place ([f679a4b](https://github.com/rvben/shinyhub/commit/f679a4b8d7a1377e16a88f7b8c51d3968ef0fc2a))
+- **cli**: bind a fleet create to the app it inserted ([2160aa9](https://github.com/rvben/shinyhub/commit/2160aa977152f0aad1dc662c6f5bf7f77943d6af))
+- **api**: show failure details only to people who manage the app ([f534b8a](https://github.com/rvben/shinyhub/commit/f534b8a41c0de64ffd4e2bcfe6bd065c74b8efd4))
+- **auth**: read every line of the forwarded headers ([a94b873](https://github.com/rvben/shinyhub/commit/a94b87340fe7ab3e8b37ffb42a5a65849c9b2454))
+- **auth**: keep a request on the app origin whatever host header it carries ([a214862](https://github.com/rvben/shinyhub/commit/a21486296d3b59f7767af06450b7af72de6acf05))
+- **security**: resolve 3 advisories and refresh dependencies (#37) ([32a9aac](https://github.com/rvben/shinyhub/commit/32a9aaccad43191a72541328fa639b68f9a493ef))
+- **worker**: drop agent connections that stall before sending a request ([c4a9bf2](https://github.com/rvben/shinyhub/commit/c4a9bf256d892d855b831fd4c38c66a99043f8ad))
+- **backup**: keep files from outside a live app tree out of the archive ([a68ab56](https://github.com/rvben/shinyhub/commit/a68ab566849c19b58b74cb581828dd17277f7b29))
+- **schedules**: do not publish a refresh that shutdown has abandoned ([e4c26b2](https://github.com/rvben/shinyhub/commit/e4c26b291e28ca8ecfdddd83a7a434162cca588a))
+
+### Performance
+
+- **process**: keep the pages a sleeping app needs first in RAM ([1d34bcc](https://github.com/rvben/shinyhub/commit/1d34bcc2d0256351266f06418fca42340c87f7c7))
+- **deploy**: keep the package index of an R app for its next deploy ([dfdec7a](https://github.com/rvben/shinyhub/commit/dfdec7a54700413cdfaf24393e103160e086056f))
+- **deploy**: send the deploy result before deleting old versions ([389883e](https://github.com/rvben/shinyhub/commit/389883e9e2d59425cb1e6d80f94d9e548fa0d606))
+- **deploy**: notice a started app within a tenth of its start time ([1117644](https://github.com/rvben/shinyhub/commit/11176449a1eb21c5674f518e1687798d5a1776e6))
+- **deploy**: compile an app's Python modules before its first start ([5c8d277](https://github.com/rvben/shinyhub/commit/5c8d27713233801d8079f482cd232eb0fb184920))
+- **deploy**: keep an app's packages for its next deploy ([f482c21](https://github.com/rvben/shinyhub/commit/f482c216b5e414bcc1ab7bff415dac487c7b0814))
+- **deploy**: measure CPU headroom without waiting when the host is clearly idle ([e79bc89](https://github.com/rvben/shinyhub/commit/e79bc898d8b0e2be8a52e9675fd9ef08deec9d6b))
+- **docs**: reuse the background and logo across social cards ([54606c3](https://github.com/rvben/shinyhub/commit/54606c3ea4065e2b5b66f4f19844c1c0ca017469))
+
 ## [0.27.5](https://github.com/rvben/shinyhub/compare/v0.27.4...v0.27.5) - 2026-12-24
 
 ### Fixed
