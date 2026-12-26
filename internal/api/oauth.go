@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -28,6 +27,19 @@ func (s *Server) SetGitHubProvider(g *oauth.GitHub) { s.github = g }
 // tests can point a Google provider at a fake server (see SetTestEndpoints on
 // oauth.Google).
 func (s *Server) SetGoogleProvider(g *oauth.Google) { s.googleOAuth = g }
+
+// signUpUsernames returns the names a first sign-in through provider may take,
+// in order of preference. With forward-auth enabled the plain name is left to
+// the person the reverse proxy asserts it for, whether or not they have signed
+// in yet: a forward-auth request signs in to the account of that name, and
+// anybody can choose their name at a provider.
+func (s *Server) signUpUsernames(provider, providerID, name string) []string {
+	own := db.OAuthUsernames(provider, providerID, name)
+	if s.cfg.Auth.ForwardAuth.Enabled {
+		return own
+	}
+	return append([]string{name}, own...)
+}
 
 // handleGitHubLogin redirects the browser to GitHub's OAuth2 authorization page.
 func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
@@ -82,13 +94,10 @@ func (s *Server) handleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	providerID := strconv.FormatInt(ghUser.ID, 10)
 
 	user, created, err := s.store.ProvisionOAuthUser(db.ProvisionOAuthUserParams{
-		Provider:   "github",
-		ProviderID: providerID,
-		UsernameCandidates: []string{
-			ghUser.Login,
-			fmt.Sprintf("%s-gh%s", ghUser.Login, providerID),
-		},
-		Role: s.jitOAuthRole(),
+		Provider:           "github",
+		ProviderID:         providerID,
+		UsernameCandidates: s.signUpUsernames("github", providerID, ghUser.Login),
+		Role:               s.jitOAuthRole(),
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrReservedUsername) {
@@ -200,13 +209,10 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, created, err := s.store.ProvisionOAuthUser(db.ProvisionOAuthUserParams{
-		Provider:   "google",
-		ProviderID: gUser.ID,
-		UsernameCandidates: []string{
-			username,
-			username + "-g" + gUser.ID,
-		},
-		Role: s.jitOAuthRole(),
+		Provider:           "google",
+		ProviderID:         gUser.ID,
+		UsernameCandidates: s.signUpUsernames("google", gUser.ID, username),
+		Role:               s.jitOAuthRole(),
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrReservedUsername) {

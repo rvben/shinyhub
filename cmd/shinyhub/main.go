@@ -1677,6 +1677,9 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 			"group_role_mappings", len(cfg.Auth.GroupRoleMappings),
 			"default_role", cfg.Auth.ForwardAuth.DefaultRole,
 		)
+		if err := warnPlainOAuthUsernames(store, cfg.OAuth.OIDC.UsernameClaim != ""); err != nil {
+			slog.Error("forward auth: could not check which OAuth accounts the proxy can sign in to", "err", err)
+		}
 	}
 	if !cfg.Auth.LocalLoginEnabled() {
 		// SSO-only. The startup lockout guard already ensured at least one SSO

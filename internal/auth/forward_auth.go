@@ -24,7 +24,8 @@ import (
 var ErrUserNotFound = errors.New("forward auth: user not found")
 
 // ErrReservedIdentity is returned when an upstream identity collides with a
-// built-in non-interactive principal. It is an intentional denial, not a store
+// built-in non-interactive principal, or with a name that belongs to another
+// sign-in provider's identity. It is an intentional denial, not a store
 // failure, so middleware surfaces it as 403.
 var ErrReservedIdentity = errors.New("forward auth: identity is reserved")
 

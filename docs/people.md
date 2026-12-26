@@ -17,6 +17,12 @@ people appear after their first successful sign-in. Below the people list, expan
 to share the server's login page. Control who is allowed to authenticate in
 the identity provider; the link itself does not grant access.
 
+On a server that combines forward authentication with GitHub, Google, or OpenID
+Connect sign-up, people who sign up through a provider get a username with a
+suffix, such as `sam-gh501`. The plain name `sam` stays reserved for the person
+the reverse proxy signs in under it. See
+[Claim-to-identity mapping](native-oidc.md#claim-to-identity-mapping).
+
 Group rules and server defaults determine automatically assigned roles.
 An administrator can assign a role directly in People or return the account
 to group/default governance. The page distinguishes these role sources.

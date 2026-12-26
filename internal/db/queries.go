@@ -305,8 +305,9 @@ func (s *Store) BumpTokenEpoch(userID int64) error {
 }
 
 // GetForwardAuthUser returns the auth.ContextUser for a username, or
-// auth.ErrUserNotFound if no such user exists. Adapter for
-// auth.ForwardAuthUserStore.
+// auth.ErrUserNotFound if no such user exists. A name that belongs to the
+// provider identity of an OAuth sign-up is refused with
+// auth.ErrReservedIdentity. Adapter for auth.ForwardAuthUserStore.
 func (s *Store) GetForwardAuthUser(username string) (*auth.ContextUser, error) {
 	u, err := s.GetUserByUsername(username)
 	if errors.Is(err, ErrNotFound) {
@@ -317,6 +318,13 @@ func (s *Store) GetForwardAuthUser(username string) (*auth.ContextUser, error) {
 	}
 	if u.PrincipalType == "service_account" || IsReservedUsername(username) {
 		return nil, auth.ErrUserNotFound
+	}
+	owned, err := s.ownsOAuthUsername(u)
+	if err != nil {
+		return nil, err
+	}
+	if owned {
+		return nil, auth.ErrReservedIdentity
 	}
 	return u.ContextUser(), nil
 }

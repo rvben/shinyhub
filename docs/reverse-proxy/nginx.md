@@ -197,8 +197,16 @@ sufficient. If ShinyHub runs on a different host, add nginx's outbound IP to
 **Auto-provisioning.** When a user header is received from a trusted peer and
 no matching account exists, ShinyHub creates one with `default_role`. If the
 user is a member of any group in `admin_groups`, the role is promoted to
-`admin`. Subsequent logins update group-based promotions but do not downgrade
-manually-set roles.
+`admin`. Subsequent authenticated requests re-apply group mappings, including
+revoking group-derived roles when memberships change.
+
+If GitHub, Google or OIDC sign-up is enabled as well, accounts created there get a
+name with a provider suffix (`sam-gh501`), so the plain name stays available for the
+person the proxy asserts it for. A request that asserts a suffixed name is refused
+with 403. Accounts created before forward-auth was enabled keep their name, and a
+request that asserts it signs in to them: review the accounts the server names in a
+warning at startup. See
+[Claim-to-identity mapping](../native-oidc.md#claim-to-identity-mapping).
 
 **SSE log streaming.** ShinyHub streams app logs over Server-Sent Events. Set
 `proxy_buffering off` and a long `proxy_read_timeout` (shown above) so long-lived

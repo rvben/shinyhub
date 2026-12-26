@@ -215,6 +215,23 @@ The ShinyHub username is derived once, at first login, from the available claims
 email local-part, else a slugified `name`, else `oidc-<digest of sub>`. It is only a
 handle; the durable identity is `sub`.
 
+When [forward-auth](reverse-proxy/caddy.md) is enabled on the same server, a new
+account always gets a suffix after that name: `-<digest of sub>` here, `-gh<id>` for
+GitHub and `-g<id>` for Google. The proxy asserts plain usernames, and a
+forward-auth request signs in to the account of that name, so a plain name is left
+to the person the proxy knows by it. A forward-auth request that asserts a suffixed
+name is refused with 403. Two cases keep a plain name:
+
+- With `username_claim` set, the account is named after the claim, because the
+  operator chose a name that identifies the same person everywhere. OIDC and
+  forward-auth then share the account.
+- Accounts that exist already keep their name. At startup the server logs a
+  warning with the number and names of accounts that have an OAuth sign-in and a
+  plain name, except those that forward-auth created itself. Check that each belongs to the person the proxy knows by
+  that name. If it does not, delete the account before that person signs in, and
+  whoever signed up gets a suffixed name at their next sign-in. OIDC accounts are
+  left out of the warning while `username_claim` is set.
+
 ### Unverified email addresses
 
 Apps can grant access by `X-Shinyhub-Email`, and at some providers people can type

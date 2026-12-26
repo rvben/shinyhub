@@ -216,9 +216,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	digest := oidcSubjectDigest(oidcUser.Sub)
-	candidates := []string{username, username + "-" + digest[:8], username + "-" + digest[:32]}
+	candidates := s.signUpUsernames("oidc", oidcUser.Sub, username)
 	if claimUsername != "" {
+		// The operator chose a claim that names the same person everywhere, so
+		// the account takes that name with or without forward-auth.
 		candidates = []string{username}
 	}
 	user, created, err := s.store.ProvisionOAuthUser(db.ProvisionOAuthUserParams{
@@ -323,15 +324,6 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, oauthReturnPath(returnPath), http.StatusFound)
 }
 
-// oidcSubjectDigest returns the hex digest usernames are made distinct with. A
-// subject itself is unsuitable: providers prefix it ("auth0|...", "00u1..."),
-// so its first characters are shared by many people, and it may hold characters
-// a username must not.
-func oidcSubjectDigest(sub string) string {
-	sum := sha256.Sum256([]byte(sub))
-	return hex.EncodeToString(sum[:])
-}
-
 // deriveOIDCUsername returns a stable, URL-safe username derived from the
 // OIDC user's available claims. Priority: email local-part → lowercased name
 // with spaces replaced by hyphens → "oidc-" + a digest of sub.
@@ -347,7 +339,7 @@ func deriveOIDCUsername(u *oauth.OIDCUser) string {
 	} else if u.Name != "" {
 		base = strings.ToLower(strings.ReplaceAll(u.Name, " ", "-"))
 	} else {
-		return "oidc-" + oidcSubjectDigest(u.Sub)[:16]
+		return "oidc-" + db.OIDCSubjectDigest(u.Sub)[:16]
 	}
 	// Keep only alphanumeric and hyphens, cap at 64 chars.
 	var b strings.Builder

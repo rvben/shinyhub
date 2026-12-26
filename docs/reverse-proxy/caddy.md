@@ -348,6 +348,14 @@ user is a member of any group listed in `admin_groups`, the role is promoted to
 `admin` regardless of `default_role`. Subsequent authenticated requests re-apply
 group mappings, including revoking group-derived roles when memberships change.
 
+If GitHub, Google or OIDC sign-up is enabled as well, accounts created there get a
+name with a provider suffix (`sam-gh501`), so the plain name stays available for the
+person the proxy asserts it for. A request that asserts a suffixed name is refused
+with 403. Accounts created before forward-auth was enabled keep their name, and a
+request that asserts it signs in to them: review the accounts the server names in a
+warning at startup. See
+[Claim-to-identity mapping](../native-oidc.md#claim-to-identity-mapping).
+
 **Large deploy uploads.** ShinyHub accepts bundles up to `storage.max_bundle_mb`
 (default 128 MB). Caddy's default request body limit is high, but if your auth
 service enforces a body limit on the `forward_auth` subrequest make sure it
