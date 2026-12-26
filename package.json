@@ -5,7 +5,7 @@
   "description": "Dev tooling for the ShinyHub dashboard UI: jsdom unit tests for the embedded JS modules (the app itself is a Go binary; this package is never published to npm).",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19"
   },
   "scripts": {
     "test": "node --test 'internal/ui/jstests/*.test.js'",
@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "axe-core": "^4.14.1",
-    "jsdom": "^25.0.1",
+    "jsdom": "^29.1.1",
     "oxlint": "1.98.0",
     "terser": "5.51.4"
   }
