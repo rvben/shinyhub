@@ -103,7 +103,7 @@ func TestRequirementsIndex_RealUVResolvesFromBundleIndex(t *testing.T) {
 	appEnv := []string{"PRIVATE_INDEX_TOKEN=" + token}
 
 	ctx := context.Background()
-	if err := process.EnsureProject(ctx, dir, appEnv); err != nil {
+	if err := process.EnsureProject(ctx, dir, appEnv, process.RunBuildStepOnHost); err != nil {
 		t.Fatalf("EnsureProject: %v", err)
 	}
 	lock, err := os.ReadFile(filepath.Join(dir, "uv.lock"))
@@ -158,7 +158,7 @@ func TestEnsureProject_RealUVFailureMasksExpandedSecrets(t *testing.T) {
 	dir := t.TempDir()
 	writeBundleFile(t, dir, "requirements.txt",
 		"--index-url http://"+host+"/simple?token=${PRIVATE_INDEX_TOKEN}\nshinyhub-reqidx-absent\n")
-	err := process.EnsureProject(context.Background(), dir, []string{"PRIVATE_INDEX_TOKEN=" + token})
+	err := process.EnsureProject(context.Background(), dir, []string{"PRIVATE_INDEX_TOKEN=" + token}, process.RunBuildStepOnHost)
 	if err == nil {
 		t.Fatal("EnsureProject succeeded against an index nothing serves")
 	}

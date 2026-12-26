@@ -98,3 +98,78 @@ package = false
 		t.Errorf("uv sync must have created the bundle venv: %v", err)
 	}
 }
+
+// TestRequirementsConversionIsConfined_Live converts an app that has only a
+// requirements.txt with a real uv. The requirement is a package inside the
+// bundle whose build backend tries to write next to the bundle: the build
+// must succeed, the write must not. It resolves offline and needs a system
+// Python.
+func TestRequirementsConversionIsConfined_Live(t *testing.T) {
+	if os.Getenv("SHINYHUB_LIVE_UV") != "1" {
+		t.Skip("set SHINYHUB_LIVE_UV=1 to run the live uv conversion e2e")
+	}
+	if !sandbox.Supported() {
+		t.Skip("no isolation backend on this platform")
+	}
+	if _, err := exec.LookPath("uv"); err != nil {
+		t.Skip("uv not on PATH")
+	}
+	// The scratch directory of the test is below /tmp, which stays writable in
+	// the sandbox, so the tree is made elsewhere.
+	base, err := os.MkdirTemp("/var/tmp", "shinyhub-conversion-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	bundle, outside := filepath.Join(base, "demo", "versions", "1"), filepath.Join(base, "outside")
+	backend := `import zipfile
+open('ran', 'w').close()
+try:
+    open('` + outside + `', 'w').close()
+except OSError:
+    pass
+
+def build_wheel(directory, config_settings=None, metadata_directory=None):
+    name = 'helper-0.1-py3-none-any.whl'
+    with zipfile.ZipFile(directory + '/' + name, 'w') as wheel:
+        wheel.writestr('helper.py', '')
+        wheel.writestr('helper-0.1.dist-info/METADATA', 'Metadata-Version: 2.1\nName: helper\nVersion: 0.1\n')
+        wheel.writestr('helper-0.1.dist-info/WHEEL', 'Wheel-Version: 1.0\nGenerator: x\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
+        wheel.writestr('helper-0.1.dist-info/RECORD', '')
+    return name
+
+build_editable = build_wheel
+`
+	for name, body := range map[string]string{
+		"app.py":                "",
+		"requirements.txt":      "./helper\n",
+		"helper/backend.py":     backend,
+		"helper/pyproject.toml": "[project]\nname = \"helper\"\nversion = \"0.1\"\n[build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n",
+	} {
+		path := filepath.Join(bundle, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	env := []string{"UV_OFFLINE=1", "UV_PYTHON_DOWNLOADS=never"}
+	if err := ensureProjectFn(ctx, bundle, env); err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	if err := pythonSyncFn(ctx, bundle, env); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bundle, "helper", "ran")); err != nil {
+		t.Errorf("the build backend did not run: %v", err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Errorf("the build backend wrote outside the bundle (%v)", err)
+	}
+	if installed, _ := filepath.Glob(filepath.Join(bundle, ".venv", "lib", "python*", "site-packages", "helper.py")); len(installed) != 1 {
+		t.Errorf("the requirement is not installed: %v", installed)
+	}
+}

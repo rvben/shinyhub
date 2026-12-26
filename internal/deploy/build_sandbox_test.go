@@ -1,12 +1,14 @@
 package deploy
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // findEnv returns the value of name in env ("NAME=value" entries), or "".
@@ -111,5 +113,57 @@ func TestSandboxDenialHint_PassThrough(t *testing.T) {
 	}
 	if err := sandboxDenialHint([]byte("Permission denied"), nil, nil); err != nil {
 		t.Errorf("nil error must stay nil, got %v", err)
+	}
+}
+
+// Turning a requirements.txt into a uv project builds the packages it lists, so
+// every uv step of that conversion must reach the confined runner, with the
+// credentials of a private index, and none may start uv any other way.
+func TestRequirementsAppBuildsOnlyThroughTheConfinedRunner(t *testing.T) {
+	bundle, tools := t.TempDir(), t.TempDir()
+	started := filepath.Join(t.TempDir(), "started")
+	for path, body := range map[string]string{
+		filepath.Join(bundle, "app.py"):           "",
+		filepath.Join(bundle, "requirements.txt"): "--index-url https://user:${INDEX_TOKEN}@packages.example/simple\nshiny\n./helper\n",
+		filepath.Join(tools, "uv"):                "#!/bin/sh\ntouch '" + started + "'\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var steps []string
+	prev := buildStepRunner
+	buildStepRunner = func(_ context.Context, dir string, argv, env []string) ([]byte, error) {
+		steps = append(steps, strings.Join(argv, " "))
+		if dir != bundle {
+			t.Errorf("%v runs in %q, want the bundle %q", argv, dir, bundle)
+		}
+		if got := findEnv(env, "UV_DEFAULT_INDEX"); got != "https://user:s3cret@packages.example/simple" {
+			t.Errorf("%v: UV_DEFAULT_INDEX = %q, want the bundle's index with its credential", argv, got)
+		}
+		if argv[1] == "init" {
+			return nil, os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[project]\n"), 0o644)
+		}
+		return nil, nil
+	}
+	defer func() { buildStepRunner = prev }()
+
+	p := Params{Slug: "demo", BundleDir: bundle, Manager: managerWithEnv(t, []string{"INDEX_TOKEN=s3cret"}, nil, nil)}
+	if err := buildEnvironment(p, "python", time.Minute, nil); err != nil {
+		t.Fatalf("buildEnvironment: %v", err)
+	}
+	want := []string{
+		"uv init --bare --name shinyhub-app",
+		"uv add --requirements requirements.txt",
+		"uv add pydantic",
+		"uv sync",
+	}
+	if !slices.Equal(steps, want) {
+		t.Errorf("confined steps = %q, want %q", steps, want)
+	}
+	if _, err := os.Stat(started); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("uv ran outside the confined runner (%v)", err)
 	}
 }

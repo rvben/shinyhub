@@ -95,11 +95,12 @@ sandbox policy in its environment.
 
 ## Dependency builds and post-deploy hooks
 
-The dependency-build step (`uv sync` / `renv::restore`) and manifest `[[hooks]]`
-commands execute deployer-controlled code (build backends, package configure
-scripts), so on any kernel with Landlock they run under the same `standard`
-confinement as the app process - independent of the isolation dial. Their
-writable set is:
+The dependency-build steps (`uv sync` / `renv::restore`, and the `uv init` and
+`uv add` that turn an app with only a `requirements.txt` into a uv project) and
+manifest `[[hooks]]` commands execute deployer-controlled code (build backends,
+package configure scripts), so on any kernel with Landlock they run under the
+same `standard` confinement as the app process - independent of the isolation
+dial. Their writable set is:
 
 - the version's bundle directory (where `.venv` and the redirected
   `UV_CACHE_DIR` / `XDG_CACHE_HOME` / `RENV_PATHS_ROOT` caches live),

@@ -78,7 +78,7 @@ func TestEnsureProject_AppliesRequirementsIndex(t *testing.T) {
 			"shiny\n")
 
 	appEnv := []string{"PYPI_TOKEN=s3cret", "UV_INDEX=https://app.example/simple"}
-	if err := process.EnsureProject(context.Background(), dir, appEnv); err != nil {
+	if err := process.EnsureProject(context.Background(), dir, appEnv, process.RunBuildStepOnHost); err != nil {
 		t.Fatalf("EnsureProject: %v", err)
 	}
 
@@ -109,7 +109,7 @@ func TestEnsureProject_NoIndexAndFindLinks(t *testing.T) {
 	dir := t.TempDir()
 	writeBundleFile(t, dir, "requirements.txt", "--no-index\n--find-links ./wheels\nsix\n")
 
-	if err := process.EnsureProject(context.Background(), dir, nil); err != nil {
+	if err := process.EnsureProject(context.Background(), dir, nil, process.RunBuildStepOnHost); err != nil {
 		t.Fatalf("EnsureProject: %v", err)
 	}
 	adds := callsWithVerb(calls(), "add")
@@ -133,7 +133,7 @@ func TestEnsureProject_IncludeOutsideBundleFailsClosed(t *testing.T) {
 	writeBundleFile(t, parent, "outside.txt", "-i https://outside.example/simple\n")
 	writeBundleFile(t, dir, "requirements.txt", "-r ../outside.txt\nsix\n")
 
-	if err := process.EnsureProject(context.Background(), dir, nil); err == nil {
+	if err := process.EnsureProject(context.Background(), dir, nil, process.RunBuildStepOnHost); err == nil {
 		t.Fatal("want an error for an include outside the bundle")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); !os.IsNotExist(err) {

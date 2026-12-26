@@ -121,24 +121,29 @@ func Sync(ctx context.Context, dir string) error {
 // the .venv) from one the author shipped (valid everywhere).
 const SynthesizedProjectMarker = ".shinyhub-synthesized-project"
 
-func uvInitCmd(ctx context.Context, dir string, env []string) *exec.Cmd {
+// BuildStepRunner runs one step of a dependency build, argv in dir, and returns
+// its combined output. env holds what the step sees beyond the scrubbed base
+// environment. Dependency steps run build backends, which are code of the
+// bundle, so the runner is where they are confined.
+type BuildStepRunner func(ctx context.Context, dir string, argv, env []string) ([]byte, error)
+
+func uvInitArgv() []string {
 	// --bare yields a non-package project (no [build-system]), so `uv sync`
 	// installs only the dependencies, never the app directory itself. --name is
 	// explicit because the version dir is an all-digits timestamp, which uv
 	// would otherwise use as the project name.
-	return uvBuildCmd(ctx, dir, env, "init", "--bare", "--name", "shinyhub-app")
+	return []string{"uv", "init", "--bare", "--name", "shinyhub-app"}
 }
 
-func uvAddRequirementsCmd(ctx context.Context, dir string, env, flags []string) *exec.Cmd {
+func uvAddRequirementsArgv(flags []string) []string {
 	// uv parses the requirements file (including its grammar) and writes the
 	// resolved deps into pyproject.toml plus a native uv.lock. It does not
 	// apply the file's index options, which arrive through env and flags.
-	return uvBuildCmd(ctx, dir, env, append([]string{"add", "--requirements", "requirements.txt"}, flags...)...)
+	return append([]string{"uv", "add", "--requirements", "requirements.txt"}, flags...)
 }
 
-// uvAddCmd builds a `uv add <pkgs...>` command.
-func uvAddCmd(ctx context.Context, dir string, env, flags []string, pkgs ...string) *exec.Cmd {
-	return uvBuildCmd(ctx, dir, env, append(append([]string{"add"}, flags...), pkgs...)...)
+func uvAddArgv(flags []string, pkgs ...string) []string {
+	return append(append([]string{"uv", "add"}, flags...), pkgs...)
 }
 
 // requirementDistName extracts the lowercased distribution name from one
@@ -180,15 +185,19 @@ func requirementsImplyPydantic(requirements string) bool {
 // uv.lock - for both author-provided and requirements-based apps.
 //
 // It is a no-op when a pyproject.toml is already present (the author's, or a
-// prior conversion) or when there is no requirements.txt to convert. On a failed
-// `uv add` it removes the half-built project so the app falls back cleanly to
-// requirements mode rather than launching against an incomplete environment.
+// prior conversion) or when there is no requirements.txt to convert. When it
+// fails it removes the half-built project, so nothing takes an incomplete one
+// for the author's.
+//
+// Every uv step goes through run: resolving and adding requirements builds the
+// source distributions and local packages among them, so `uv add` executes
+// their build backends just as `uv sync` does.
 //
 // appEnv is the app's own environment, which the conversion sees as the app
 // process does (private index credentials are commonly stored there). The
 // package-index options in requirements.txt are applied explicitly, since
 // `uv add --requirements` ignores them; see ReadRequirementsBuild.
-func EnsureProject(ctx context.Context, dir string, appEnv []string) error {
+func EnsureProject(ctx context.Context, dir string, appEnv []string, run BuildStepRunner) error {
 	if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); err == nil {
 		return nil
 	}
@@ -199,18 +208,23 @@ func EnsureProject(ctx context.Context, dir string, appEnv []string) error {
 	if err != nil {
 		return err
 	}
-	if out, err := HostCombinedOutput(ctx, uvInitCmd(ctx, dir, build.Env)); err != nil {
+	// Read before uv runs: a build backend can write to the bundle.
+	requirements, err := os.ReadFile(filepath.Join(dir, "requirements.txt"))
+	if err != nil {
+		return fmt.Errorf("read requirements.txt: %w", err)
+	}
+	if out, err := run(ctx, dir, uvInitArgv(), build.Env); err != nil {
 		return fmt.Errorf("uv init: %w\n%s", err, build.Output(out))
 	}
-	if out, err := HostCombinedOutput(ctx, uvAddRequirementsCmd(ctx, dir, build.Env, build.Flags)); err != nil {
+	if out, err := run(ctx, dir, uvAddRequirementsArgv(build.Flags), build.Env); err != nil {
 		removeSynthesizedProject(dir)
 		return fmt.Errorf("uv add requirements: %w\n%s", err, build.Output(out))
 	}
 	// shiny's UI imports shinychat, which imports pydantic unconditionally while
 	// declaring it optional (shinychat 0.5.0). Add pydantic for shiny apps so they
 	// do not crash on `import shiny.ui`. See requirementsImplyPydantic.
-	if reqs, rerr := os.ReadFile(filepath.Join(dir, "requirements.txt")); rerr == nil && requirementsImplyPydantic(string(reqs)) {
-		if out, err := HostCombinedOutput(ctx, uvAddCmd(ctx, dir, build.Env, build.Flags, "pydantic")); err != nil {
+	if requirementsImplyPydantic(string(requirements)) {
+		if out, err := run(ctx, dir, uvAddArgv(build.Flags, "pydantic"), build.Env); err != nil {
 			removeSynthesizedProject(dir)
 			return fmt.Errorf("uv add pydantic (shiny chat dependency): %w\n%s", err, build.Output(out))
 		}
@@ -233,8 +247,7 @@ func writeSynthesizedMarker(dir string) error {
 	return fsx.WriteFile(bundle, SynthesizedProjectMarker, []byte("1\n"), 0o644)
 }
 
-// removeSynthesizedProject removes what a failed conversion left in dir, so
-// the app falls back to requirements mode.
+// removeSynthesizedProject removes what a failed conversion left in dir.
 func removeSynthesizedProject(dir string) {
 	bundle, err := fsx.OpenDir(dir)
 	if err != nil {

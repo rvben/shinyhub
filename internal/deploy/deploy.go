@@ -279,17 +279,6 @@ func runSandboxedBuildStepWith(ctx context.Context, dir string, argv []string, a
 // Both install a shipped uv.lock as-is (--frozen) unless it is stale against
 // pyproject.toml; see process.LockSyncFlags. A newly uploaded bundle never
 // gets here with a stale lock: the deploy handler refuses it first.
-//
-// Residual gap: ensureProjectFn (process.EnsureProject — the uv-init/uv-add
-// project-conversion step that runs before this for a requirements.txt-only
-// app) is NOT routed through this sandbox. Confining it too would mean
-// re-deriving its ~40 lines of pydantic-detection logic here since
-// process.EnsureProject has no injectable exec seam either; `uv init`/`uv
-// add` resolve and record dependency versions but do not execute arbitrary
-// third-party build backends the way `uv sync` does, so the residual
-// exposure is materially smaller than the gap this fix closes, but it is not
-// zero. Closing it fully belongs in a follow-up that adds a seam inside
-// internal/process itself.
 func sandboxedPythonSync(ctx context.Context, dir string, appEnv []string) error {
 	if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); os.IsNotExist(err) {
 		return nil
@@ -310,6 +299,15 @@ func sandboxedPythonSync(ctx context.Context, dir string, appEnv []string) error
 		return fmt.Errorf("%w\n%s", err, build.Output(out))
 	}
 	return nil
+}
+
+// sandboxedEnsureProject is ensureProjectFn's production default: the
+// conversion of a requirements.txt-only app into a uv project, with each of its
+// uv steps confined like the `uv sync` that follows it.
+func sandboxedEnsureProject(ctx context.Context, dir string, appEnv []string) error {
+	return process.EnsureProject(ctx, dir, appEnv, func(ctx context.Context, dir string, argv, env []string) ([]byte, error) {
+		return buildStepRunner(ctx, dir, argv, env)
+	})
 }
 
 // sandboxedRSync is rSyncFn's production default: process.SyncR's no-lockfile
@@ -348,12 +346,13 @@ func sandboxedRSync(ctx context.Context, dir string, appEnv []string) error {
 
 // pythonSyncFn / rSyncFn are package-level indirections so tests can observe
 // (or replace) host-side dependency installation. Production code always
-// goes through sandboxedPythonSync / sandboxedRSync (SEC-A1: confined the
-// same way the app process is, instead of running straight on the host).
+// goes through sandboxedEnsureProject / sandboxedPythonSync / sandboxedRSync
+// (SEC-A1: confined the same way the app process is, instead of running
+// straight on the host).
 var (
 	pythonSyncFn    = sandboxedPythonSync
 	rSyncFn         = sandboxedRSync
-	ensureProjectFn = process.EnsureProject
+	ensureProjectFn = sandboxedEnsureProject
 	// buildStepRunner is the same kind of indirection one level down, so a test
 	// can supply the build output an interpreter would have produced without
 	// requiring uv or Rscript on the machine running the test.
