@@ -63,7 +63,7 @@ func (s *Server) handleListWorkers(w http.ResponseWriter, r *http.Request) {
 
 // handleRevokeWorker administratively revokes a worker: its certificate is
 // rejected by the worker API and excluded from control->worker dials
-// immediately, independent of its short cert TTL. Admin only. Returns 404 for
+// immediately, however long it is still valid. Admin only. Returns 404 for
 // an unknown node (or when worker hosting is disabled).
 func (s *Server) handleRevokeWorker(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireAdmin(w, r); !ok {

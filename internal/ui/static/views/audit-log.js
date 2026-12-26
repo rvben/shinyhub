@@ -52,7 +52,9 @@ export const AUDIT_ACTIONS = [
   'shared_data_grant', 'shared_data_revoke',
   // Capacity events (blue - config)
   'autoscale_scale_up', 'autoscale_scale_down', 'scale_up',
-  'warm_expand', 'warm_shrink', 'revoke_worker',
+  'warm_expand', 'warm_shrink',
+  // Workers (amber - security, red - revoked)
+  'register_worker', 'revoke_worker', 'create_worker_join_token', 'revoke_worker_join_token',
   // Development sessions (blue - config)
   'end_development_session', 'development_app_expired',
   // Deploy quota rejection (red)

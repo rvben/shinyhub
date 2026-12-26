@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -144,5 +146,51 @@ func TestRegisterWithRetry_RespectsContextCancel(t *testing.T) {
 	_, err = Bootstrap(ctx, retryTestConfig(cp, ca, t.TempDir()))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want context.DeadlineExceeded (retry must honour ctx)", err)
+	}
+}
+
+// The control plane recognizes a worker that repeats its join by its key, so the
+// key must be on disk before the first request and must be used again.
+func TestRegister_KeyOutlivesALostAnswer(t *testing.T) {
+	ca, err := worker.OpenCA(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("open ca: %v", err)
+	}
+	dataDir := t.TempDir()
+	keyPath := filepath.Join(dataDir, "agent", "client-key.pem")
+	var keys []string
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req workerapi.RegisterRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		csr, err := worker.ParseWorkerCSR([]byte(req.CSRPEM))
+		if err != nil {
+			t.Errorf("csr: %v", err)
+			return
+		}
+		keys = append(keys, string(csr.RawSubjectPublicKeyInfo))
+		if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("key at the time of the request: %v, %v; want a file only the owner can read", info, err)
+		}
+		if len(keys) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		certPEM, err := ca.SignWorkerCSR("node-1", []byte(req.CSRPEM), time.Hour)
+		if err != nil {
+			t.Errorf("sign: %v", err)
+		}
+		_ = json.NewEncoder(w).Encode(workerapi.RegisterResponse{NodeID: "node-1", CertPEM: string(certPEM), CABundle: string(ca.CertPEM())})
+	}))
+	defer cp.Close()
+	cfg := Config{ServerURL: cp.URL, Token: "tok", AdvertiseAddr: "192.0.2.1:9443", Tier: "remote", DataDir: dataDir}
+
+	if _, err := Bootstrap(context.Background(), cfg); err == nil {
+		t.Fatal("bootstrap succeeded without an answer")
+	}
+	if _, err := Bootstrap(context.Background(), cfg); err != nil {
+		t.Fatalf("second bootstrap: %v", err)
+	}
+	if len(keys) != 2 || keys[0] != keys[1] {
+		t.Errorf("the two joins used %d requests with different keys, want the same key twice", len(keys))
 	}
 }

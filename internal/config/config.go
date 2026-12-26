@@ -418,7 +418,10 @@ func (b BrandingConfig) ResolvedAssets() map[string]string {
 // WorkerConfig holds the control-plane settings for hosting remote workers. The
 // worker role (shinyhub worker) takes no yaml; it is configured by CLI flags.
 type WorkerConfig struct {
-	Enabled       bool   `yaml:"enabled"`
+	Enabled bool `yaml:"enabled"`
+	// JoinTokenFile holds shared join tokens, one per line. Whoever has one can
+	// join any number of workers to any remote tier until it is removed. Empty
+	// means workers join only with one-use tokens.
 	JoinTokenFile string `yaml:"join_token_file"`
 	CADir         string `yaml:"ca_dir"`
 	// ListenAddr is the TCP address the worker-facing mTLS listener binds to.
@@ -1294,6 +1297,18 @@ func (r RuntimeConfig) TierOrder() []string {
 	out := make([]string, len(r.Tiers))
 	for i, t := range r.Tiers {
 		out[i] = t.Name
+	}
+	return out
+}
+
+// RemoteTiers returns the names of the tiers that run on joined workers, in
+// declaration order.
+func (r RuntimeConfig) RemoteTiers() []string {
+	var out []string
+	for _, t := range r.Tiers {
+		if t.Runtime == "remote_docker" {
+			out = append(out, t.Name)
+		}
 	}
 	return out
 }

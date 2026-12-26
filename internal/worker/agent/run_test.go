@@ -336,3 +336,30 @@ func TestRun_EmitsReadyOnFirstSuccessfulHeartbeatAfterTransientFailure(t *testin
 		t.Fatalf("expected at least 2 heartbeats (one failed, one succeeded), got %d", heartbeats.Load())
 	}
 }
+
+// With an expired certificate no heartbeat succeeds any more, so the worker
+// ends and says what to do. Until then a failing heartbeat ends nothing.
+func TestRun_EndsWhenTheCertificateHasExpired(t *testing.T) {
+	var heartbeats atomic.Int32
+	cp := controlPlaneFailingFirstHeartbeats(t, &heartbeats, 1<<30)
+	defer cp.Close()
+	ag, err := Bootstrap(context.Background(), Config{ServerURL: cp.URL, Token: "good-token", AdvertiseAddr: "127.0.0.1:0", Tier: "burst", DataDir: t.TempDir(), Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := ag.Run(ctx, 10*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run with a valid certificate = %v, want it to go on", err)
+	}
+	cert := ag.certs.Get()
+	leaf := *cert.Leaf
+	leaf.NotAfter = time.Now().Add(-time.Second)
+	cert.Leaf = &leaf
+	ag.certs.Set(cert)
+	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ag.Run(ctx, 10*time.Millisecond); err == nil || !strings.Contains(err.Error(), "certificate expired") {
+		t.Fatalf("Run with an expired certificate = %v, want it to end and say so", err)
+	}
+}

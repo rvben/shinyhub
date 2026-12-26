@@ -12,6 +12,10 @@ import (
 	"github.com/rvben/shinyhub/internal/db"
 )
 
+// workerJoining is the status of a worker that registered and has not sent a
+// heartbeat yet.
+const workerJoining = "joining"
+
 // Registry is the control plane's view of joined workers: durable in the
 // workers table, indexed in memory for routing. Multiple distinct-address
 // workers may be up on one tier (real multi-worker capacity); the invariant is
@@ -19,11 +23,10 @@ import (
 // at an endpoint a live worker already owns is superseded.
 type Registry struct {
 	store *db.Store
-	// regMu serializes registrations so the multi-row store writes of one
-	// Register (upsert + tier supersede) and its index update complete before
-	// another begins. Without it, two concurrent registrations on the same tier
-	// could each supersede the other's store row and leave both workers down in
-	// the store while one is up in memory, wedging the tier after a restart.
+	// regMu serializes registrations so the store write of one and its index
+	// update complete before another begins. Without it, two concurrent
+	// registrations on the same tier could update the index in the other order
+	// than the store, leaving different workers up in the two.
 	regMu sync.Mutex
 	mu    sync.RWMutex
 	byID  map[string]db.Worker
@@ -76,14 +79,43 @@ func (r *Registry) Refresh() error {
 	return nil
 }
 
-// Register allocates a node id, persists the worker, and indexes it. Re-register
-// with a known node id is handled by the caller passing that id via Reregister.
+// Register allocates a node id, persists the worker, and indexes it. The caller
+// has already established that the worker may join.
 func (r *Registry) Register(p RegisterParams) (db.Worker, error) {
+	reg, err := r.register(p, nil)
+	return reg.Worker, err
+}
+
+// Join registers a worker that presents a one-use join token, using up the token
+// with the registration. A worker that repeats its request with the same token
+// and key gets the node it already has. A token that does not let it in is
+// db.ErrWorkerJoinRefused.
+func (r *Registry) Join(p RegisterParams, claim db.WorkerJoinClaim) (db.WorkerRegistration, error) {
+	return r.register(p, &claim)
+}
+
+func (r *Registry) register(p RegisterParams, claim *db.WorkerJoinClaim) (db.WorkerRegistration, error) {
 	nodeID, err := allocateNodeID()
 	if err != nil {
-		return db.Worker{}, err
+		return db.WorkerRegistration{}, err
 	}
-	w := db.Worker{
+	// Serialize the whole registration so concurrent same-tier joins cannot
+	// interleave their index updates. regMu, not the routing RWMutex, guards the
+	// database I/O, so routing lookups are never blocked on the database.
+	r.regMu.Lock()
+	defer r.regMu.Unlock()
+
+	// The store retires any other up worker at this exact endpoint: one up worker
+	// per (tier, advertise address). A registration at an occupied endpoint means
+	// the occupant is being replaced - the only way to reach this is an agent that
+	// lost its persisted identity and rejoined under a fresh node id (a normal
+	// restart re-adopts its old id and merely heartbeats, so it never re-registers).
+	// The occupant is therefore stale: its old node id no longer matches the cert
+	// the rejoined listener now presents, so routing to it would fail the mTLS
+	// handshake. Retire it now and let routing fail closed (no live worker) until
+	// the replacement's first heartbeat promotes it, rather than route to a stale
+	// identity. The freshly registered worker stays "joining" until then.
+	reg, err := r.store.RegisterWorker(db.Worker{
 		NodeID:        nodeID,
 		Name:          p.Name,
 		AdvertiseAddr: p.AdvertiseAddr,
@@ -95,56 +127,31 @@ func (r *Registry) Register(p RegisterParams) (db.Worker, error) {
 		// Registering as up would advertise the worker for placement before its
 		// listener exists, and a deploy in that window dials it -> connection
 		// refused -> the replica fails to start.
-		Status:      "joining",
+		Status:      workerJoining,
 		Fingerprint: p.Fingerprint,
 		Version:     p.Version,
-	}
-	// Serialize the whole registration so concurrent same-tier joins cannot
-	// interleave their store writes. regMu, not the routing RWMutex, guards the
-	// database I/O, so routing lookups are never blocked on the database.
-	r.regMu.Lock()
-	defer r.regMu.Unlock()
-
-	if err := r.store.UpsertWorker(w); err != nil {
-		return db.Worker{}, err
-	}
-	// Re-read the stored row rather than hardcoding the incarnation UpsertWorker
-	// assigns a brand-new node id (1): this mirrors Reap/Revoke, which likewise
-	// return the store's authoritative row rather than trusting an in-memory
-	// guess, and keeps Register correct if UpsertWorker's new-row behavior ever
-	// changes.
-	fresh, err := r.store.GetWorker(nodeID)
+	}, claim)
 	if err != nil {
-		return db.Worker{}, err
+		return db.WorkerRegistration{}, err
 	}
-	w = *fresh
-	// One up worker per (tier, advertise address): retire any other up worker at
-	// this exact endpoint. A registration at an occupied endpoint means the
-	// occupant is being replaced - the only way to reach this is an agent that
-	// lost its persisted identity and rejoined under a fresh node id (a normal
-	// restart re-adopts its old id and merely heartbeats, so it never re-registers).
-	// The occupant is therefore stale: its old node id no longer matches the cert
-	// the rejoined listener now presents, so routing to it would fail the mTLS
-	// handshake. Retire it now and let routing fail closed (no live worker) until
-	// the replacement's first heartbeat promotes it, rather than route to a stale
-	// identity. The freshly registered worker stays "joining" until then.
-	if err := r.store.SupersedeTierAddrWorkers(w.Tier, w.AdvertiseAddr, nodeID); err != nil {
-		return db.Worker{}, err
-	}
+	w := reg.Worker
 
 	// Take the routing lock only to mutate the in-memory index, mirroring the
-	// store supersede above.
+	// store. A repeated join of a worker that already sent a heartbeat changes
+	// nothing in the store, so it retires nobody here either.
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for id, existing := range r.byID {
-		if id == nodeID || existing.Tier != w.Tier || existing.AdvertiseAddr != w.AdvertiseAddr || existing.Status != "up" {
-			continue
+	if w.Status == workerJoining {
+		for id, existing := range r.byID {
+			if id == w.NodeID || existing.Tier != w.Tier || existing.AdvertiseAddr != w.AdvertiseAddr || existing.Status != "up" {
+				continue
+			}
+			existing.Status = "down"
+			r.byID[id] = existing
 		}
-		existing.Status = "down"
-		r.byID[id] = existing
 	}
-	r.byID[nodeID] = w
-	return w, nil
+	r.byID[w.NodeID] = w
+	return reg, nil
 }
 
 // MarkDown transitions a worker to down in both the durable store and the

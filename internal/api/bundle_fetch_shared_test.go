@@ -34,7 +34,7 @@ func TestBundleFetchCrossInstanceSharedAppsDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("registry A: %v", err)
 	}
-	instanceA := NewStandaloneWorkerAPI(sharedStore, regA, caA, sharedAppsDir)
+	instanceA := NewStandaloneWorkerAPI(sharedStore, regA, caA, sharedAppsDir, []string{"burst"})
 
 	if err := instanceA.store.CreateUser(db.CreateUserParams{
 		Username: "owner-shared", PasswordHash: "h", Role: "developer",
@@ -91,7 +91,7 @@ func TestBundleFetchCrossInstanceSharedAppsDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("registry B: %v", err)
 	}
-	instanceB := NewStandaloneWorkerAPI(sharedStore, regB, caB, sharedAppsDir)
+	instanceB := NewStandaloneWorkerAPI(sharedStore, regB, caB, sharedAppsDir, []string{"burst"})
 
 	req := httptest.NewRequest(http.MethodGet, "/internal/bundles/"+digest, nil)
 	req = withWorkerCert(t, req, instanceB, "node-instance-b")

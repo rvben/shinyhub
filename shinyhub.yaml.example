@@ -273,11 +273,12 @@ runtime:
 
 # Optional: host remote workers (the distributed "remote_docker" tier). When
 # enabled, the control plane exposes a mutual-TLS listener that `shinyhub worker`
-# nodes join with a one-time token; replicas on a remote_docker tier then run as
-# Docker containers on those nodes. Leave disabled for single-node deployments.
+# nodes join with a one-use token (`shinyhub workers join-token create`). Replicas
+# on a remote_docker tier then run as Docker containers on those nodes. Leave
+# disabled for single-node deployments.
 worker:
   enabled: false                     # SHINYHUB_WORKER_ENABLED
-  join_token_file: ""                # path to the file holding the worker join token  # SHINYHUB_WORKER_JOIN_TOKEN_FILE
+  join_token_file: ""                # file of shared join tokens that never run out; empty = one-use tokens only  # SHINYHUB_WORKER_JOIN_TOKEN_FILE
   ca_dir: ""                         # directory holding the internal worker CA (created if absent)  # SHINYHUB_WORKER_CA_DIR
   listen_addr: ""                    # worker-facing mTLS listen address; empty = 0.0.0.0:8443  # SHINYHUB_WORKER_LISTEN_ADDR
   advertise_hosts:                   # hostnames/IPs workers use to reach the control plane (become cert SANs)  # SHINYHUB_WORKER_ADVERTISE_HOSTS

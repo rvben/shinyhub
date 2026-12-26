@@ -1276,8 +1276,11 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/api/audit/feed/v1", s.handleAuditFeed)
 		r.Get("/api/audit", s.handleListAuditEvents) // admin: audit log
 
-		r.Get("/api/workers", s.handleListWorkers)                        // admin: list joined workers
-		r.Post("/api/workers/{node_id}/revoke", s.handleRevokeWorker)     // admin: revoke a worker
+		r.Get("/api/workers", s.handleListWorkers)                      // admin: list joined workers
+		r.Post("/api/workers/{node_id}/revoke", s.handleRevokeWorker)   // admin: revoke a worker
+		r.Get("/api/workers/join-tokens", s.handleListWorkerJoinTokens) // admin: list one-use worker join tokens
+		r.With(rateLimitByUser(s.tokenLimiter)).Post("/api/workers/join-tokens", s.handleCreateWorkerJoinToken)
+		r.Delete("/api/workers/join-tokens/{id}", s.handleRevokeWorkerJoinToken)
 		r.Get("/api/fleet/health", s.handleFleetHealth)                   // admin: aggregate fleet health
 		r.Get("/api/fleet/schedules/status", s.handleFleetScheduleStatus) // admin+operator: per-schedule freshness, scope-filtered
 	})

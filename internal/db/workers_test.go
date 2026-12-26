@@ -58,11 +58,11 @@ func TestWorkerRegistryCRUD(t *testing.T) {
 	}
 }
 
-// TestSupersedeTierAddrWorkers asserts the address-scoped supersede: only other
+// TestRegisterWorkerRetiresTheSameAddress asserts the address-scoped supersede: only other
 // up workers sharing the exact (tier, advertise address) are retired. A distinct-
 // address worker on the same tier is real multi-worker capacity and must stay up;
 // a same-address worker on a different tier is untouched.
-func TestSupersedeTierAddrWorkers(t *testing.T) {
+func TestRegisterWorkerRetiresTheSameAddress(t *testing.T) {
 	store := dbtest.New(t)
 
 	seed := func(id, tier, addr, status string) {
@@ -70,22 +70,25 @@ func TestSupersedeTierAddrWorkers(t *testing.T) {
 			t.Fatalf("seed %s: %v", id, err)
 		}
 	}
-	seed("keep", "burst", "10.0.0.5:8443", "up")   // the surviving registrant at this endpoint
 	seed("stale", "burst", "10.0.0.5:8443", "up")  // same tier+addr, must be retired
 	seed("peer", "burst", "10.0.0.6:8443", "up")   // same tier, different addr: stays up
 	seed("gone", "burst", "10.0.0.5:8443", "down") // already down, untouched
 	seed("other", "base", "10.0.0.5:8443", "up")   // same addr, different tier: untouched
 
 	// Zero matching rows is valid (no prior worker at this endpoint), not ErrNotFound.
-	if err := store.SupersedeTierAddrWorkers("empty-tier", "10.0.0.9:1", "keep"); err != nil {
-		t.Fatalf("supersede empty tier: %v", err)
+	if _, err := store.RegisterWorker(db.Worker{NodeID: "first", Tier: "empty-tier", AdvertiseAddr: "10.0.0.9:1", Status: "joining"}, nil); err != nil {
+		t.Fatalf("register on empty tier: %v", err)
 	}
 
-	if err := store.SupersedeTierAddrWorkers("burst", "10.0.0.5:8443", "keep"); err != nil {
-		t.Fatalf("supersede: %v", err)
+	reg, err := store.RegisterWorker(db.Worker{NodeID: "keep", Tier: "burst", AdvertiseAddr: "10.0.0.5:8443", Status: "joining"}, nil)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if reg.Worker.NodeID != "keep" || reg.Worker.Incarnation != 1 || reg.JoinTokenID != "" || reg.Repeated {
+		t.Fatalf("registration = %+v", reg)
 	}
 
-	want := map[string]string{"keep": "up", "stale": "down", "peer": "up", "gone": "down", "other": "up"}
+	want := map[string]string{"first": "joining", "keep": "joining", "stale": "down", "peer": "up", "gone": "down", "other": "up"}
 	for id, status := range want {
 		got, err := store.GetWorker(id)
 		if err != nil {

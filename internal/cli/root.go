@@ -92,6 +92,7 @@ func AddCommandsTo(root *cobra.Command) {
 		newTopCmd(),
 		newTokensCmd(),
 		newServiceAccountsCmd(),
+		newWorkersCmd(),
 		newEnvCmd(),
 		newDataCmd(),
 		newCacheCmd(),

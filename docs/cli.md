@@ -79,6 +79,7 @@ Run and administer the server:
 | `users` | Manage user accounts (admin) |
 | `oidc-rebind-empty` | Recover a mistaken, unused OIDC provider binding offline; see [native OIDC recovery](native-oidc.md) |
 | `service-accounts` | Manage non-interactive deployment identities (admin) |
+| `workers` | Manage the one-use tokens that let a [remote worker](recipes/remote-worker.md) join (admin) |
 | `tokens` | Manage API tokens |
 | `backup` | Write a consistent snapshot of all durable state to an archive |
 | `restore` | Restore durable state from a backup archive (server must be stopped) |

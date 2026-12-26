@@ -6,8 +6,7 @@ description: "Add a second host as a remote Docker worker over Tailscale, with m
 
 This walks through adding a second host as a ShinyHub remote Docker worker so a
 deployment tier runs its containers there. The data plane is mTLS end to end:
-the control plane signs the worker a short-lived, node-bound client certificate
-at join, and the app container's port stays bound to `127.0.0.1` on the worker
+the control plane signs the worker a node-bound client certificate at join, and the app container's port stays bound to `127.0.0.1` on the worker
 (only the agent's mTLS tunnel is exposed off-host).
 
 ## How the pieces connect
@@ -46,25 +45,50 @@ runtime:
       runtime: remote_docker
 worker:
   enabled: true
-  join_token_file: /etc/shinyhub/join-token
   ca_dir: /var/lib/shinyhub/ca
   listen_addr: 0.0.0.0:8443
   advertise_hosts:
     - <control-plane-tailscale-ip>
 ```
 
-Write a join token, then restart the control plane:
+Restart the control plane. On first start with `worker.enabled`, the control plane generates its internal
+CA under `ca_dir`. The worker must trust that CA at join (step 3). Copy
+`<ca_dir>/ca-cert.pem` to the worker host, or read it from `ca_dir` if both
+roles share a filesystem.
+
+## 2. Create a join token
+
+A worker needs a token to join. As an admin, create one for the tier:
+
+```bash
+shinyhub workers join-token create --tier remote --name <worker-name>
+```
+
+The token is shown once. It lets one worker join that tier, within an hour
+unless you pass another `--expires-in` (at most `168h`). Create one for each
+worker. `shinyhub workers join-token list` shows which tokens are unused and
+which worker used the others, and `shinyhub workers join-token revoke <id>`
+withdraws an unused one. The same calls are available as `GET` and `POST
+/api/workers/join-tokens` and `DELETE /api/workers/join-tokens/<id>`. A token
+stops working if the admin who created it is deleted or is no longer an admin,
+and a service account cannot create one.
+
+### Shared tokens
+
+`worker.join_token_file` names a file of tokens, one per line, that do not run
+out: whoever has one can join any number of workers to any remote tier until you
+remove it from the file and restart the control plane. Use it only where
+machines must join by themselves, such as an autoscaling group. Leave the
+setting empty to accept one-use tokens only.
 
 ```bash
 head -c 32 /dev/urandom | base64 > /etc/shinyhub/join-token
 ```
 
-On first start with `worker.enabled`, the control plane generates its internal
-CA under `ca_dir`. The worker must trust that CA at join (step 2). Copy
-`<ca_dir>/ca-cert.pem` to the worker host, or read it from `ca_dir` if both
-roles share a filesystem.
+If the setting names a file that is missing or holds no token, the control plane
+does not start.
 
-## 2. Start the worker on the second host
+## 3. Start the worker on the second host
 
 Point `--server` at the control plane's worker API listener, advertise the
 worker's own Tailscale IP, and pin the control plane's CA with `--ca-file`:
@@ -72,7 +96,7 @@ worker's own Tailscale IP, and pin the control plane's CA with `--ca-file`:
 ```bash
 shinyhub worker \
   --server https://<control-plane-tailscale-ip>:8443 \
-  --token "$(cat /path/to/join-token)" \
+  --token <join-token> \
   --advertise-addr <worker-tailscale-ip>:9443 \
   --tier remote \
   --ca-file /path/to/ca-cert.pem \
@@ -84,7 +108,13 @@ worker API is fronted by a publicly trusted certificate. The worker
 self-registers, receives a node id and a node-bound certificate, and begins
 heartbeating. The worker log prints `worker joined control plane` once it is up.
 
-## 3. Deploy onto the remote tier
+The worker keeps its identity in `<data-dir>/agent` and needs no token to
+restart. If it stops, or loses the connection, before it has the answer to its
+join, start it again with the same token: until the token expires, the control
+plane recognizes the worker's key and gives it the same node. Do not copy a data
+directory to another machine.
+
+## 4. Deploy onto the remote tier
 
 Create the app, place replicas on the remote tier, then deploy the bundle. With
 `SHINYHUB_HOST` and `SHINYHUB_TOKEN` (or `SHINYHUB_DEPLOY_TOKEN` on the control
@@ -108,7 +138,7 @@ Verify:
 - `https://<control-plane>/app/myapp/` serves the app, with traffic routed
   through the worker's mTLS tunnel into the `127.0.0.1`-bound container.
 
-## 4. Verify failure behavior
+## 5. Verify failure behavior
 
 - **Control-plane restart:** restart the control plane. It re-adopts the running
   replicas from the worker's container inventory (`recovery: re-adopted remote
@@ -126,20 +156,28 @@ dashboard) ends its traffic and refuses its certificate. Another hub instance, o
 a hub process that is draining after a reload, follows within a few seconds. The
 exception is a process that keeps sessions alive with `reload_sessions: preserve`:
 sessions it already had on that worker last until they close or reach
-`max_retired_lifetime`; restart the hub to end them at once. Revoking does not take back
-the join token. A machine that still has a valid token can enroll again as a new
-worker, once its certificate has expired (within the hour) or as soon as its
-data directory is removed.
+`max_retired_lifetime`; restart the hub to end them at once.
 
-To keep a machine out:
+A worker that joined with a one-use token cannot come back: its token is used,
+and its certificate is refused however long it is still valid. To let the machine
+in again, delete `<data-dir>/agent` on it and give it a new token.
+
+Revoking does not take back a shared token. A machine that has one can join again
+as a new worker, once its certificate has expired (within 24 hours) or as soon as
+its data directory is removed. To keep such a machine out:
 
 1. Replace the token in `join_token_file` (one token per line, every line is
    accepted) and restart the hub. The hub reads the file at startup, so a removed
    token stays valid until that restart.
 2. Revoke the worker.
 3. Give the new token to the workers that stay. They keep working on the
-   certificate they have, but need a valid token to enroll again after being
+   certificate they have, but need a valid token to join again after being
    offline for longer than that certificate lasts.
+
+The audit log records every join (`register_worker`, with the tier, the address
+and the id of the one-use token or `shared`), every revocation (`revoke_worker`),
+and the creation and revocation of one-use tokens (`create_worker_join_token`,
+`revoke_worker_join_token`). It never holds a token.
 
 ## Notes
 
@@ -160,8 +198,12 @@ To keep a machine out:
   gets its bundle from the control plane as on its first start, and installs its
   dependencies again. If the worker cannot ask Docker what its containers mount,
   it removes nothing and logs why.
-- The worker's certificate is short-lived and renewed on heartbeat, so a worker
-  that is offline past its certificate lifetime re-establishes trust on rejoin.
+- The worker's certificate lasts 24 hours and is renewed on heartbeat after half
+  of that, so a worker survives at least 12 hours without the hub. A worker whose
+  certificate has expired stops with `the worker's certificate expired`; its
+  containers keep running. Start it again with the same `--data-dir` and a valid
+  `--token`, and it joins as a new node. A service manager does that by itself
+  with a shared token; a worker that joined with a one-use token needs a new one.
 - `make test-remote-e2e` tests deployment, bundle deduplication, tunnel routing,
   restart recovery and worker loss on a single host. Use a local Docker Unix
   socket and keep other ShinyHub workloads off that daemon for the entire run.
@@ -184,7 +226,15 @@ and versions. A tier is the deployment target used to place app replicas.
 - **Joining:** registration succeeded, but the hub has not received a heartbeat.
   Check the worker log and its connection to the worker API listener.
 - **Revoked:** the hub refuses this worker's certificate. That alone does not
-  keep the machine out; see [Revoke a worker](#revoke-a-worker).
+  keep out a machine that has a shared join token; see
+  [Revoke a worker](#revoke-a-worker).
+- **`the worker's certificate expired`:** the worker could not reach the hub for
+  so long that its certificate ran out. Fix the connection and start the worker
+  again with a valid `--token`.
+- **`401 Unauthorized` at join:** the token is wrong, expired, already used, or
+  for another tier than `--tier`. The worker API gives one answer for all of
+  these. Check the token with `shinyhub workers join-token list`, or create a new
+  one.
 - **Clock ahead:** check time synchronization on both hosts before comparing
   heartbeat ages or investigating certificate validity.
 

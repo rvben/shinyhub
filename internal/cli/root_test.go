@@ -386,6 +386,8 @@ func TestGroupCommands_RejectUnknownSubcommand(t *testing.T) {
 		{"users"},
 		{"service-accounts"},
 		{"service-accounts", "credentials"},
+		{"workers"},
+		{"workers", "join-token"},
 	}
 	for _, group := range groups {
 		name := strings.Join(group, " ")

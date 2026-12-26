@@ -35,10 +35,11 @@ func TestWorkerCommandRequiresServerAndToken(t *testing.T) {
 	}
 }
 
+// Without a token file no shared token exists: workers join with one-use tokens.
 func TestReadJoinTokensEmptyPath(t *testing.T) {
-	_, err := readJoinTokens("")
-	if err == nil {
-		t.Fatal("expected error for empty path")
+	tokens, err := readJoinTokens("")
+	if err != nil || len(tokens) != 0 {
+		t.Fatalf("readJoinTokens(\"\") = %v, %v; want no tokens and no error", tokens, err)
 	}
 }
 

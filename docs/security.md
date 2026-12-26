@@ -17,6 +17,9 @@ history, and optional process or container isolation.
 - Keep applications private unless anonymous access is intentional.
 - Use Docker, remote workers, Fargate, or private Scaleway Serverless Containers
   when application authors should not share the control-plane host boundary.
+- Let remote workers join with one-use tokens and leave `worker.join_token_file`
+  empty. A shared token from that file lets a machine you revoked join again. See
+  [Join a remote Docker worker](recipes/remote-worker.md#2-create-a-join-token).
 - Apply CPU, memory, session, replica, bundle, and data quotas.
 - Leave `server.session_recheck_interval` enabled so revoking a user also closes
   the app sessions they already have open, not only their next request. See

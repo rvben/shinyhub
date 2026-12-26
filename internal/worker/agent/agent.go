@@ -131,9 +131,12 @@ func Bootstrap(ctx context.Context, cfg Config) (*Agent, error) {
 	return register(ctx, cfg, agentDir)
 }
 
-// register performs the join handshake: it generates a fresh keypair and CSR,
+// register performs the join handshake: it loads or creates the worker's key,
 // registers with the control plane, persists the issued identity, and builds the
-// agent. Changing --advertise-addr or --tier on an already-joined worker requires
+// agent. The key is on disk before the first request, so a worker that stops, or
+// loses the answer, after the control plane accepted it repeats its request with
+// the same key. That is how the control plane recognizes it when its join token
+// can be used only once. Changing --advertise-addr or --tier on an already-joined worker requires
 // clearing the agent data dir so this fresh-join path runs and carries the new
 // values to the control plane (heartbeat does not).
 func register(ctx context.Context, cfg Config, agentDir string) (*Agent, error) {
@@ -144,9 +147,9 @@ func register(ctx context.Context, cfg Config, agentDir string) (*Agent, error) 
 	if cfg.Token == "" {
 		return nil, fmt.Errorf("join token required to register a new worker")
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, keyPEM, err := joinKey(filepath.Join(agentDir, "client-key.pem"))
 	if err != nil {
-		return nil, fmt.Errorf("generate key: %w", err)
+		return nil, err
 	}
 	csrPEM, err := csrPEMFromKey(key)
 	if err != nil {
@@ -165,15 +168,7 @@ func register(ctx context.Context, cfg Config, agentDir string) (*Agent, error) 
 		return nil, err
 	}
 
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		return nil, fmt.Errorf("marshal key: %w", err)
-	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 	// Persist identity so a restart re-adopts it without re-registering.
-	if err := os.WriteFile(filepath.Join(agentDir, "client-key.pem"), keyPEM, 0o600); err != nil {
-		return nil, fmt.Errorf("write key: %w", err)
-	}
 	if err := os.WriteFile(filepath.Join(agentDir, "client-cert.pem"), []byte(resp.CertPEM), 0o600); err != nil {
 		return nil, fmt.Errorf("write cert: %w", err)
 	}
@@ -182,6 +177,37 @@ func register(ctx context.Context, cfg Config, agentDir string) (*Agent, error) 
 	}
 
 	return buildAgent(cfg, resp.NodeID, keyPEM, csrPEM, []byte(resp.CertPEM), []byte(resp.CABundle), resp.Incarnation)
+}
+
+// joinKey returns the private key stored at path, creating it when there is none
+// that can be used.
+func joinKey(path string) (*ecdsa.PrivateKey, []byte, error) {
+	keyPEM, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("read key: %w", err)
+	}
+	if block, _ := pem.Decode(keyPEM); block != nil {
+		if key, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
+			return key, keyPEM, nil
+		}
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate key: %w", err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal key: %w", err)
+	}
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	dirErr, err := persistAtomically(path, keyPEM, 0o600)
+	if err != nil {
+		return nil, nil, fmt.Errorf("write key: %w", err)
+	}
+	if dirErr != nil {
+		slog.Warn("worker key: could not sync its directory; a power loss now could lose the key", "err", dirErr)
+	}
+	return key, keyPEM, nil
 }
 
 // registerWithRetry performs the join, retrying while the control plane is
@@ -385,7 +411,18 @@ func (a *Agent) heartbeatOnce(ctx context.Context) error {
 	return nil
 }
 
-// Run blocks, heartbeating every interval until ctx is cancelled. If Listen is
+// certExpired returns an error when the worker's certificate is no longer valid
+// at now. No heartbeat can succeed after that, and only a restart joins again.
+func (a *Agent) certExpired(now time.Time) error {
+	cert := a.certs.Get().Leaf
+	if cert == nil || !now.After(cert.NotAfter) {
+		return nil
+	}
+	return fmt.Errorf("the worker's certificate expired at %s; start the worker again with a valid join token and the same data directory", cert.NotAfter.UTC().Format(time.RFC3339))
+}
+
+// Run blocks, heartbeating every interval until ctx is cancelled. It also ends
+// when the worker's certificate has expired. If Listen is
 // set, the inbound listener is bound synchronously first (a bind failure aborts
 // Run before any heartbeat) and then served concurrently; a non-nil error from
 // Serve terminates the run loop.
@@ -448,6 +485,9 @@ func (a *Agent) Run(ctx context.Context, interval time.Duration) error {
 			err := a.heartbeatOnce(ctx)
 			if err != nil {
 				slog.Warn("worker heartbeat failed", "err", err)
+				if expired := a.certExpired(time.Now()); expired != nil {
+					return expired
+				}
 			}
 			announceReady(err)
 		}

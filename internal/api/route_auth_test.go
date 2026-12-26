@@ -141,6 +141,7 @@ func TestAPIRoutesRequireAuthenticationUnlessPublic(t *testing.T) {
 var roleGatedAPIRoutes = map[string]string{
 	"POST /api/users/{id}/link-oidc":                      "admin",
 	"DELETE /api/service-accounts/{key}/credentials/{id}": "admin",
+	"DELETE /api/workers/join-tokens/{id}":                "admin",
 	"DELETE /api/support-sessions/current":                "admin",
 	"DELETE /api/user-invitations/{id}":                   "admin",
 	"DELETE /api/users/{id}":                              "admin",
@@ -159,6 +160,7 @@ var roleGatedAPIRoutes = map[string]string{
 	"GET /api/users/{id}/automatic-role":                  "admin",
 	"GET /api/users/{id}/support-apps":                    "admin",
 	"GET /api/workers":                                    "admin",
+	"GET /api/workers/join-tokens":                        "admin",
 	"PATCH /api/announcements/{id}":                       "admin",
 	"PATCH /api/users/{id}":                               "admin",
 	"PATCH /api/users/{id}/password":                      "admin",
@@ -169,6 +171,7 @@ var roleGatedAPIRoutes = map[string]string{
 	"POST /api/user-invitations/{id}/replace":             "admin",
 	"POST /api/users":                                     "admin",
 	"POST /api/users/{id}/revoke-sessions":                "admin",
+	"POST /api/workers/join-tokens":                       "admin",
 	"POST /api/workers/{node_id}/revoke":                  "admin",
 	"PUT /api/apps/{slug}/publisher-policy":               "admin",
 

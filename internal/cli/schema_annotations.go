@@ -640,6 +640,26 @@ var schemaAnnotations = map[string]cmdAnnotation{
 		{Name: "status", Type: "string"}, {Name: "service_account", Type: "string"}, {Name: "credential_id", Type: "string"},
 	}},
 
+	// ── workers ──────────────────────────────────────────────────────────────
+	"workers":            {Mutating: ro},
+	"workers join-token": {Mutating: ro},
+	"workers join-token create": {Mutating: mut, OutputFields: []fieldSpec{
+		{Name: "id", Type: "string"}, {Name: "token", Type: "string", Desc: "Shown once"},
+		{Name: "tier", Type: "string"}, {Name: "name", Type: "string"},
+		{Name: "created_by", Type: "integer"}, {Name: "created_at", Type: "string"},
+		{Name: "expires_at", Type: "string"},
+	}},
+	"workers join-token list": {Mutating: ro, Cardinality: "unbounded", OutputFields: []fieldSpec{
+		{Name: "id", Type: "string"}, {Name: "tier", Type: "string"}, {Name: "name", Type: "string"},
+		{Name: "created_by", Type: "integer"}, {Name: "created_at", Type: "string"},
+		{Name: "expires_at", Type: "string"},
+		{Name: "used_at", Type: "string", Desc: "null until a worker joins with the token"},
+		{Name: "node_id", Type: "string", Desc: "Worker that joined with the token; absent while it is unused"},
+	}},
+	"workers join-token revoke": {Mutating: mut, OutputFields: []fieldSpec{
+		{Name: "status", Type: "string", Desc: "revoked"}, {Name: "join_token_id", Type: "string"},
+	}},
+
 	// ── env ───────────────────────────────────────────────────────────────────
 	"env": {Mutating: ro},
 

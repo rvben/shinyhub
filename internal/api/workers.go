@@ -1,11 +1,16 @@
 package api
 
 import (
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,7 +28,10 @@ type WorkerAPI struct {
 	registry *worker.Registry
 	ca       *worker.CA
 	appsDir  string
-	certTTL  time.Duration
+	// remoteTiers are the tiers that run on joined workers. A worker of any other
+	// tier would never be given anything to run.
+	remoteTiers []string
+	certTTL     time.Duration
 
 	// registerRL throttles the register endpoint per source host. Its
 	// sliding-window limiter self-evicts idle source keys on a periodic sweep,
@@ -38,16 +46,25 @@ type WorkerAPI struct {
 	isOwner func() bool
 }
 
-// NewWorkerAPI constructs the worker API with a default short cert TTL.
-// appsDir is the root directory under which per-app bundle zips are stored;
-// it may be empty during tests that override appsDir directly.
-func NewWorkerAPI(store *db.Store, reg *worker.Registry, ca *worker.CA, appsDir string) *WorkerAPI {
+// workerCertTTL is how long a worker certificate lasts. The worker renews it on
+// heartbeat from half of that on, so it survives at least 12 hours without the
+// hub. After that it has to join again, which a worker that joined with a
+// one-use token cannot do by itself. Revocation does not wait for expiry: each
+// request a worker makes is checked against its row in the database, and the hub
+// closes its connections to a revoked worker and opens no new ones.
+const workerCertTTL = 24 * time.Hour
+
+// NewWorkerAPI constructs the worker API. appsDir is the root directory under
+// which per-app bundle zips are stored; it may be empty during tests that
+// override appsDir directly. remoteTiers are the tiers a worker may join.
+func NewWorkerAPI(store *db.Store, reg *worker.Registry, ca *worker.CA, appsDir string, remoteTiers []string) *WorkerAPI {
 	return &WorkerAPI{
-		store:    store,
-		registry: reg,
-		ca:       ca,
-		appsDir:  appsDir,
-		certTTL:  1 * time.Hour,
+		store:       store,
+		registry:    reg,
+		ca:          ca,
+		appsDir:     appsDir,
+		remoteTiers: remoteTiers,
+		certTTL:     workerCertTTL,
 		// Five registrations per second per source: a small burst for legitimate
 		// retries while throttling join-token guessing.
 		registerRL: newKeyedRateLimiter(5, time.Second),
@@ -56,8 +73,8 @@ func NewWorkerAPI(store *db.Store, reg *worker.Registry, ca *worker.CA, appsDir 
 
 // NewStandaloneWorkerAPI constructs a worker API that always serves worker
 // mutations, for a single process with no elector (every test).
-func NewStandaloneWorkerAPI(store *db.Store, reg *worker.Registry, ca *worker.CA, appsDir string) *WorkerAPI {
-	a := NewWorkerAPI(store, reg, ca, appsDir)
+func NewStandaloneWorkerAPI(store *db.Store, reg *worker.Registry, ca *worker.CA, appsDir string, remoteTiers []string) *WorkerAPI {
+	a := NewWorkerAPI(store, reg, ca, appsDir, remoteTiers)
 	a.SetOwnership(AlwaysOwner)
 	return a
 }
@@ -88,6 +105,11 @@ func sourceHost(r *http.Request) string {
 	return host
 }
 
+// HandleRegister joins a worker. It presents either the shared token of
+// worker.join_token_file, which admits any number of workers to any remote tier,
+// or a one-use token, which admits one worker to one tier. Everything in the
+// request is checked before the first write, so a refused request neither uses
+// up a token nor takes over the address of a worker that is up.
 func (a *WorkerAPI) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	// Worker registration mutates control-plane state (worker rows), so only the
 	// ready owner accepts it. A standby returns 503; the agent retries.
@@ -104,28 +126,40 @@ func (a *WorkerAPI) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if !a.ca.VerifyJoinToken(req.Token) {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
 	if req.Tier == "" || req.AdvertiseAddr == "" || req.CSRPEM == "" {
 		writeError(w, http.StatusBadRequest, "missing tier, advertise_addr, or csr")
 		return
 	}
-	node, err := a.registry.Register(worker.RegisterParams{
-		Name:          req.Name,
-		AdvertiseAddr: req.AdvertiseAddr,
-		Tier:          req.Tier,
-		Version:       req.Version,
-	})
+	csr, err := worker.ParseWorkerCSR([]byte(req.CSRPEM))
 	if err != nil {
-		writeInternal(w, r, "could not register worker", err)
+		reqLog(r).Warn("worker register: bad csr", "err", err)
+		writeError(w, http.StatusBadRequest, "bad csr")
 		return
 	}
+	reg, ok := a.admitWorker(w, r, req, csr)
+	if !ok {
+		return
+	}
+	node := reg.Worker
+	joinToken := reg.JoinTokenID
+	if joinToken == "" {
+		joinToken = "shared"
+	}
+	a.store.LogAuditEvent(db.AuditEventParams{
+		Action:       "register_worker",
+		ResourceType: "worker",
+		ResourceID:   node.NodeID,
+		Detail: db.AuditDetail(map[string]any{
+			"tier":           node.Tier,
+			"advertise_addr": node.AdvertiseAddr,
+			"join_token":     joinToken,
+			"repeated":       reg.Repeated,
+		}),
+		IPAddress: sourceHost(r),
+	})
 	certPEM, err := a.ca.SignWorkerCSR(node.NodeID, []byte(req.CSRPEM), a.certTTL)
 	if err != nil {
-		reqLog(r).Error("worker register: sign failed", "node", node.NodeID, "err", err)
-		writeError(w, http.StatusBadRequest, "bad csr")
+		writeInternal(w, r, "could not sign worker certificate", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, workerapi.RegisterResponse{
@@ -134,6 +168,50 @@ func (a *WorkerAPI) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		CABundle:    string(a.ca.CertPEM()),
 		Incarnation: node.Incarnation,
 	})
+}
+
+// admitWorker checks the join token of a well-formed request and registers the
+// worker, or writes the refusal. Every reason to refuse a one-use token gets the
+// same answer, because the caller has proved nothing yet; the log has the
+// details it can act on.
+func (a *WorkerAPI) admitWorker(w http.ResponseWriter, r *http.Request, req workerapi.RegisterRequest, csr *x509.CertificateRequest) (db.WorkerRegistration, bool) {
+	params := worker.RegisterParams{
+		Name:          req.Name,
+		AdvertiseAddr: req.AdvertiseAddr,
+		Tier:          req.Tier,
+		Version:       req.Version,
+	}
+	remote := slices.Contains(a.remoteTiers, req.Tier)
+	if a.ca.VerifyJoinToken(req.Token) {
+		if !remote {
+			writeError(w, http.StatusBadRequest, "tier is not a remote_docker tier of this server")
+			return db.WorkerRegistration{}, false
+		}
+		node, err := a.registry.Register(params)
+		if err != nil {
+			writeInternal(w, r, "could not register worker", err)
+			return db.WorkerRegistration{}, false
+		}
+		return db.WorkerRegistration{Worker: node}, true
+	}
+	var reg db.WorkerRegistration
+	err := db.ErrWorkerJoinRefused
+	if remote {
+		reg, err = a.registry.Join(params, db.WorkerJoinClaim{
+			TokenHash: joinTokenDigest(req.Token),
+			KeyHash:   fmt.Sprintf("%x", sha256.Sum256(csr.RawSubjectPublicKeyInfo)),
+		})
+	}
+	if errors.Is(err, db.ErrWorkerJoinRefused) {
+		reqLog(r).Warn("worker register: join token refused", "source", sourceHost(r), "tier", req.Tier, "remote_tier", remote)
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return db.WorkerRegistration{}, false
+	}
+	if err != nil {
+		writeInternal(w, r, "could not register worker", err)
+		return db.WorkerRegistration{}, false
+	}
+	return reg, true
 }
 
 func (a *WorkerAPI) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {

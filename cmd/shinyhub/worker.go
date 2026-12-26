@@ -132,7 +132,7 @@ func newWorkerCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&serverURL, "server", "", "control-plane base URL (https://host:port)")
-	cmd.Flags().StringVar(&token, "token", "", "join token")
+	cmd.Flags().StringVar(&token, "token", "", "join token; needed only until the worker has joined")
 	cmd.Flags().StringVar(&advertiseAddr, "advertise-addr", "", "address the control plane dials this worker on (host:port)")
 	cmd.Flags().StringVar(&tier, "tier", "", "tier this worker serves")
 	cmd.Flags().StringVar(&dataDir, "data-dir", "./worker-data", "worker-local data root")
@@ -145,11 +145,13 @@ func newWorkerCmd() *cobra.Command {
 	return cmd
 }
 
-// readJoinTokens reads newline-separated join tokens from a file, ignoring blank
-// lines. A missing file is an error: worker hosting was explicitly enabled.
+// readJoinTokens reads the newline-separated shared join tokens from a file,
+// ignoring blank lines. Without a path there are none, and workers join with
+// one-use tokens only. A configured file that is missing or holds no token is an
+// error: workers would be refused with nothing to say why.
 func readJoinTokens(path string) ([]string, error) {
 	if path == "" {
-		return nil, fmt.Errorf("worker.join_token_file must be set when worker hosting is enabled")
+		return nil, nil
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -193,7 +195,7 @@ func startWorkerHosting(ctx context.Context, logger *slog.Logger, cfg *config.Co
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("worker registry: %w", err)
 	}
-	workerAPI := api.NewWorkerAPI(store, reg, ca, cfg.Storage.AppsDir)
+	workerAPI := api.NewWorkerAPI(store, reg, ca, cfg.Storage.AppsDir, cfg.Runtime.RemoteTiers())
 	// The worker API refuses mutations until runServe wires the
 	// elector-and-ready predicate, so a booting standby never accepts a
 	// register/heartbeat while another instance holds the lease.

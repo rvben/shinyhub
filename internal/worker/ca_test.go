@@ -5,9 +5,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"strings"
 	"testing"
 	"time"
 )
@@ -157,5 +159,29 @@ func TestCAPersistsKeypairAcrossOpen(t *testing.T) {
 	}
 	if string(ca1.CertPEM()) != string(ca2.CertPEM()) {
 		t.Fatal("CA cert regenerated on second open; must persist")
+	}
+}
+
+// The signature of a request is checked for the kind of key workers have, and
+// for no other: with a key of the sender's choice the check can take minutes.
+func TestWorkerCSRMustHaveAP256Key(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range map[string]any{"RSA": rsaKey, "P-384": p384} {
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der[len(der)-1] ^= 1 // the signature is wrong too, which must not come up
+		_, err = ParseWorkerCSR(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+		if err == nil || !strings.Contains(err.Error(), "not ECDSA P-256") {
+			t.Errorf("%s: %v, want the key refused", name, err)
+		}
 	}
 }

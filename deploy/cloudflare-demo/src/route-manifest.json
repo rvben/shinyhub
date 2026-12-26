@@ -685,6 +685,18 @@
       "path": "/api/workers"
     },
     {
+      "method": "GET",
+      "path": "/api/workers/join-tokens"
+    },
+    {
+      "method": "POST",
+      "path": "/api/workers/join-tokens"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/workers/join-tokens/{id}"
+    },
+    {
       "method": "POST",
       "path": "/api/workers/{node_id}/revoke"
     }

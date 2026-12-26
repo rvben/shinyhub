@@ -93,7 +93,7 @@ func TestHandleRegister_503WhenOwnershipUnwired(t *testing.T) {
 	if len(ws) != 0 {
 		t.Fatalf("unwired register created %d worker rows, want 0", len(ws))
 	}
-	if NewWorkerAPI(nil, nil, nil, "").owner() {
+	if NewWorkerAPI(nil, nil, nil, "", nil).owner() {
 		t.Fatal("NewWorkerAPI serves mutations before ownership is wired")
 	}
 }

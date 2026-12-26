@@ -60,6 +60,9 @@ func Register(ctx context.Context, serverURL string, req workerapi.RegisterReque
 	if resp.StatusCode == http.StatusServiceUnavailable {
 		return workerapi.RegisterResponse{}, ErrControlPlaneUnavailable
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return workerapi.RegisterResponse{}, fmt.Errorf("register: %s: the join token is wrong, expired, already used, or for another tier", resp.Status)
+	}
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return workerapi.RegisterResponse{}, fmt.Errorf("register: %s: %s", resp.Status, msg)

@@ -6839,8 +6839,10 @@ func (w Worker) Revoked() bool { return w.RevokedAt != "" }
 // UpsertWorker inserts or replaces a worker row by node id. Registration uses
 // it to record a newly joined node; re-registration (agent restart) refreshes
 // the advertise address and certificate fingerprint.
-func (s *Store) UpsertWorker(w Worker) error {
-	_, err := s.db.Exec(`
+func (s *Store) UpsertWorker(w Worker) error { return s.upsertWorker(s.db.Exec, w) }
+
+func (s *Store) upsertWorker(exec func(string, ...any) (sql.Result, error), w Worker) error {
+	_, err := exec(`
 		INSERT INTO workers (node_id, name, advertise_addr, tier, status, cert_fingerprint, version, last_heartbeat, incarnation)
 		VALUES (?, ?, ?, ?, ?, ?, ?, `+s.d.nowText()+`, 1)
 		ON CONFLICT(node_id) DO UPDATE SET
@@ -6858,11 +6860,13 @@ func (s *Store) UpsertWorker(w Worker) error {
 	return nil
 }
 
-// GetWorker returns the worker row for nodeID, or ErrNotFound if it does not exist.
-func (s *Store) GetWorker(nodeID string) (*Worker, error) {
-	row := s.db.QueryRow(`
-		SELECT node_id, name, advertise_addr, tier, status, cert_fingerprint, version, last_heartbeat, revoked_at, created_at, incarnation
-		FROM workers WHERE node_id = ?`, nodeID)
+// selectWorker reads the columns scanWorker expects.
+const selectWorker = `
+	SELECT node_id, name, advertise_addr, tier, status, cert_fingerprint, version, last_heartbeat, revoked_at, created_at, incarnation
+	FROM workers`
+
+// scanWorker reads one selectWorker row, or returns ErrNotFound if there is none.
+func scanWorker(row interface{ Scan(...any) error }) (*Worker, error) {
 	var w Worker
 	var createdAtRaw string
 	if err := row.Scan(&w.NodeID, &w.Name, &w.AdvertiseAddr, &w.Tier, &w.Status,
@@ -6878,28 +6882,26 @@ func (s *Store) GetWorker(nodeID string) (*Worker, error) {
 	return &w, nil
 }
 
+// GetWorker returns the worker row for nodeID, or ErrNotFound if it does not exist.
+func (s *Store) GetWorker(nodeID string) (*Worker, error) {
+	return scanWorker(s.db.QueryRow(selectWorker+` WHERE node_id = ?`, nodeID))
+}
+
 // ListWorkers returns all registered workers ordered by node_id.
 // Returns a non-nil empty slice when no workers are registered.
 func (s *Store) ListWorkers() ([]*Worker, error) {
-	rows, err := s.db.Query(`
-		SELECT node_id, name, advertise_addr, tier, status, cert_fingerprint, version, last_heartbeat, revoked_at, created_at, incarnation
-		FROM workers ORDER BY node_id`)
+	rows, err := s.db.Query(selectWorker + ` ORDER BY node_id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	ws := []*Worker{}
 	for rows.Next() {
-		var w Worker
-		var createdAtRaw string
-		if err := rows.Scan(&w.NodeID, &w.Name, &w.AdvertiseAddr, &w.Tier, &w.Status,
-			&w.Fingerprint, &w.Version, &w.LastHeartbeat, &w.RevokedAt, &createdAtRaw, &w.Incarnation); err != nil {
+		w, err := scanWorker(rows)
+		if err != nil {
 			return nil, err
 		}
-		if t, ok := parseSQLiteTime(createdAtRaw); ok {
-			w.CreatedAt = t
-		}
-		ws = append(ws, &w)
+		ws = append(ws, w)
 	}
 	return ws, rows.Err()
 }
@@ -6949,16 +6951,15 @@ func (s *Store) ReapWorker(nodeID string) error {
 	return nil
 }
 
-// SupersedeTierAddrWorkers marks down every up worker sharing a (tier, advertise
-// address) except the given node id, in a single statement. Used when a worker
-// (re)registers at an endpoint so a stale duplicate at that same endpoint - an
-// agent that rejoined under a fresh node id after losing its persisted identity -
-// stops being a routing candidate. Distinct-address workers on the tier are real
-// multi-worker capacity and are left up. Zero affected rows is valid (no prior
-// worker at the endpoint), so unlike SetWorkerStatus this does not return
-// ErrNotFound.
-func (s *Store) SupersedeTierAddrWorkers(tier, advertiseAddr, exceptNodeID string) error {
-	_, err := s.db.Exec(
+// supersedeTierAddrWorkers marks down every up worker sharing a (tier, advertise
+// address) except the given node id, in a single statement. RegisterWorker uses
+// it so a stale duplicate at that same endpoint - an agent that rejoined under a
+// fresh node id after losing its persisted identity - stops being a routing
+// candidate. Distinct-address workers on the tier are real multi-worker capacity
+// and are left up. Zero affected rows is valid (no prior worker at the
+// endpoint), so unlike SetWorkerStatus this does not return ErrNotFound.
+func supersedeTierAddrWorkers(exec func(string, ...any) (sql.Result, error), tier, advertiseAddr, exceptNodeID string) error {
+	_, err := exec(
 		`UPDATE workers SET status = 'down' WHERE tier = ? AND advertise_addr = ? AND node_id <> ? AND status = 'up'`,
 		tier, advertiseAddr, exceptNodeID)
 	if err != nil {
@@ -6972,7 +6973,7 @@ func (s *Store) SupersedeTierAddrWorkers(tier, advertiseAddr, exceptNodeID strin
 // the current UTC time, preserving the timestamp of the first revocation if
 // the worker is revoked again (audit stability). A revoked worker's
 // certificate is rejected by the worker API and excluded from
-// control->worker dials, independent of its short cert TTL. Returns ErrNotFound
+// control->worker dials, however long it is still valid. Returns ErrNotFound
 // for an unknown node.
 func (s *Store) RevokeWorker(nodeID string) error {
 	res, err := s.db.Exec(`

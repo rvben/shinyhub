@@ -53,8 +53,8 @@ func IsControlPlaneClientCert(cert *x509.Certificate) bool {
 	return true
 }
 
-// CA is the control plane's internal certificate authority. It signs short-lived
-// worker client certificates that bind a node id, and pins itself as the trust
+// CA is the control plane's internal certificate authority. It signs worker
+// client certificates that bind a node id, and pins itself as the trust
 // root both sides verify against. The keypair is generated on first OpenCA and
 // persisted under dir.
 type CA struct {
@@ -178,10 +178,11 @@ func (c *CA) VerifyJoinToken(token string) bool {
 	return false
 }
 
-// SignWorkerCSR signs a worker CSR, binding nodeID into the certificate (CN plus
-// a DNS SAN) so the node id is recoverable from the presented cert. The cert is
-// valid for ttl (short-lived; renewed on heartbeat).
-func (c *CA) SignWorkerCSR(nodeID string, csrPEM []byte, ttl time.Duration) ([]byte, error) {
+// ParseWorkerCSR decodes a worker's PEM certificate request and checks that its
+// sender holds the key it is for. Workers use P-256 keys. Any other key is
+// refused before its signature is checked, because the sender has not shown a
+// token yet and the check can cost as much as the key is large.
+func ParseWorkerCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
 	block, _ := pem.Decode(csrPEM)
 	if block == nil {
 		return nil, fmt.Errorf("decode csr pem")
@@ -190,8 +191,22 @@ func (c *CA) SignWorkerCSR(nodeID string, csrPEM []byte, ttl time.Duration) ([]b
 	if err != nil {
 		return nil, fmt.Errorf("parse csr: %w", err)
 	}
+	if key, ok := csr.PublicKey.(*ecdsa.PublicKey); !ok || key.Curve != elliptic.P256() {
+		return nil, fmt.Errorf("csr key is %s, not ECDSA P-256", csr.PublicKeyAlgorithm)
+	}
 	if err := csr.CheckSignature(); err != nil {
 		return nil, fmt.Errorf("csr signature: %w", err)
+	}
+	return csr, nil
+}
+
+// SignWorkerCSR signs a worker CSR, binding nodeID into the certificate (CN plus
+// a DNS SAN) so the node id is recoverable from the presented cert. The cert is
+// valid for ttl and renewed on heartbeat.
+func (c *CA) SignWorkerCSR(nodeID string, csrPEM []byte, ttl time.Duration) ([]byte, error) {
+	csr, err := ParseWorkerCSR(csrPEM)
+	if err != nil {
+		return nil, err
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {

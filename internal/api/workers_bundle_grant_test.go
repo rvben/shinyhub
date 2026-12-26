@@ -69,7 +69,7 @@ func TestWorkerFetchesOnlyBundlesItWasToldToRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := NewStandaloneWorkerAPI(h.store, otherReg, h.ca, h.appsDir)
+	other := NewStandaloneWorkerAPI(h.store, otherReg, h.ca, h.appsDir, h.remoteTiers)
 	const started, ran, secret = "sha256:started", "sha256:ran", "sha256:secret"
 	seedBundle(t, h, "started", started, "STARTED")
 	seedBundle(t, h, "ran", ran, "RAN")

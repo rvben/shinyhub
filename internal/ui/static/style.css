@@ -2122,7 +2122,10 @@ body[data-auth="out"] {
 .badge-action-change_own_password { background: var(--yellow-bg);  color: var(--yellow-text); }
 .badge-action-create_service_credential { background: var(--yellow-bg); color: var(--yellow-text); }
 .badge-action-delete_service_credential { background: var(--red-bg);    color: var(--red-text); }
-.badge-action-revoke_worker       { background: var(--red-bg);     color: var(--red-text); }
+.badge-action-revoke_worker,
+.badge-action-revoke_worker_join_token { background: var(--red-bg); color: var(--red-text); }
+.badge-action-register_worker,
+.badge-action-create_worker_join_token { background: var(--yellow-bg); color: var(--yellow-text); }
 .badge-action-connect_cli         { background: var(--yellow-bg);  color: var(--yellow-text); }
 
 /* Grid card autoscale indicator */
