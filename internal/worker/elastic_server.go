@@ -168,6 +168,7 @@ func (s *replicaServer) handleElasticPrepare(w http.ResponseWriter, r *http.Requ
 	}
 	params, err := s.buildStartParams(r.Context(), req.Replica, j.HostPort)
 	if err != nil {
+		slog.Warn("elastic replica not started", "slug", req.Replica.Slug, "replica", req.Replica.Index, "err", err)
 		http.Error(w, "cannot prepare launch", 503)
 		return
 	}

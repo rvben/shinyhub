@@ -2329,7 +2329,7 @@ func TestJobsManager_RoutesToLowestIndexedTier(t *testing.T) {
 
 	sched := makeSchedule("skip", 0)
 	st := newFakeStore(sched, app)
-	st.mounts = []*db.SharedDataMount{{SourceSlug: "shared-src"}}
+	st.mounts = []*db.SharedDataMount{{SourceSlug: "shared-src", SourceAppID: 41}}
 
 	m, err := jobs.NewManager(pm, []string{"remote", "local"}, "local", st, nil, dir, dir)
 	if err != nil {
@@ -2374,6 +2374,8 @@ func TestJobsManager_RoutesToLowestIndexedTier(t *testing.T) {
 		t.Error("SharedMounts is empty, want at least one entry with SourceSlug=shared-src")
 	} else if params.SharedMounts[0].SourceSlug != "shared-src" {
 		t.Errorf("SharedMounts[0].SourceSlug = %q, want %q", params.SharedMounts[0].SourceSlug, "shared-src")
+	} else if params.SharedMounts[0].SourceAppID != 41 {
+		t.Errorf("SharedMounts[0].SourceAppID = %d, want 41", params.SharedMounts[0].SourceAppID)
 	}
 }
 

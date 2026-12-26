@@ -16,8 +16,12 @@ type ReplicaStartRequest struct {
 	Env              map[string]string `json:"env,omitempty"`
 	BindPort         int               `json:"bind_port"`
 	SharedMountSlugs []string          `json:"shared_mount_slugs,omitempty"`
-	MemoryLimitMB    int               `json:"memory_limit_mb,omitempty"`
-	CPUQuotaPercent  int               `json:"cpu_quota_percent,omitempty"`
+	// SharedMountAppIDs holds the app id behind each slug in SharedMountSlugs,
+	// so the worker can tell the source from an earlier app with that slug. A
+	// slug an older hub sends without an id is mounted unchecked.
+	SharedMountAppIDs map[string]int64 `json:"shared_mount_app_ids,omitempty"`
+	MemoryLimitMB     int              `json:"memory_limit_mb,omitempty"`
+	CPUQuotaPercent   int              `json:"cpu_quota_percent,omitempty"`
 	// MaxSessions is the per-replica active-connection hard cap the worker enforces
 	// in the data plane. 0 means no cap.
 	MaxSessions int `json:"max_sessions,omitempty"`

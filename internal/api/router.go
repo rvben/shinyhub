@@ -130,6 +130,10 @@ type Server struct {
 	// hosting is disabled.
 	workerCutter worker.WorkerCutter
 
+	// workerDialer reaches the workers when a deleted app's files have to go.
+	// Nil when worker hosting is disabled.
+	workerDialer worker.AgentDialer
+
 	// secretsCleaner removes an app's retained external provider resources on
 	// delete. The field name is legacy. Nil when no managed cleanup is needed.
 	// Set via SetSecretsCleaner.
@@ -457,6 +461,11 @@ func (s *Server) SetWorkerRegistry(reg *worker.Registry) { s.workerReg = reg }
 // revocation can end them. Like SetWorkerRegistry it is wired at startup and
 // stays nil when worker hosting is disabled.
 func (s *Server) SetWorkerCutter(cutter worker.WorkerCutter) { s.workerCutter = cutter }
+
+// SetWorkerDialer injects the dialer app deletion uses to have the workers
+// remove the app's files. Like SetWorkerRegistry it is wired at startup and
+// stays nil when worker hosting is disabled.
+func (s *Server) SetWorkerDialer(dialer worker.AgentDialer) { s.workerDialer = dialer }
 
 // tiersForApp returns the tiers an app's replicas run on: the keys of its
 // placement, or the default tier when no explicit placement is set.

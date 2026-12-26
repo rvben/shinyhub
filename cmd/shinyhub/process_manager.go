@@ -214,8 +214,9 @@ func sharedMountResolver(store *db.Store, absAppDataDir string) func(slug string
 		out := make([]process.SharedMount, 0, len(rows))
 		for _, m := range rows {
 			out = append(out, process.SharedMount{
-				SourceSlug: m.SourceSlug,
-				HostPath:   filepath.Join(absAppDataDir, m.SourceSlug),
+				SourceSlug:  m.SourceSlug,
+				SourceAppID: m.SourceAppID,
+				HostPath:    filepath.Join(absAppDataDir, m.SourceSlug),
 			})
 		}
 		return out, nil

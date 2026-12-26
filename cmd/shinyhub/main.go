@@ -1557,6 +1557,7 @@ func runServe(ctx context.Context, logger *slog.Logger, serveOpts serveOptions) 
 			return ""
 		})
 		srv.SetWorkerRegistry(workerReg)
+		srv.SetWorkerDialer(dialer)
 		if cutter, ok := dialer.(worker.WorkerCutter); ok {
 			srv.SetWorkerCutter(cutter)
 		}

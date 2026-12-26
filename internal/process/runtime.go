@@ -382,8 +382,9 @@ func (e *ProcessExitError) Error() string {
 
 // SharedMount is a read-only mount of another app's data dir into the consumer.
 type SharedMount struct {
-	SourceSlug string // for path naming under data/shared/<source-slug>
-	HostPath   string // absolute path on the host (the source app's app-data dir)
+	SourceSlug  string // for path naming under data/shared/<source-slug>
+	SourceAppID int64  // the app that has SourceSlug; a remote worker checks its files against it
+	HostPath    string // absolute path on the host (the source app's app-data dir)
 }
 
 // RunHandle identifies a running app instance.

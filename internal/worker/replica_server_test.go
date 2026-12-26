@@ -74,13 +74,13 @@ func TestNewReplicaServer_AllocatesPortAndProvisionsAppData(t *testing.T) {
 	})
 
 	// app-data root must resolve under the data dir.
-	appData, err := srv.provisionAppData("app")
+	appData, err := srv.appData.claim("app", 0)
 	if err != nil {
-		t.Fatalf("provisionAppData: %v", err)
+		t.Fatalf("claim app data: %v", err)
 	}
 	want := filepath.Join(dir, "app-data", "app")
 	if appData != want {
-		t.Errorf("provisionAppData = %q, want %q", appData, want)
+		t.Errorf("app data = %q, want %q", appData, want)
 	}
 
 	port := srv.allocatePort()

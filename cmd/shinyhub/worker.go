@@ -91,6 +91,7 @@ func newWorkerCmd() *cobra.Command {
 			if err := replicas.RebuildFromContainers(); err != nil {
 				slog.Warn("agent: rebuild data-plane table from containers", "err", err)
 			}
+			go replicas.RemoveDiscardedAppData()
 			agentSrv := worker.NewAgentServer(worker.AgentServerConfig{
 				ListenAddr: advertiseAddr,
 				CertSource: ag.Certs(),

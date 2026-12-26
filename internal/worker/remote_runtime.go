@@ -211,8 +211,12 @@ func (t unavailableWorker) WorkerNodeID() string { return t.node }
 
 func toStartRequest(p process.StartParams) api.ReplicaStartRequest {
 	slugs := make([]string, 0, len(p.SharedMounts))
+	sourceIDs := make(map[string]int64, len(p.SharedMounts))
 	for _, m := range p.SharedMounts {
 		slugs = append(slugs, m.SourceSlug)
+		if m.SourceAppID != 0 {
+			sourceIDs[m.SourceSlug] = m.SourceAppID
+		}
 	}
 	// Convert KEY=VALUE env slices to the map the wire type uses. SecretEnv is
 	// folded in alongside Env: a remote_docker container shares the worker's
@@ -231,20 +235,21 @@ func toStartRequest(p process.StartParams) api.ReplicaStartRequest {
 		putEnv(kv)
 	}
 	return api.ReplicaStartRequest{
-		Slug:             p.Slug,
-		AppID:            p.AppID,
-		Index:            p.Index,
-		Tier:             p.Tier,
-		ContentDigest:    p.ContentDigest,
-		AppVersion:       p.AppVersion,
-		DeploymentID:     p.DeploymentID,
-		Command:          p.Command,
-		Env:              envMap,
-		BindPort:         p.Port,
-		SharedMountSlugs: slugs,
-		MemoryLimitMB:    p.MemoryLimitMB,
-		CPUQuotaPercent:  p.CPUQuotaPercent,
-		MaxSessions:      p.MaxSessions,
+		Slug:              p.Slug,
+		AppID:             p.AppID,
+		Index:             p.Index,
+		Tier:              p.Tier,
+		ContentDigest:     p.ContentDigest,
+		AppVersion:        p.AppVersion,
+		DeploymentID:      p.DeploymentID,
+		Command:           p.Command,
+		Env:               envMap,
+		BindPort:          p.Port,
+		SharedMountSlugs:  slugs,
+		SharedMountAppIDs: sourceIDs,
+		MemoryLimitMB:     p.MemoryLimitMB,
+		CPUQuotaPercent:   p.CPUQuotaPercent,
+		MaxSessions:       p.MaxSessions,
 	}
 }
 
@@ -384,8 +389,8 @@ func (r *remoteRuntime) startOnce(ctx context.Context, w db.Worker, body []byte,
 		return process.ReplicaEndpoint{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return process.ReplicaEndpoint{}, fmt.Errorf("worker start returned %d", resp.StatusCode)
+		defer resp.Body.Close()
+		return process.ReplicaEndpoint{}, replicaRefusal(w, "start", resp)
 	}
 	payload, err := streamFrames(resp.Body, logWriter)
 	if err != nil {
@@ -411,6 +416,19 @@ func (r *remoteRuntime) startOnce(ctx context.Context, w db.Worker, body []byte,
 		WorkerID: w.NodeID,
 		Handle:   process.RunHandle{ContainerID: encodeRemoteHandle(w.NodeID, result.ContainerID)},
 	}, nil
+}
+
+// replicaRefusal is the error for an answer of w that is not a 200. A worker
+// sends a 409 when the user can do something about the reason, with that reason
+// as its text.
+func replicaRefusal(w db.Worker, request string, resp *http.Response) error {
+	if resp.StatusCode == http.StatusConflict {
+		text, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+		if reason := strings.TrimSpace(string(text)); reason != "" {
+			return fmt.Errorf("worker %s refused the %s: %s", w.NodeID, request, reason)
+		}
+	}
+	return fmt.Errorf("worker %s returned %d", request, resp.StatusCode)
 }
 
 // workerDataURL returns the data-plane URL of a replica on w. A worker decides
@@ -448,6 +466,28 @@ func checkContainerID(id string) error {
 // container.
 func isConnRefused(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED)
+}
+
+// RemoveAppFiles has a worker delete the files it keeps for a deleted app. The
+// worker answers when they are gone.
+func RemoveAppFiles(ctx context.Context, dialer AgentDialer, w db.Worker, slug string, appID int64) error {
+	client, base, err := dialer.DialWorker(w)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, fmt.Sprintf("%s/v1/apps/%s/%d", base, url.PathEscape(slug), appID), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("worker app removal returned %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func (r *remoteRuntime) Signal(h process.RunHandle, sig syscall.Signal) error {
@@ -605,8 +645,8 @@ func (r *remoteRuntime) RunOnce(ctx context.Context, p process.StartParams, logW
 		return process.ExitInfo{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return process.ExitInfo{}, fmt.Errorf("worker run-once returned %d", resp.StatusCode)
+		defer resp.Body.Close()
+		return process.ExitInfo{}, replicaRefusal(w, "run-once", resp)
 	}
 	payload, err := streamFrames(resp.Body, logWriter)
 	if err != nil {

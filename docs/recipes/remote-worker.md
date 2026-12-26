@@ -146,6 +146,12 @@ To keep a machine out:
 - Worker data under `--data-dir` is node-local and is not replicated.
   Cross-node shared mounts are rejected at deploy time, so an app's data always
   lives on the same node as the app.
+- A data directory on a worker belongs to one app. Deleting an app has every
+  worker that is up delete the app's files. A worker that is offline at that
+  moment, or does not answer in time, keeps them until an app with the same slug
+  starts on it; that app gets an empty directory and the old files are removed.
+  To free the space sooner, delete `<data-dir>/app-data/<slug>` on the worker
+  yourself.
 - The worker's certificate is short-lived and renewed on heartbeat, so a worker
   that is offline past its certificate lifetime re-establishes trust on rejoin.
 - `make test-remote-e2e` tests deployment, bundle deduplication, tunnel routing,

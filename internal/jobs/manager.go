@@ -2083,8 +2083,9 @@ func (m *Manager) execute(ctx context.Context, sched *db.Schedule, app *db.App, 
 	sharedMounts := make([]process.SharedMount, 0, len(mounts))
 	for _, r := range mounts {
 		sharedMounts = append(sharedMounts, process.SharedMount{
-			SourceSlug: r.SourceSlug,
-			HostPath:   filepath.Join(m.appDataDir, r.SourceSlug),
+			SourceSlug:  r.SourceSlug,
+			SourceAppID: r.SourceAppID,
+			HostPath:    filepath.Join(m.appDataDir, r.SourceSlug),
 		})
 	}
 

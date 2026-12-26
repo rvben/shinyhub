@@ -22,7 +22,6 @@ import (
 	"github.com/rvben/shinyhub/internal/deploy"
 	"github.com/rvben/shinyhub/internal/httpbuf"
 	"github.com/rvben/shinyhub/internal/process"
-	"github.com/rvben/shinyhub/internal/storage"
 	"github.com/rvben/shinyhub/internal/worker/api"
 )
 
@@ -73,6 +72,7 @@ type replicaServer struct {
 	advertise string
 	allocate  func() int
 	bundles   BundleEnsurer
+	appData   *appData
 
 	mu               sync.RWMutex
 	byContainer      map[string]*replicaRecord
@@ -97,6 +97,7 @@ func NewReplicaServer(cfg ReplicaServerConfig) *replicaServer {
 		advertise:        cfg.Advertise,
 		allocate:         alloc,
 		bundles:          cfg.Bundles,
+		appData:          &appData{root: filepath.Join(cfg.DataDir, "app-data")},
 		byContainer:      make(map[string]*replicaRecord),
 		byToken:          make(map[string]*replicaRecord),
 		elasticGuards:    make(map[string]io.WriteCloser),
@@ -106,17 +107,6 @@ func NewReplicaServer(cfg ReplicaServerConfig) *replicaServer {
 
 // allocatePort returns a free host port for publishing a replica's bind port.
 func (s *replicaServer) allocatePort() int { return s.allocate() }
-
-// provisionAppData ensures the worker-local app-data directory for slug exists
-// and returns its absolute path.
-func (s *replicaServer) provisionAppData(slug string) (string, error) {
-	vol := storage.LocalVolume{Root: filepath.Join(s.dataDir, "app-data")}
-	ref, err := vol.Provision(slug)
-	if err != nil {
-		return "", err
-	}
-	return ref.Path, nil
-}
 
 // errLogWriterClosed is returned by writes after the handler has closed the
 // writer; it signals the runtime's detached log goroutine to stop.
@@ -183,7 +173,7 @@ func newToken() (string, error) {
 }
 
 func (s *replicaServer) buildStartParams(ctx context.Context, reqBody api.ReplicaStartRequest, hostPort int) (process.StartParams, error) {
-	appData, err := s.provisionAppData(reqBody.Slug)
+	appData, err := s.appData.claim(reqBody.Slug, reqBody.AppID)
 	if err != nil {
 		return process.StartParams{}, err
 	}
@@ -191,10 +181,11 @@ func (s *replicaServer) buildStartParams(ctx context.Context, reqBody api.Replic
 	for _, slug := range reqBody.SharedMountSlugs {
 		// Shared sources are provisioned on this worker; resolve to the local
 		// app-data path for that source slug.
-		mounts = append(mounts, process.SharedMount{
-			SourceSlug: slug,
-			HostPath:   filepath.Join(s.dataDir, "app-data", slug),
-		})
+		source, err := s.appData.mount(slug, reqBody.SharedMountAppIDs[slug])
+		if err != nil {
+			return process.StartParams{}, err
+		}
+		mounts = append(mounts, process.SharedMount{SourceSlug: slug, HostPath: source})
 	}
 	// Convert the wire env map to the KEY=VALUE slice that StartParams expects.
 	env := make([]string, 0, len(reqBody.Env))
@@ -233,6 +224,19 @@ func (s *replicaServer) buildStartParams(ctx context.Context, reqBody api.Replic
 	return params, nil
 }
 
+// refuseReplica answers a request whose start parameters could not be built. The
+// control plane passes the text of a 409 on to the user, so that holds only what
+// is meant for them; the reason of any other failure is in this worker's log.
+func refuseReplica(w http.ResponseWriter, req api.ReplicaStartRequest, err error) {
+	slog.Warn("replica not started", "slug", req.Slug, "replica", req.Index, "err", err)
+	var foreign *foreignDataError
+	if errors.As(err, &foreign) {
+		http.Error(w, foreign.Error(), http.StatusConflict)
+		return
+	}
+	http.Error(w, "provision failed", http.StatusInternalServerError)
+}
+
 func (s *replicaServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	var reqBody api.ReplicaStartRequest
 	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
@@ -243,7 +247,7 @@ func (s *replicaServer) handleStart(w http.ResponseWriter, r *http.Request) {
 	hostPort := s.allocatePort()
 	params, err := s.buildStartParams(r.Context(), reqBody, hostPort)
 	if err != nil {
-		http.Error(w, "provision failed", http.StatusInternalServerError)
+		refuseReplica(w, reqBody, err)
 		return
 	}
 
@@ -427,7 +431,7 @@ func (s *replicaServer) handleRunOnce(w http.ResponseWriter, r *http.Request) {
 	hostPort := s.allocatePort()
 	params, err := s.buildStartParams(r.Context(), reqBody, hostPort)
 	if err != nil {
-		http.Error(w, "provision failed", http.StatusInternalServerError)
+		refuseReplica(w, reqBody, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -611,5 +615,6 @@ func (s *replicaServer) Routes(r chi.Router) {
 	r.Post("/v1/replicas/{container}/signal", s.handleSignal)
 	r.Get("/v1/replicas/{container}/wait", s.handleWait)
 	r.Get("/v1/replicas/{container}/stats", s.handleStats)
+	r.Delete("/v1/apps/{slug}/{app_id}", s.handleRemoveApp)
 	r.HandleFunc("/v1/data/{token}/*", s.handleData)
 }

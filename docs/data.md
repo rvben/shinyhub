@@ -22,7 +22,8 @@ The path is exposed to the app process two ways:
 
 The data dir survives deploys, restarts, and rollbacks. It is removed only when
 the app itself is deleted. Recreating an app with the same slug starts with a
-fresh, empty data dir.
+fresh, empty data dir, also on a [remote worker](recipes/remote-worker.md) that
+was offline when the app was deleted.
 
 ## Pushing data
 
