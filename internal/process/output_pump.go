@@ -5,13 +5,20 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
+	"syscall"
 	"time"
 )
 
 // PumpOutput is the small re-exec worker owning native stdout across controller
 // retirement. It keeps the existing rotating LogFile format and size limits.
+//
+// The app dies at its next print when this process ends early. The controller
+// may be gone, and with it the reader of stderr, so a broken pipe there must
+// not end it.
 func PumpOutput(path string, maxSize int64, input io.Reader, ready *os.File) error {
+	signal.Ignore(syscall.SIGPIPE)
 	log, err := OpenLogFile(path, maxSize)
 	if err != nil {
 		return err
@@ -67,6 +74,16 @@ func startOutputPump(binary string, log *LogFile) (*outputPump, *os.File, error)
 		return nil, nil, fmt.Errorf("native output pump did not acknowledge readiness")
 	}
 	return pump, writer, nil
+}
+
+// drain waits until everything the command printed is in the log. A process
+// that left the command's group may hold the pipe for as long as it runs; the
+// pump then keeps serving it and drain returns after a grace period.
+func (pump *outputPump) drain() {
+	select {
+	case <-pump.done:
+	case <-time.After(leaderExitPipeGrace):
+	}
 }
 
 func (pump *outputPump) finish() {

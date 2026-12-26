@@ -2,8 +2,11 @@ package process
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -366,5 +369,71 @@ func TestLogFile_Rotate_StepOneFailure_PreservesExistingBackup(t *testing.T) {
 	}
 	if string(primary) != "0123456789X" {
 		t.Fatalf("primary = %q, want %q", primary, "0123456789X")
+	}
+}
+
+// A disk that is full for a while costs the output of that while and nothing
+// else: Write never fails, and the log says how much is missing.
+func TestLogFile_DropsAndCountsOutputWhileTheFileCannotBeWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	lf := openLogFileForRotationTest(t, path, 1<<20)
+	full := false
+	lf.write = func(f *os.File, p []byte) (int, error) {
+		if !full {
+			return f.Write(p)
+		}
+		// The last few free bytes still go through.
+		n, err := f.Write(p[:min(3, len(p))])
+		if err == nil {
+			err = syscall.ENOSPC
+		}
+		return n, err
+	}
+	var warnings strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&warnings, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	write := func(text string) {
+		t.Helper()
+		if n, err := lf.Write([]byte(text)); n != len(text) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v; want every byte accepted", text, n, err)
+		}
+	}
+
+	write("before\n")
+	full = true
+	write("abcdef\n") // 3 bytes land, 4 are lost
+	write("dropped\n")
+	write("dropped\n")
+	full = false
+	lf.retryWrite()
+	write("after\n")
+
+	want := "before\nabc\nshinyhub: lost 20 bytes of output here because the log could not be written (no space left on device)\nafter\n"
+	if got, err := os.ReadFile(path); err != nil || string(got) != want {
+		t.Errorf("log = %q, %v; want %q", got, err, want)
+	}
+	if n := strings.Count(warnings.String(), "level=WARN"); n != 1 {
+		t.Errorf("%d warnings for one episode, want 1:\n%s", n, warnings.String())
+	}
+}
+
+func TestLogFile_CloseAccountsForLostOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	lf := openLogFileForRotationTest(t, path, 1<<20)
+	lf.write = func(*os.File, []byte) (int, error) { return 0, syscall.EIO }
+	if _, err := lf.Write([]byte("last words\n")); err != nil {
+		t.Fatal(err)
+	}
+	lf.write = (*os.File).Write
+	if err := lf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(got), "lost 11 bytes") {
+		t.Errorf("log = %q, %v; want a note about the 11 bytes", got, err)
+	}
+	if _, err := lf.Write([]byte("x")); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("Write on a closed log = %v, want ErrClosed", err)
 	}
 }

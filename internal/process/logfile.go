@@ -56,10 +56,20 @@ const DefaultLogMaxSize = 5 << 20
 // oversized write; with it, one retry every 30s.
 const rotateBackoff = 30 * time.Second
 
+// writeRetryInterval bounds how often a log that cannot be written is tried
+// again. Output that arrives in between is counted and dropped.
+const writeRetryInterval = time.Second
+
 // LogFile is a size-capped, append-only log destination for one app process.
 // It implements io.WriteCloser and is safe for concurrent writes from the
 // stdout and stderr goroutines that the OS spawns when cmd.Stdout and
 // cmd.Stderr are both set to the same writer.
+//
+// A file that cannot be written (a full disk, an I/O error) is never the
+// writer's problem: an error returned to the loop that copies a process's
+// output would end that loop, close the pipe, and kill the process at its next
+// print. Write reports success, drops what does not fit, and keeps trying. The
+// log says how many bytes are missing as soon as it can be written again.
 type LogFile struct {
 	mu      sync.Mutex
 	file    *os.File
@@ -76,11 +86,22 @@ type LogFile struct {
 	onBackup       bool
 	rotateFailedAt time.Time
 
+	// failing holds from the first write that fails until one succeeds in
+	// full, which retryWrite sees to. lost counts the bytes dropped since the
+	// log last said so, and writeErr is why.
+	failing  bool
+	lost     int64
+	writeErr error
+	// midLine reports that the file ends in an unfinished line.
+	midLine bool
+	closed  bool
+
 	// rename and openFile are injection points so tests can simulate
 	// rotation failures (EMFILE, ENOSPC, EACCES) deterministically instead
 	// of relying on filesystem permission tricks.
 	rename   func(oldpath, newpath string) error
 	openFile func(name string, flag int, perm os.FileMode) (*os.File, error)
+	write    func(f *os.File, p []byte) (int, error)
 	now      func() time.Time
 }
 
@@ -106,6 +127,7 @@ func OpenLogFile(path string, maxSize int64) (*LogFile, error) {
 		maxSize:  maxSize,
 		rename:   os.Rename,
 		openFile: os.OpenFile,
+		write:    (*os.File).Write,
 		now:      time.Now,
 	}, nil
 }
@@ -113,16 +135,71 @@ func OpenLogFile(path string, maxSize int64) (*LogFile, error) {
 // Write implements io.Writer. Rotates when the size cap would be exceeded,
 // except when the file is still empty (a single write larger than maxSize is
 // written in place rather than rotating a file with nothing in it) or a
-// previous rotation attempt is still within its backoff window.
+// previous rotation attempt is still within its backoff window. It fails only
+// when the log is closed; see LogFile for a file that cannot be written.
 func (l *LogFile) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.closed {
+		return 0, os.ErrClosed
+	}
+	if l.failing {
+		l.lost += int64(len(p))
+		return len(p), nil
+	}
+	l.append(p)
+	return len(p), nil
+}
+
+// append writes p, preceded by a note about output lost before it, and accounts
+// for what could not be written. Must be called with l.mu held.
+func (l *LogFile) append(p []byte) {
 	if l.size > 0 && l.size+int64(len(p)) > l.maxSize && l.rotateReady() {
 		l.rotate()
 	}
-	n, err := l.file.Write(p)
-	l.size += int64(n)
-	return n, err
+	data := p
+	noteLen := 0
+	if l.lost > 0 {
+		note := fmt.Sprintf("shinyhub: lost %d bytes of output here because the log could not be written (%v)\n", l.lost, l.writeErr)
+		if l.midLine {
+			note = "\n" + note
+		}
+		noteLen = len(note)
+		data = append([]byte(note), p...)
+	}
+	n, err := l.write(l.file, data)
+	if n > 0 {
+		l.size += int64(n)
+		l.midLine = data[n-1] != '\n'
+	}
+	if err == nil {
+		if l.failing {
+			slog.Info("log is written again", "path", l.path, "lost_bytes", l.lost)
+		}
+		l.failing, l.lost, l.writeErr = false, 0, nil
+		return
+	}
+	if !l.failing {
+		slog.Warn("log cannot be written; output is dropped until it can", "path", l.path, "err", err)
+	}
+	if n >= noteLen {
+		// The note is in the log, so only what follows it is missing.
+		l.lost = int64(len(data) - n)
+	} else {
+		l.lost += int64(len(p))
+	}
+	l.failing, l.writeErr = true, err
+	time.AfterFunc(writeRetryInterval, l.retryWrite)
+}
+
+// retryWrite tries a log that could not be written again, so that it says what
+// is missing even when the process prints nothing more.
+func (l *LogFile) retryWrite() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.closed && l.failing {
+		l.append(nil)
+	}
 }
 
 // rotateReady reports whether enough time has passed since the last failed
@@ -168,6 +245,7 @@ func (l *LogFile) rotate() {
 		l.pendingNext = nil
 		l.onBackup = false
 		l.size = 0
+		l.midLine = false
 		l.rotateFailedAt = time.Time{}
 		old.Close()
 		return
@@ -197,6 +275,7 @@ func (l *LogFile) rotate() {
 	old := l.file
 	l.file = pending
 	l.size = 0
+	l.midLine = false
 	l.rotateFailedAt = time.Time{}
 	old.Close()
 }
@@ -222,10 +301,18 @@ func (l *LogFile) discardPendingNext() {
 }
 
 // Close flushes and closes the underlying file, plus a rotation replacement
-// left open by an unfinished retry so it is never leaked.
+// left open by an unfinished retry so it is never leaked. Output that is
+// missing and not accounted for in the log gets its note now if it can.
 func (l *LogFile) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if !l.closed && l.lost > 0 {
+		l.append(nil)
+		if l.failing {
+			slog.Info("log closed while it could not be written", "path", l.path, "lost_bytes", l.lost)
+		}
+	}
+	l.closed = true
 	if l.pendingNext != nil {
 		l.pendingNext.Close()
 		l.pendingNext = nil

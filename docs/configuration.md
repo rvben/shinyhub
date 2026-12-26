@@ -938,6 +938,16 @@ Disk cost is bounded by the product of these numbers: at the defaults, at most
 about 200 MiB of logs per replica slot for an application that fills every file,
 and far less in practice, since most runs never approach the cap.
 
+An app or scheduled job keeps running when its log cannot be written, for
+example because the disk is full. Its output is dropped until the log can be
+written again, and the log then says how much is missing:
+
+```
+shinyhub: lost 48213 bytes of output here because the log could not be written (no space left on device)
+```
+
+The server logs one warning when this starts, naming the file.
+
 ## Browser session lifetimes
 
 Browser sessions have a renewable validity window and a strict maximum age:

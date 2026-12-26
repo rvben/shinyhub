@@ -1167,6 +1167,18 @@ func (r *NativeRuntime) runOneShot(ctx context.Context, p StartParams, logWriter
 	cmd.WaitDelay = leaderExitPipeGrace
 	cmd.SysProcAttr = oneShotSysProcAttr()
 	cmd.ExtraFiles = append(cmd.ExtraFiles, p.LifetimeFiles...)
+	if local, ok := logWriter.(*LogFile); ok && r.outputPumpBinary != "" {
+		// A run outlives a crash of the controller, so its output cannot
+		// depend on a copy loop in here.
+		pump, output, err := startOutputPump(r.outputPumpBinary, local)
+		if err != nil {
+			return ExitInfo{}, err
+		}
+		// Deferred calls run in reverse: the write end closes first.
+		defer pump.drain()
+		defer output.Close()
+		cmd.Stdout, cmd.Stderr = output, output
+	}
 
 	if err := cmd.Start(); err != nil {
 		return ExitInfo{}, fmt.Errorf("start one-shot: %w", err)

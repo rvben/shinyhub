@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2028,7 +2029,13 @@ func (m *Manager) execute(ctx context.Context, sched *db.Schedule, app *db.App, 
 	}
 	logPath := filepath.Join(logDir, fmt.Sprintf("run-%d.log", runID))
 
-	logFile, err := os.Create(logPath)
+	// The log belongs to this run alone and is kept whole, so it starts empty
+	// and is not rotated.
+	if err := os.Remove(logPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		m.finishRun(sched, runID, "failed", nil, false)
+		return
+	}
+	logFile, err := process.OpenLogFile(logPath, math.MaxInt64)
 	if err != nil {
 		m.finishRun(sched, runID, "failed", nil, false)
 		return
@@ -2194,8 +2201,7 @@ func (m *Manager) execute(ctx context.Context, sched *db.Schedule, app *db.App, 
 	}
 
 	// Run the command.
-	var logWriter io.Writer = logFile
-	info, runErr := rt.RunOnce(runCtx, params, logWriter)
+	info, runErr := rt.RunOnce(runCtx, params, logFile)
 
 	// A non-nil runErr means the runtime could not run the command (e.g. the
 	// binary is not on PATH, so the process never started and emitted no output
