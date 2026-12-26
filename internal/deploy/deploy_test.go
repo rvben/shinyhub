@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -242,6 +243,39 @@ func TestAllocatePort(t *testing.T) {
 	}
 	if p2 < 20000 || p2 > 60000 {
 		t.Errorf("p2 out of range: %d", p2)
+	}
+}
+
+// TestAllocatePort_ProcessesStartApart runs several processes that each take
+// their first port while none of these ports is in use yet, as two `shinyhub
+// dev` runs do while they still install packages. The bind probe cannot tell
+// such processes apart, so they must not all begin at the same port.
+func TestAllocatePort_ProcessesStartApart(t *testing.T) {
+	const printPort = "SHINYHUB_TEST_PRINT_PORT"
+	if os.Getenv(printPort) != "" {
+		fmt.Printf("port=%d\n", deploy.AllocatePort())
+		return
+	}
+	ports := map[string]bool{}
+	for range 4 {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAllocatePort_ProcessesStartApart$")
+		cmd.Env = append(os.Environ(), printPort+"=1")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("allocate a port in another process: %v\n%s", err, out)
+		}
+		line, _, _ := strings.Cut(string(out), "\n")
+		port, err := strconv.Atoi(strings.TrimPrefix(line, "port="))
+		if err != nil {
+			t.Fatalf("no port in the output of the other process: %q", out)
+		}
+		if port <= 20000 || port > 32767 {
+			t.Errorf("first port %d is outside 20001-32767, where Linux picks no ports of its own", port)
+		}
+		ports[line] = true
+	}
+	if len(ports) == 1 {
+		t.Errorf("four processes all allocated the same first port: %v", ports)
 	}
 }
 

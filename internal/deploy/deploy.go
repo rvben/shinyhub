@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -37,8 +38,13 @@ import (
 
 var portCounter atomic.Int64
 
+// Each process starts to count at a place of its own. An app binds its port some
+// time after AllocatePort returned it, after a dependency install in `shinyhub
+// dev`, and until then the bind probe of another process finds that port free. The
+// first ports stay below 32768, where Linux by default starts to take ports for
+// outgoing connections.
 func init() {
-	portCounter.Store(20000)
+	portCounter.Store(20000 + rand.Int64N(12000))
 }
 
 // deploySandboxShimArg is the magic os.Args[1] value that re-execs this
@@ -504,7 +510,7 @@ var buildCommandFn = buildShinyCommand
 //
 // Each candidate is verified with a short-lived bind on 127.0.0.1 so we never
 // hand back a port already held by a survivor process from a prior shinyhub
-// run (the counter resets to 20000 on every startup; without the probe a
+// run (the counter starts anew on every startup; without the probe a
 // restart could happily re-issue an in-use port and the spawned app would
 // bind-fail). On range exhaustion the counter wraps; if no probed port in
 // the range is bindable within maxAllocateProbes attempts, the OS is asked
