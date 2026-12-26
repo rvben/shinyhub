@@ -362,6 +362,21 @@ func everyAttemptPreserved(failed []attemptOutcome) bool {
 	return len(failed) > 0
 }
 
+// everyUploadRefused reports whether every upload of a deploy that ended in err
+// was answered by a refusal that promoted nothing: no capacity, a working
+// version that has to keep serving, or a precondition conflict, which ends the
+// deploy. An upload whose response was lost may have promoted the bundle, so
+// one such attempt means the outcome has to be read back instead.
+func everyUploadRefused(failed []attemptOutcome, err error) bool {
+	for i, attempt := range failed {
+		conflict := i == len(failed)-1 && isConflictError(err)
+		if !conflict && attempt.Kind != deployfail.Capacity && !preservedRefusal(attempt.Kind) {
+			return false
+		}
+	}
+	return len(failed) > 0
+}
+
 // resolveDeployRuns records the per-schedule deploy-triggered run outcomes on res and,
 // when --wait-for-warm or --restart-after-warm is set, polls each run to
 // completion. Without either it only records that the runs were triggered.
@@ -567,6 +582,16 @@ func adoptBundleWentLive(cfg *cliConfig, slug, preDeployDigest string) bool {
 		return false
 	}
 	return dg != preDeployDigest
+}
+
+// fleetBundleIsLive reports whether the app has moved to the bundle this run
+// wanted to deploy since the plan was made.
+func fleetBundleIsLive(cfg *cliConfig, d fleet.AppDiff) bool {
+	if d.LocalDigest == "" || d.LocalDigest == d.ServerDigest {
+		return false
+	}
+	live, err := readPromotedDigest(cfg, d.Slug)
+	return err == nil && live == d.LocalDigest
 }
 
 // releaseAdoptReservation restores managed_by to its observed prior value
@@ -950,17 +975,11 @@ func convergeAppFromSpec(cfg *cliConfig, d fleet.AppDiff, entry fleet.AppEntry, 
 			if recovered, ok := concurrentRecovery(err, statusAdopted, attempts); ok {
 				return recovered
 			}
-			if !committed && onlyCapacityFailures(failed) {
-				state := mutationNone
-				if releaseErr := releaseAdoptReservation(cfg, d.Slug, obs.ManagedBy, marker, opt); releaseErr != nil {
-					state = mutationUnknown
-					err = errors.Join(err, fmt.Errorf("restore adoption reservation: %w", releaseErr))
-				}
-				return failDeploy(err, attempts, state)
-			}
-			// A refused conditional upload cannot have promoted our bundle.
-			// Another actor's release must not be credited to this adoption.
-			if (recoveryBefore != nil && (isConflictError(err) || len(failed) > 0 && preservedRefusal(failed[len(failed)-1].Kind))) || everyAttemptPreserved(failed) {
+			// The server refused every upload before it promoted anything, so
+			// the release that is live is not this adoption's. It can still be
+			// this fleet's: another run of it may have deployed the same bundle,
+			// and then the app stays managed by the fleet.
+			if !committed && everyUploadRefused(failed, err) && !fleetBundleIsLive(cfg, d) {
 				state := mutationNone
 				if releaseErr := releaseAdoptReservation(cfg, d.Slug, obs.ManagedBy, marker, opt); releaseErr != nil {
 					state = mutationUnknown
