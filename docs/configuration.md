@@ -923,13 +923,18 @@ of one replica: every restart, redeploy, hibernate-and-wake, and watchdog
 recovery opens a new file rather than appending to the previous one, so a run's
 output is never mixed with another's.
 
-Two separate limits apply, and only the second is configurable.
+Two separate limits apply.
 
-**Within a run.** The file is capped at 5 MiB. On reaching the cap it is renamed
-to `<file>.1` and a fresh file is opened, and only one such backup is kept, so a
-single very chatty run retains its last 10 MiB or so and loses the rest. This
-cap is a constant with no configuration key: an application that logs a request
-per line at volume will lose its startup output.
+**Within a run.** The file is capped at 5 MiB by default. On reaching the cap it
+is renamed to `<file>.1` and a fresh file is opened, and only one such backup is
+kept, so a single very chatty run retains its last 10 MiB or so and loses the
+rest. An application that logs a request per line at volume loses its startup
+output; raise the cap to keep more of it:
+
+```yaml
+storage:
+  app_log_max_size_mb: 5   # SHINYHUB_APP_LOG_MAX_SIZE_MB
+```
 
 **Across runs.** Maintenance keeps the newest runs per app replica slot and
 deletes the rest, database rows and files together:
