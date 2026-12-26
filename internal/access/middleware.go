@@ -208,6 +208,15 @@ func guardedSession(st store, id string) *supportui.GuardedSession {
 // to WebSockets, where the middleware never gets another turn - so a live
 // session can never be governed by a different rule than admission was.
 func decide(st store, app *db.App, user *auth.ContextUser) (int, error) {
+	// The allowlist of a service credential is both its grant and its ceiling,
+	// as in the REST API: it opens a private app without a membership row, and
+	// neither visibility nor role reaches past it.
+	if user.IsServiceAccount() {
+		if user.AppInScope(app.Slug) {
+			return http.StatusOK, nil
+		}
+		return http.StatusForbidden, nil
+	}
 	if app.Access == "public" {
 		return http.StatusOK, nil
 	}

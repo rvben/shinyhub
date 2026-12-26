@@ -97,11 +97,12 @@ other ordinary users", not "not visible to anyone else". If an app holds data
 that platform operators should not see, the boundary you need is a separate
 ShinyHub, not a visibility level.
 
-A service credential behaves like its role for this purpose, except that an app
-allowlist on it is a hard ceiling: a scoped admin credential sees only the apps
-in its allowlist, whatever its role would otherwise permit. The allowlist is
-checked before role and visibility, so an out-of-scope app stays invisible even
-when it is public.
+A service credential needs no membership for this: its app allowlist alone
+decides, before role and visibility. It opens every app in the allowlist,
+private ones included, and no other. A scoped admin credential sees only the
+apps in its allowlist, whatever its role would otherwise permit, and an
+out-of-scope app stays invisible even when it is public. A credential without an
+allowlist opens every app.
 
 ## Which authorization scheme to send
 
