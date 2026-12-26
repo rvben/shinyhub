@@ -91,7 +91,8 @@ def artwork(name: str, width: int, opacity: float = 1.0) -> Image.Image:
     return image
 
 
-def background() -> Image.Image:
+@lru_cache(maxsize=1)
+def _card_template() -> Image.Image:
     canvas = Image.new("RGB", (WIDTH, HEIGHT), CANVAS)
     glow(canvas, (1080, 600), 460, LOGO_BLUE, 0.34)
     glow(canvas, (40, -40), 360, VIOLET, 0.16)
@@ -103,6 +104,8 @@ def background() -> Image.Image:
     ImageDraw.Draw(line).rectangle((0, 0, WIDTH, 4), fill=255)
     fade = Image.linear_gradient("L").rotate(90, expand=True).resize((WIDTH, 4)).point(lambda v: round(70 + v * 0.7))
     canvas.paste(Image.new("RGB", (WIDTH, 4), LOGO_BLUE), (0, 0), Image.composite(fade, line, line))
+    logo = artwork("shinyhub-logo-on-dark.png", 236)
+    canvas.paste(logo, (MARGIN, 70), logo)
     return canvas
 
 
@@ -194,10 +197,9 @@ def draw_card(path: Path, title: str, section: str, description: str, url: str) 
     for label, text in (("title", title), ("section", section), ("description", description), ("address", url)):
         if not LATIN.fullmatch(text):
             raise SystemExit(f"social cards: the {label} {text!r} has characters the card fonts lack")
-    canvas = background()
+    # Pillow draws in place. Keep the shared artwork free of page-specific text.
+    canvas = _card_template().copy()
     draw = ImageDraw.Draw(canvas)
-    logo = artwork("shinyhub-logo-on-dark.png", 236)
-    canvas.paste(logo, (MARGIN, 70), logo)
 
     title_font, title_lines, body_font, body_lines = layout(title, description)
     height = block_height(title_font.size, len(title_lines), len(body_lines))
