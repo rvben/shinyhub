@@ -168,14 +168,11 @@ func TestBuildEnvironment_BuildBudgetStartsWhenTheGateOpens(t *testing.T) {
 	defer SetMaxConcurrentBuildsForTest(1)()
 	defer SetEnsureProjectForTest(func(context.Context, string, []string) error { return nil })()
 	held := newHeldBuilds()
-	remaining := make(chan time.Duration, 1)
+	deadlines := make(chan time.Time, 1)
 	defer SetSyncHooksForTest(func(ctx context.Context, dir string, env []string) error {
 		if strings.HasSuffix(dir, "second") {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 			deadline, _ := ctx.Deadline()
-			remaining <- time.Until(deadline)
+			deadlines <- deadline
 			return nil
 		}
 		return held.sync(ctx, dir, env)
@@ -187,23 +184,23 @@ func TestBuildEnvironment_BuildBudgetStartsWhenTheGateOpens(t *testing.T) {
 	}()
 	waitFor(t, "the first build to hold the slot", func() bool { return held.entered.Load() == 1 })
 
-	const budget = 50 * time.Millisecond
+	const budget = time.Minute
 	var log eventLog
 	secondDone := make(chan error, 1)
 	go func() {
 		secondDone <- buildEnvironment(Params{Slug: "second", BundleDir: t.TempDir() + "/second", Progress: log.record}, "python", budget, nil)
 	}()
 	waitFor(t, "the second build to queue", func() bool { return activeBuildGate.Load().waiting() == 1 })
-	time.Sleep(3 * budget)
+	opened := time.Now()
 	close(held.release)
 	if err := <-firstDone; err != nil {
 		t.Fatalf("first build: %v", err)
 	}
 	if err := <-secondDone; err != nil {
-		t.Fatalf("second build failed after queueing longer than its budget: %v", err)
+		t.Fatalf("second build: %v", err)
 	}
-	if left := <-remaining; left < budget/2 {
-		t.Fatalf("second build entered uv sync with %v of its %v budget left; the clock must start after the gate opens", left, budget)
+	if short := opened.Add(budget).Sub(<-deadlines); short > 0 {
+		t.Fatalf("the second build's budget started %v before the gate opened", short)
 	}
 
 	log.mu.Lock()
