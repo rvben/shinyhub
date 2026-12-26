@@ -16,7 +16,7 @@ kernel's unprivileged, self-imposed access-control mechanism.
 
 It is a **blast-radius boundary**, not a defense against determined hostile code.
 If your threat model is genuinely untrusted app code in a multi-tenant setting,
-run the [Docker runtime](../README.md#docker) instead, which adds process and
+run the [Docker runtime](deployment/docker-compose.md) instead, which adds process and
 user-namespace isolation, and can isolate apps from each other on the network:
 each app runs in its own container, and all app containers share a dedicated
 bridge network (`shinyhub-apps`) created with inter-container communication
@@ -632,7 +632,7 @@ they do for a multiplex pool. A failure in either fails the deploy. Preparation
 cannot be deferred to the workers: they launch with `uv run --frozen
 --no-sync`, which performs no dependency work of its own, and a worker spawn
 happens long after the deploy has reported its result, so a failure there would
-be unattributable. A supported [grouped deployment handoff](deployment-plan.md#grouped-worker-handoff)
+be unattributable. A supported [grouped deployment handoff](deployment-plan.md#worker-isolation-and-generation-handoff)
 also health-checks one replacement worker before cutover while existing clients
 continue on the old version. Hooks and configuration changes require a stop-first
 deployment. The same runtime rule applies as everywhere else: under a

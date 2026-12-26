@@ -129,7 +129,7 @@ Multiplex handoffs require memory for the entire replacement pool alongside the
 current one, plus the configured host memory floor. For 16 replicas, budget for
 16 additional replicas; the one-replica surge used by scheduled data rolls is a
 separate operation. Grouped apps use the
-[grouped worker handoff](deployment-plan.md#grouped-worker-handoff).
+[grouped worker handoff](deployment-plan.md#worker-isolation-and-generation-handoff).
 
 A handoff is refused when parallel memory cannot be proved, cleanup cannot be
 confirmed, the topology is unsupported, or a deploy-time producer changes shared

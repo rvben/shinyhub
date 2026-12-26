@@ -141,7 +141,7 @@ continues using `[dev]`; it does not select deployment environments.
 | `slug` | yes | App slug. Unique within the manifest; a duplicate is a validation error. |
 | `source` | yes | Where the bundle comes from (see [Source resolution](#source-resolution)). |
 | `visibility` | no | `private` (default), `shared`, or `public`. |
-| `[app.config]` | no | Fleet-managed app settings (see [Config](#appconfig--fleet-managed-settings)). |
+| `[app.config]` | no | Fleet-managed app settings (see [Config](#appconfig-fleet-managed-settings)). |
 
 ### `[app.config]` - fleet-managed settings
 
