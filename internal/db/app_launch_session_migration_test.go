@@ -29,21 +29,23 @@ func TestMigration091PreservesLaunchCodesAndBrowserSessions(t *testing.T) {
 	if authTime != 0 || jti != "" || epoch != 0 {
 		t.Fatalf("legacy defaults = (%d, %q, %d)", authTime, jti, epoch)
 	}
-	u, session, err := s.ConsumeAppLaunchCodeWithSession("pending", "reports")
-	if err != nil || u == nil || u.ID != 1 || session != nil {
-		t.Fatalf("legacy launch = user %v, session %v, error %v", u, session, err)
+	// A code from before launches were bound names no browser, so that the app
+	// origin refuses it.
+	u, session, binding, err := s.ConsumeAppLaunchCodeWithSession("pending", "reports")
+	if err != nil || u == nil || u.ID != 1 || session != nil || binding != "" {
+		t.Fatalf("legacy launch = user %v, session %v, binding %q, error %v", u, session, binding, err)
 	}
-	if _, _, err := s.ConsumeAppLaunchCodeWithSession("pending", "reports"); !errors.Is(err, ErrNotFound) {
+	if _, _, _, err := s.ConsumeAppLaunchCodeWithSession("pending", "reports"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("legacy replay = %v, want ErrNotFound", err)
 	}
 	if err := s.BumpTokenEpoch(1); err != nil {
 		t.Fatal(err)
 	}
 	original := &auth.TokenInfo{JTI: "original-family", AuthTime: time.Now().Add(-time.Hour).Truncate(time.Second)}
-	if err := s.CreateAppLaunchCodeWithSession("renewable", 1, "reports", original, 1); err != nil {
+	if err := s.CreateAppLaunchCodeWithSession("renewable", 1, "reports", original, 1, ""); err != nil {
 		t.Fatal(err)
 	}
-	u, session, err = s.ConsumeAppLaunchCodeWithSession("renewable", "reports")
+	u, session, _, err = s.ConsumeAppLaunchCodeWithSession("renewable", "reports")
 	if err != nil || u == nil || u.ID != 1 || session == nil || session.JTI != original.JTI || !session.AuthTime.Equal(original.AuthTime) {
 		t.Fatalf("upgraded browser launch = user %v, session %v, error %v", u, session, err)
 	}

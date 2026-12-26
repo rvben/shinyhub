@@ -35,7 +35,13 @@ type testHTTPHandler struct {
 
 func newTestHTTPHandler(t *testing.T, configure func(*config.Config)) *testHTTPHandler {
 	t.Helper()
-	store := dbtest.New(t)
+	return newTestHTTPHandlerOn(t, dbtest.New(t), configure)
+}
+
+// newTestHTTPHandlerOn builds the handler of an instance that shares store with
+// other instances.
+func newTestHTTPHandlerOn(t *testing.T, store *db.Store, configure func(*config.Config)) *testHTTPHandler {
+	t.Helper()
 	prx := proxy.New()
 	cfg := &config.Config{
 		Server:  config.ServerConfig{BaseURL: "http://127.0.0.1"},

@@ -4540,15 +4540,15 @@ func resolveClientIP(resolver func(*http.Request) string, r *http.Request) strin
 
 // isInternalCookie reports whether a cookie belongs to ShinyHub itself (the
 // session JWT, CSRF token, OAuth-state nonce, the per-app sticky-routing cookie,
-// the per-app elastic client-id cookie, or version-switch intent) and so must
-// never be forwarded to an
-// app backend, nor accepted from one via Set-Cookie.
+// the per-app elastic client-id cookie, version-switch intent, or the nonce of an
+// app launch) and so must never be forwarded to an app backend, nor accepted from
+// one via Set-Cookie.
 func isInternalCookie(name string) bool {
 	switch name {
 	case auth.ForwardAuthSignedOutCookie, auth.SecureForwardAuthSignedOutCookie, auth.ForwardAuthSessionCookie, auth.SecureForwardAuthSessionCookie, auth.LogoutHandoffCookie, auth.SecureLogoutHandoffCookie, auth.SessionCookieName, auth.SupportSessionCookieName, auth.SupportSessionGuardCookieName, auth.CSRFCookieName, auth.OAuthStateCookieName:
 		return true
 	}
-	return strings.HasPrefix(name, cookiePrefix) || strings.HasPrefix(name, clientCookiePrefix) || strings.HasPrefix(name, versionSwitchCookiePrefix)
+	return strings.HasPrefix(name, cookiePrefix) || strings.HasPrefix(name, clientCookiePrefix) || strings.HasPrefix(name, versionSwitchCookiePrefix) || auth.IsLaunchBindingCookie(name)
 }
 
 // filterReservedSetCookies drops any Set-Cookie header on a backend response

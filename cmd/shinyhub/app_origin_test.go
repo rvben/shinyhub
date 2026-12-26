@@ -31,16 +31,113 @@ type fakeAppLaunchStore struct {
 	activateErr  error
 	abortedID    string
 	session      *auth.TokenInfo
+	binding      string
 }
 
-func (f *fakeAppLaunchStore) CreateAppLaunchCodeWithSession(hash string, userID int64, slug string, session *auth.TokenInfo, _ int64) error {
-	f.session = session
+// testBrowser visits handler the way a browser does: it keeps the cookies each
+// host sets and sends them back to that host only.
+type testBrowser struct {
+	handler http.Handler
+	cookies map[string]map[string]*http.Cookie
+	blocked bool // refuses every cookie
+	prepare func(*http.Request) *http.Request
+}
+
+func newTestBrowser(handler http.Handler, prepare func(*http.Request) *http.Request) *testBrowser {
+	return &testBrowser{handler: handler, cookies: map[string]map[string]*http.Cookie{}, prepare: prepare}
+}
+
+func (b *testBrowser) set(host string, cookies ...*http.Cookie) {
+	if b.blocked {
+		return
+	}
+	if b.cookies[host] == nil {
+		b.cookies[host] = map[string]*http.Cookie{}
+	}
+	for _, c := range cookies {
+		if c.MaxAge < 0 {
+			delete(b.cookies[host], c.Name)
+			continue
+		}
+		b.cookies[host][c.Name] = c
+	}
+}
+
+func (b *testBrowser) get(target string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, target, nil)
+	r.Header.Set("Accept", "text/html")
+	for _, c := range b.cookies[r.Host] {
+		r.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	}
+	if b.prepare != nil {
+		r = b.prepare(r)
+	}
+	w := httptest.NewRecorder()
+	b.handler.ServeHTTP(w, r)
+	b.set(r.Host, w.Result().Cookies()...)
+	return w
+}
+
+// next is where a redirect from the page at from leads, or "" for a page.
+func next(t *testing.T, from string, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	location := w.Header().Get("Location")
+	if location == "" {
+		return ""
+	}
+	base, err := url.Parse(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := base.Parse(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return target.String()
+}
+
+// visit follows target to a page. It returns that page and every address on the
+// way, the page's own last.
+func (b *testBrowser) visit(t *testing.T, target string) (*httptest.ResponseRecorder, []string) {
+	t.Helper()
+	var addresses []string
+	for range 10 {
+		addresses = append(addresses, target)
+		w := b.get(target)
+		if target = next(t, target, w); target == "" {
+			return w, addresses
+		}
+	}
+	t.Fatalf("redirect loop: %v", addresses)
+	return nil, nil
+}
+
+// launchURL follows a signed-in visit until the address that carries the code.
+func (b *testBrowser) launchURL(t *testing.T, target string) string {
+	t.Helper()
+	for range 5 {
+		w := b.get(target)
+		location := next(t, target, w)
+		if location == "" {
+			t.Fatalf("no launch: %d %s", w.Code, w.Body)
+		}
+		target = location
+		if strings.Contains(target, appLaunchQueryParam+"=") {
+			return target
+		}
+	}
+	t.Fatalf("no launch code by %s", target)
+	return ""
+}
+
+func (f *fakeAppLaunchStore) CreateAppLaunchCodeWithSession(hash string, userID int64, slug string, session *auth.TokenInfo, _ int64, binding string) error {
+	f.session, f.binding = session, binding
 	return f.CreateAppLaunchCode(hash, userID, slug)
 }
 
-func (f *fakeAppLaunchStore) ConsumeAppLaunchCodeWithSession(hash, slug string) (*auth.ContextUser, *auth.TokenInfo, error) {
+func (f *fakeAppLaunchStore) ConsumeAppLaunchCodeWithSession(hash, slug string) (*auth.ContextUser, *auth.TokenInfo, string, error) {
 	u, err := f.ConsumeAppLaunchCode(hash, slug)
-	return u, f.session, err
+	return u, f.session, f.binding, err
 }
 
 func (f *fakeAppLaunchStore) CreateAppLaunchCode(hash string, userID int64, slug string) error {
@@ -86,7 +183,8 @@ func TestAppOriginCanonicalizesKnownRootsOnBothHosts(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	wrap := access.Middleware(store, "test-secret", nil, store.LookupContextUser)
-	handler := appOriginDispatch(origin, nil, store, "test-secret",
+	base, _ := url.Parse("https://hub.example.com")
+	handler := appOriginDispatch(origin, base, nil, store, "test-secret",
 		wrap(appOriginRedirectHandler(store, origin, nil)), wrap(app))
 	for _, host := range []string{"hub.example.com", "apps.example.com"} {
 		t.Run(host, func(t *testing.T) {
@@ -123,16 +221,16 @@ func TestAppOriginLaunchExchangesOneTimeCodeForHostOnlySession(t *testing.T) {
 		proxyHits++
 		w.WriteHeader(http.StatusNoContent)
 	})
-	handler := appOriginDispatch(appOrigin, nil, store, "01234567890123456789012345678901", control, app)
+	base, _ := url.Parse("https://hub.example.com")
+	handler := appOriginDispatch(appOrigin, base, nil, store, "01234567890123456789012345678901", control, app)
+	browser := newTestBrowser(handler, func(r *http.Request) *http.Request {
+		if r.Host != base.Host {
+			return r
+		}
+		return r.WithContext(auth.WithUser(r.Context(), user))
+	})
 
-	controlReq := httptest.NewRequest(http.MethodGet, "https://hub.example.com/app/sales/?tab=one", nil)
-	controlReq = controlReq.WithContext(auth.WithUser(controlReq.Context(), user))
-	controlRec := httptest.NewRecorder()
-	handler.ServeHTTP(controlRec, controlReq)
-	if controlRec.Code != http.StatusSeeOther {
-		t.Fatalf("control status = %d, want 303", controlRec.Code)
-	}
-	location, err := url.Parse(controlRec.Header().Get("Location"))
+	location, err := url.Parse(browser.launchURL(t, "https://hub.example.com/app/sales/?tab=one"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,9 +243,7 @@ func TestAppOriginLaunchExchangesOneTimeCodeForHostOnlySession(t *testing.T) {
 		t.Fatalf("launch was not correctly hashed and bound: %#v", store)
 	}
 
-	appReq := httptest.NewRequest(http.MethodGet, location.String(), nil)
-	appRec := httptest.NewRecorder()
-	handler.ServeHTTP(appRec, appReq)
+	appRec := browser.get(location.String())
 	if appRec.Code != http.StatusSeeOther {
 		t.Fatalf("exchange status = %d, want 303", appRec.Code)
 	}
@@ -167,8 +263,7 @@ func TestAppOriginLaunchExchangesOneTimeCodeForHostOnlySession(t *testing.T) {
 		t.Fatalf("launch exchange reached proxy %d times", proxyHits)
 	}
 
-	replayRec := httptest.NewRecorder()
-	handler.ServeHTTP(replayRec, appReq)
+	replayRec := browser.get(location.String())
 	if replayRec.Code != http.StatusUnauthorized {
 		t.Fatalf("replay status = %d, want 401", replayRec.Code)
 	}
@@ -253,17 +348,13 @@ func TestAppOriginLaunchPreservesConfiguredBrowserLifetime(t *testing.T) {
 	appOrigin, _ := url.Parse("https://apps.example.com")
 	u := &auth.ContextUser{ID: 42, Username: "browser", Role: "viewer"}
 	store := &fakeAppLaunchStore{user: u}
-	handler := appOriginDispatch(appOrigin, nil, store, "secret", appOriginRedirectHandler(store, appOrigin, nil), http.NotFoundHandler(), config.AuthConfig{SessionTTL: &ttl, SessionMaxAge: &maxAge})
-	req := httptest.NewRequest("GET", "https://hub.example.com/app/sales/", nil)
-	ctx := auth.WithUser(req.Context(), u)
-	ctx = auth.WithTokenInfo(ctx, &auth.TokenInfo{JTI: "original-family", AuthTime: original})
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req.WithContext(ctx))
-	if rec.Code != 303 {
-		t.Fatalf("launch: %d %s", rec.Code, rec.Body.String())
-	}
-	rec2 := httptest.NewRecorder()
-	handler.ServeHTTP(rec2, httptest.NewRequest("GET", rec.Header().Get("Location"), nil))
+	base, _ := url.Parse("https://hub.example.com")
+	handler := appOriginDispatch(appOrigin, base, nil, store, "secret", appOriginRedirectHandler(store, appOrigin, nil), http.NotFoundHandler(), config.AuthConfig{SessionTTL: &ttl, SessionMaxAge: &maxAge})
+	browser := newTestBrowser(handler, func(r *http.Request) *http.Request {
+		ctx := auth.WithUser(r.Context(), u)
+		return r.WithContext(auth.WithTokenInfo(ctx, &auth.TokenInfo{JTI: "original-family", AuthTime: original}))
+	})
+	rec2 := browser.get(browser.launchURL(t, "https://hub.example.com/app/sales/"))
 	if rec2.Code != 303 {
 		t.Fatalf("exchange: %d %s", rec2.Code, rec2.Body.String())
 	}
@@ -296,7 +387,7 @@ func TestAppOriginLaunchMintsAppScopedSupportCookie(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "https://apps.example.com/app/sales/?__shinyhub_launch="+raw, nil)
 	rec := httptest.NewRecorder()
-	consumeAppLaunch(rec, req, store, "01234567890123456789012345678901", nil, raw)
+	consumeAppLaunchWithSharedHost(rec, req, nil, store, "01234567890123456789012345678901", nil, raw, false)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -332,7 +423,7 @@ func TestAppOriginLaunchAbortsAmbiguousActivationFailureBeforeCookies(t *testing
 	}
 	req := httptest.NewRequest(http.MethodGet, "https://apps.example.com/app/sales/?__shinyhub_launch="+raw, nil)
 	rec := httptest.NewRecorder()
-	consumeAppLaunch(rec, req, store, "01234567890123456789012345678901", nil, raw)
+	consumeAppLaunchWithSharedHost(rec, req, nil, store, "01234567890123456789012345678901", nil, raw, false)
 	if rec.Code != http.StatusInternalServerError || store.abortedID != "support-ambiguous" {
 		t.Fatalf("status=%d aborted=%q", rec.Code, store.abortedID)
 	}
@@ -451,6 +542,7 @@ func TestForwardLaunchPreservesFamilyAndAuthenticationMode(t *testing.T) {
 	_, network, _ := net.ParseCIDR("127.0.0.0/8")
 	trusted := []*net.IPNet{network}
 	origin, _ := url.Parse("https://apps.example")
+	base, _ := url.Parse("https://hub.example")
 	policy := config.AuthConfig{Secret: "secret", ForwardAuth: config.ForwardAuthConfig{Enabled: true}}
 	for _, tc := range []struct {
 		name               string
@@ -467,17 +559,25 @@ func TestForwardLaunchPreservesFamilyAndAuthenticationMode(t *testing.T) {
 			if !tc.family {
 				user = bob
 			}
-			if err := store.CreateAppLaunchCodeWithSession(hash, user.ID, "demo", ti, user.TokenEpoch); err != nil {
+			r := httptest.NewRequest("GET", origin.String()+"/app/demo/.shinyhub/nav.json?__shinyhub_launch="+url.QueryEscape(code), nil)
+			r.RemoteAddr = "127.0.0.1:4"
+			bound := httptest.NewRecorder()
+			binding, err := auth.BeginLaunchBinding(bound, r, trusted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.CreateAppLaunchCodeWithSession(hash, user.ID, "demo", ti, user.TokenEpoch, binding); err != nil {
 				t.Fatal(err)
 			}
 			hits := 0
 			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++; w.WriteHeader(200) })
-			h := appOriginLaunchDispatch(next, origin, store, "secret", trusted, policy)
+			h := appOriginLaunchDispatch(next, origin, base, store, "secret", trusted, policy)
 			h = auth.ForwardAuthMiddleware(store, auth.ForwardAuthConfig{Enabled: true, UserHeader: "Remote-User", DefaultRole: "viewer", SessionSecret: "secret", SessionMaxAge: 12 * time.Hour, Revoked: store.IsTokenRevoked, AppOriginHost: origin.Host, DashboardURL: "https://hub.example"}, trusted)(h)
-			r := httptest.NewRequest("GET", origin.String()+"/app/demo/.shinyhub/nav.json?__shinyhub_launch="+url.QueryEscape(code), nil)
-			r.RemoteAddr = "127.0.0.1:4"
 			r.Header.Set("Remote-User", tc.upstream)
 			r.AddCookie(&http.Cookie{Name: auth.SecureForwardAuthSignedOutCookie, Value: "1"})
+			for _, c := range bound.Result().Cookies() {
+				r.AddCookie(c)
+			}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
 			if w.Code != 303 || hits != 0 {
@@ -528,6 +628,7 @@ func TestForwardLaunchRecordsModeFromRealControlRequest(t *testing.T) {
 	_, network, _ := net.ParseCIDR("127.0.0.0/8")
 	trusted := []*net.IPNet{network}
 	origin, _ := url.Parse("https://apps.example")
+	base, _ := url.Parse("https://hub.example")
 	cfg := auth.ForwardAuthConfig{Enabled: true, UserHeader: "Remote-User", SessionSecret: "secret", SessionMaxAge: 12 * time.Hour, Revoked: store.IsTokenRevoked, AppOriginHost: origin.Host, DashboardURL: "https://hub.example"}
 	policy := config.AuthConfig{Secret: "secret", ForwardAuth: config.ForwardAuthConfig{Enabled: true}}
 	for _, suppressed := range []bool{true, false} {
@@ -550,20 +651,19 @@ func TestForwardLaunchRecordsModeFromRealControlRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			control := access.Middleware(store, "secret", store.IsTokenRevoked, store.LookupContextUser)(appOriginRedirectHandler(store, origin, trusted))
-			h := auth.ForwardAuthMiddleware(store, cfg, trusted)(control)
-			r := httptest.NewRequest("GET", "https://hub.example/app/demo/", nil)
-			r.RemoteAddr = "127.0.0.1:4"
-			r.Header.Set("Remote-User", "alice")
-			r.AddCookie(cookie)
+			h := auth.ForwardAuthMiddleware(store, cfg, trusted)(appOriginDispatch(origin, base, trusted, store, "secret", control, http.NotFoundHandler(), policy))
+			browser := newTestBrowser(h, func(r *http.Request) *http.Request {
+				r.RemoteAddr = "127.0.0.1:4"
+				r.Header.Set("Remote-User", "alice")
+				return r
+			})
+			signedOut := &http.Cookie{Name: auth.SecureForwardAuthSignedOutCookie, Value: "1"}
+			browser.set(base.Host, cookie)
 			if suppressed {
-				r.AddCookie(&http.Cookie{Name: auth.SecureForwardAuthSignedOutCookie, Value: "1"})
+				browser.set(base.Host, signedOut)
 			}
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, r)
-			if w.Code != 303 {
-				t.Fatalf("control: %d %s", w.Code, w.Body.String())
-			}
-			target, _ := url.Parse(w.Header().Get("Location"))
+			browser.set(origin.Host, signedOut)
+			target, _ := url.Parse(browser.launchURL(t, "https://hub.example/app/demo/"))
 			raw := target.Query().Get(appLaunchQueryParam)
 			sum := sha256.Sum256([]byte(raw))
 			hash := hex.EncodeToString(sum[:])
@@ -580,13 +680,8 @@ func TestForwardLaunchRecordsModeFromRealControlRequest(t *testing.T) {
 			if uid != user.ID || family != wantFamily || suppress != wantSuppress || jti != ti.JTI {
 				t.Fatalf("recorded uid=%d family=%d suppressed=%d jti=%s", uid, family, suppress, jti)
 			}
-			consume := auth.ForwardAuthMiddleware(store, cfg, trusted)(appOriginLaunchDispatch(http.NotFoundHandler(), origin, store, "secret", trusted, policy))
-			launch := httptest.NewRequest("GET", target.String(), nil)
-			launch.RemoteAddr = "127.0.0.1:4"
-			launch.Header.Set("Remote-User", "alice")
-			launch.AddCookie(&http.Cookie{Name: auth.SecureForwardAuthSignedOutCookie, Value: "1"})
-			out := httptest.NewRecorder()
-			consume.ServeHTTP(out, launch)
+			browser.handler = auth.ForwardAuthMiddleware(store, cfg, trusted)(appOriginLaunchDispatch(http.NotFoundHandler(), origin, base, store, "secret", trusted, policy))
+			out := browser.get(target.String())
 			if out.Code != 303 {
 				t.Fatalf("consume: %d %s", out.Code, out.Body.String())
 			}
@@ -621,6 +716,7 @@ func TestForwardAppOriginDirectLinkAndIdentitySwitch(t *testing.T) {
 	_, network, _ := net.ParseCIDR("127.0.0.0/8")
 	trusted := []*net.IPNet{network}
 	origin, _ := url.Parse("https://apps.example.com")
+	base, _ := url.Parse("https://hub.example.com")
 	cfg := auth.ForwardAuthConfig{Enabled: true, UserHeader: "Remote-User", SessionSecret: "secret", Revoked: store.IsTokenRevoked, AppOriginHost: origin.Host, DashboardURL: "https://hub.example.com"}
 	policy := config.AuthConfig{Secret: "secret", ForwardAuth: config.ForwardAuthConfig{Enabled: true}}
 	hits := 0
@@ -632,7 +728,7 @@ func TestForwardAppOriginDirectLinkAndIdentitySwitch(t *testing.T) {
 		w.WriteHeader(200)
 	})
 	control := access.Middleware(store, "secret", store.IsTokenRevoked, store.LookupContextUser)(appOriginRedirectHandler(store, origin, trusted))
-	h := auth.ForwardAuthMiddleware(store, cfg, trusted)(appOriginLaunchDispatch(appOriginDispatch(origin, trusted, store, "secret", control, access.Middleware(store, "secret", store.IsTokenRevoked, store.LookupContextUser)(app), policy), origin, store, "secret", trusted, policy))
+	h := auth.ForwardAuthMiddleware(store, cfg, trusted)(appOriginLaunchDispatch(appOriginDispatch(origin, base, trusted, store, "secret", control, access.Middleware(store, "secret", store.IsTokenRevoked, store.LookupContextUser)(app), policy), origin, base, store, "secret", trusted, policy))
 	native, _, _ := auth.IssueBrowserSession(alice.ContextUser(), "secret", time.Now(), time.Hour, 12*time.Hour)
 	tracking, _, _ := auth.IssueForwardAuthSession(alice.ContextUser(), "secret", time.Now(), 12*time.Hour, "")
 	request := func(target string, page bool, cookies []*http.Cookie) *httptest.ResponseRecorder {
@@ -662,7 +758,15 @@ func TestForwardAppOriginDirectLinkAndIdentitySwitch(t *testing.T) {
 	if dashboard.Code != 303 {
 		t.Fatalf("control auth: %d %s", dashboard.Code, dashboard.Body.String())
 	}
-	launch := request(dashboard.Header().Get("Location"), true, old)
+	bound := request(dashboard.Header().Get("Location"), true, old)
+	if bound.Code != 303 || !strings.HasPrefix(bound.Header().Get("Location"), "https://hub.example.com/app/demo/?tab=one&") {
+		t.Fatalf("launch start: %d %s", bound.Code, bound.Header().Get("Location"))
+	}
+	dashboard = request(bound.Header().Get("Location"), true, nil)
+	if dashboard.Code != 303 {
+		t.Fatalf("control code: %d %s", dashboard.Code, dashboard.Body.String())
+	}
+	launch := request(dashboard.Header().Get("Location"), true, append(bound.Result().Cookies(), old...))
 	if launch.Code != 303 {
 		t.Fatalf("launch: %d %s", launch.Code, launch.Body.String())
 	}
@@ -714,7 +818,19 @@ func TestForwardAppOriginDirectLinkAndIdentitySwitch(t *testing.T) {
 	if iframeControl.Code != 303 {
 		t.Fatalf("iframe control launch: %d", iframeControl.Code)
 	}
-	iframeLaunch := frame(iframeControl.Header().Get("Location"), nil)
+	iframeBound := frame(iframeControl.Header().Get("Location"), nil)
+	if iframeBound.Code != 303 {
+		t.Fatalf("iframe launch start: %d", iframeBound.Code)
+	}
+	iframeControl = frame(iframeBound.Header().Get("Location"), nil)
+	if iframeControl.Code != 303 {
+		t.Fatalf("iframe launch code: %d", iframeControl.Code)
+	}
+	if refused := frame(iframeControl.Header().Get("Location"), nil); refused.Code != 403 || refused.Header().Get("Location") != "" {
+		t.Fatalf("iframe without cookies: %d %v", refused.Code, refused.Header())
+	}
+	iframeControl = frame(iframeBound.Header().Get("Location"), nil)
+	iframeLaunch := frame(iframeControl.Header().Get("Location"), iframeBound.Result().Cookies())
 	if iframeLaunch.Code != 303 {
 		t.Fatalf("iframe bound consume: %d", iframeLaunch.Code)
 	}

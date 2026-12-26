@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rvben/shinyhub/internal/apporigin"
 	"github.com/rvben/shinyhub/internal/favicon"
 	"github.com/rvben/shinyhub/internal/proxytrust"
 	"github.com/rvben/shinyhub/internal/rawquery"
@@ -159,7 +160,7 @@ func ForwardAuthMiddleware(store ForwardAuthUserStore, cfg ForwardAuthConfig, tr
 				return
 			}
 			onAppHost := forwardAppHost(r, cfg, trustedProxies)
-			launch := onAppHost && r.URL.Query().Get("__shinyhub_launch") != ""
+			launch := onAppHost && (r.URL.Query().Get(apporigin.LaunchParam) != "" || r.URL.Query().Get(apporigin.LaunchStartParam) != "")
 			resume := r.URL.Path == ForwardAuthResumePath && r.Method == http.MethodPost
 			if ForwardAuthSignedOut(r, trustedProxies) && !resume && r.URL.Path != AppLogoutPath && !launch {
 				if onAppHost && r.URL.Query().Get(ForwardAuthCookieCheckParam) != "" {

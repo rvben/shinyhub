@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -12,36 +11,31 @@ import (
 
 func TestAppOriginLaunchPreservesRawAppQuery(t *testing.T) {
 	origin, _ := url.Parse("https://apps.example.com")
+	base, _ := url.Parse("https://hub.example.com")
 	for _, signedIn := range []bool{false, true} {
 		for _, query := range []string{"", "?", "?_inputs_&q=a%20b&x=%2f&state=a;b&bad=%ZZ&x=2", "?_inputs_&__shinyhub_launch=old&x=%2f&__shinyhub%5flaunch=other"} {
 			t.Run(query, func(t *testing.T) {
 				user := &auth.ContextUser{ID: 42, Username: "user", Role: "viewer"}
 				store := &fakeAppLaunchStore{user: user}
-				req := httptest.NewRequest(http.MethodGet, "https://hub.example.com/app/demo/"+query, nil)
+				handler := appOriginDispatch(origin, base, nil, store, "test-secret", appOriginRedirectHandler(store, origin, nil), http.NotFoundHandler())
+				browser := newTestBrowser(handler, func(r *http.Request) *http.Request {
+					if !signedIn || r.Host != base.Host {
+						return r
+					}
+					return r.WithContext(auth.WithUser(r.Context(), user))
+				})
+				const start = "https://hub.example.com/app/demo/"
+				target := next(t, start, browser.get(start+query))
 				if signedIn {
-					req = req.WithContext(auth.WithUser(req.Context(), user))
+					target = next(t, start, browser.get(browser.launchURL(t, start+query)))
 				}
-				w := httptest.NewRecorder()
-				appOriginRedirectHandler(store, origin, nil).ServeHTTP(w, req)
-				loc, err := url.Parse(w.Header().Get("Location"))
+				loc, err := url.Parse(target)
 				if err != nil {
 					t.Fatal(err)
 				}
 				want := strings.TrimPrefix(query, "?")
 				if strings.Contains(query, "__shinyhub_launch") {
 					want = "_inputs_&x=%2f"
-				}
-				if signedIn {
-					code := loc.Query().Get(appLaunchQueryParam)
-					if code == "" {
-						t.Fatal("missing launch code")
-					}
-					clean := httptest.NewRecorder()
-					consumeAppLaunch(clean, httptest.NewRequest(http.MethodGet, loc.String(), nil), store, "test-secret", nil, code)
-					loc, err = url.Parse(clean.Header().Get("Location"))
-					if err != nil || clean.Code != http.StatusSeeOther {
-						t.Fatalf("exchange status=%d: %s", clean.Code, clean.Body.String())
-					}
 				}
 				if loc.RawQuery != want || !signedIn && query == "?" && !loc.ForceQuery {
 					t.Fatalf("raw query=%q force=%v, want %q", loc.RawQuery, loc.ForceQuery, want)

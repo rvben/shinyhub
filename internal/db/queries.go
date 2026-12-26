@@ -4352,12 +4352,13 @@ func (s *Store) ConsumeOAuthStateWithReturnPath(state, provider string) (string,
 // CreateAppLaunchCode persists only the SHA-256 hash of a short-lived launch
 // capability. The raw code exists only in the redirect URL and is never stored.
 func (s *Store) CreateAppLaunchCode(codeHash string, userID int64, appSlug string) error {
-	return s.CreateAppLaunchCodeWithSession(codeHash, userID, appSlug, nil, 0)
+	return s.CreateAppLaunchCodeWithSession(codeHash, userID, appSlug, nil, 0, "")
 }
 
 // CreateAppLaunchCodeWithSession also binds the original login and revocation
-// family. No browser credential is put in the URL or stored in this table.
-func (s *Store) CreateAppLaunchCodeWithSession(codeHash string, userID int64, appSlug string, session *auth.TokenInfo, epoch int64) error {
+// family, and the browser that may exchange the code (see auth.LaunchBinding).
+// No browser credential is put in the URL or stored in this table.
+func (s *Store) CreateAppLaunchCodeWithSession(codeHash string, userID int64, appSlug string, session *auth.TokenInfo, epoch int64, bindingHash string) error {
 	// Keep the table bounded even when users abandon redirects. Cleanup is
 	// deliberately best-effort; creation itself still fails closed.
 	s.db.Exec(`DELETE FROM app_launch_codes WHERE created_at < ` + s.d.nowMinusSeconds(120)) //nolint:errcheck
@@ -4377,8 +4378,8 @@ func (s *Store) CreateAppLaunchCodeWithSession(codeHash string, userID int64, ap
 		}
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO app_launch_codes (code_hash, user_id, app_slug, auth_time, session_jti, session_epoch, forward_auth_family, forward_auth_suppressed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		codeHash, userID, appSlug, authTime, jti, epoch, family, suppressed,
+		`INSERT INTO app_launch_codes (code_hash, user_id, app_slug, auth_time, session_jti, session_epoch, forward_auth_family, forward_auth_suppressed, binding_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		codeHash, userID, appSlug, authTime, jti, epoch, family, suppressed, bindingHash,
 	)
 	if err != nil {
 		return fmt.Errorf("create app launch code: %w", err)
@@ -4390,49 +4391,52 @@ func (s *Store) CreateAppLaunchCodeWithSession(codeHash string, userID int64, ap
 // Codes are bound to one app slug, expire after 60 seconds, and cannot be
 // replayed even when multiple control-plane instances share the database.
 func (s *Store) ConsumeAppLaunchCode(codeHash, appSlug string) (*auth.ContextUser, error) {
-	u, _, err := s.ConsumeAppLaunchCodeWithSession(codeHash, appSlug)
+	u, _, _, err := s.ConsumeAppLaunchCodeWithSession(codeHash, appSlug)
 	return u, err
 }
 
 // ConsumeAppLaunchCodeWithSession refuses a pending launch after logout or a
-// session-epoch change, and returns the login metadata for ordinary browsers.
-func (s *Store) ConsumeAppLaunchCodeWithSession(codeHash, appSlug string) (*auth.ContextUser, *auth.TokenInfo, error) {
+// session-epoch change, and returns the login metadata for ordinary browsers and
+// the binding hash the code was created with. The caller must check that the
+// binding is held by the browser presenting the code. The launch of a support
+// session has none.
+func (s *Store) ConsumeAppLaunchCodeWithSession(codeHash, appSlug string) (*auth.ContextUser, *auth.TokenInfo, string, error) {
 	row := s.db.QueryRow(
 		`DELETE FROM app_launch_codes
 		 WHERE code_hash = ? AND app_slug = ? AND created_at >= `+s.d.nowMinusSeconds(60)+`
-		 RETURNING user_id, auth_time, session_jti, session_epoch, forward_auth_family, forward_auth_suppressed`,
+		 RETURNING user_id, auth_time, session_jti, session_epoch, forward_auth_family, forward_auth_suppressed, binding_hash`,
 		codeHash, appSlug,
 	)
 	var userID int64
 	var authTime, epoch int64
 	var family, suppressed int
-	var jti string
-	if err := row.Scan(&userID, &authTime, &jti, &epoch, &family, &suppressed); err != nil {
+	var jti, binding string
+	if err := row.Scan(&userID, &authTime, &jti, &epoch, &family, &suppressed, &binding); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			u, err := s.consumeSupportLaunch(codeHash, appSlug)
-			return u, nil, err
+			return u, nil, "", err
 		}
-		return nil, nil, fmt.Errorf("consume app launch code: %w", err)
+		return nil, nil, "", fmt.Errorf("consume app launch code: %w", err)
 	}
 	u, err := s.LookupContextUser(userID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if jti == "" {
-		return u, nil, nil
+		return u, nil, binding, nil
 	}
 	revoked, err := s.IsTokenRevoked(jti)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if revoked || u.TokenEpoch != epoch {
-		return nil, nil, ErrNotFound
+		return nil, nil, "", ErrNotFound
 	}
 	ti := &auth.TokenInfo{JTI: jti, ForwardAuthFamily: family != 0, ForwardAuthSuppressed: suppressed != 0}
 	if authTime != 0 {
 		ti.AuthTime = time.Unix(authTime, 0)
 	}
-	return u, ti, nil
+	return u, ti, binding, nil
 }
 
 // --- Audit Events ---

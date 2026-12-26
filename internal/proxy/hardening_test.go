@@ -340,7 +340,7 @@ func TestNewBackendTransport_HasResponseHeaderTimeout(t *testing.T) {
 }
 
 func TestForwardLogoutCookiesReservedInBothDirections(t *testing.T) {
-	for _, name := range []string{auth.ForwardAuthSignedOutCookie, auth.SecureForwardAuthSignedOutCookie, auth.ForwardAuthSessionCookie, auth.SecureForwardAuthSessionCookie, auth.LogoutHandoffCookie, auth.SecureLogoutHandoffCookie} {
+	for _, name := range []string{auth.ForwardAuthSignedOutCookie, auth.SecureForwardAuthSignedOutCookie, auth.ForwardAuthSessionCookie, auth.SecureForwardAuthSessionCookie, auth.LogoutHandoffCookie, auth.SecureLogoutHandoffCookie, "shiny_launch_0123456789abcdef", "__Host-shiny_launch_0123456789abcdef"} {
 		request := httptest.NewRequest("GET", "http://example.com/", nil)
 		request.AddCookie(&http.Cookie{Name: name, Value: "private"})
 		stripInternalCookies(request)

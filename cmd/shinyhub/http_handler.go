@@ -61,7 +61,7 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 	proxyEmptyState := access.NeverDeployedMiddleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, cfg.TrustedProxyNets, navOpts...)(prx)
 	appHandler := access.Middleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, navOpts...)(proxyEmptyState)
 	srv.SetAnalyticsHandler(appHandler)
-	var parsedAppOrigin *url.URL
+	var parsedAppOrigin, parsedBaseURL *url.URL
 	// With no dedicated app_origin, every deployed app runs same-origin with the
 	// dashboard, so ShinyHub trusts every deployed app with dashboard users'
 	// sessions. Warn loudly so that is a deliberate choice, not an oversight -
@@ -71,11 +71,12 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 		slog.Warn(msg)
 	}
 	if cfg.Server.AppOrigin != "" {
-		parsedAppOrigin, _ = url.Parse(cfg.Server.AppOrigin) // validated by config.Load
+		parsedAppOrigin, _ = url.Parse(cfg.Server.AppOrigin) // both validated by config.Load
+		parsedBaseURL, _ = url.Parse(strings.TrimSpace(cfg.Server.BaseURL))
 		redirect := appOriginRedirectHandler(store, parsedAppOrigin, cfg.TrustedProxyNets)
 		redirectEmptyState := access.NeverDeployedMiddleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, cfg.TrustedProxyNets, navOpts...)(redirect)
 		controlAppHandler := access.Middleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, navOpts...)(redirectEmptyState)
-		appHandler = appOriginDispatch(parsedAppOrigin, cfg.TrustedProxyNets, store, cfg.Auth.Secret, controlAppHandler, appHandler, cfg.Auth)
+		appHandler = appOriginDispatch(parsedAppOrigin, parsedBaseURL, cfg.TrustedProxyNets, store, cfg.Auth.Secret, controlAppHandler, appHandler, cfg.Auth)
 	} else if cfg.Auth.SupportSessions && cfg.Auth.SupportSessionsTrustedApps {
 		slog.Warn("trusted-app support sessions enabled: malicious or compromised app JavaScript may act with the administrator's browser authority; only deploy trusted app code")
 		appHandler = trustedAppSupportDispatch(appHandler, store, cfg.Auth.Secret, cfg.TrustedProxyNets)
@@ -180,7 +181,7 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 
 	var rootHandler http.Handler = mux
 	if parsedAppOrigin != nil {
-		rootHandler = appOriginLaunchDispatch(rootHandler, parsedAppOrigin, store, cfg.Auth.Secret, cfg.TrustedProxyNets, cfg.Auth)
+		rootHandler = appOriginLaunchDispatch(rootHandler, parsedAppOrigin, parsedBaseURL, store, cfg.Auth.Secret, cfg.TrustedProxyNets, cfg.Auth)
 	}
 	if cfg.Auth.ForwardAuth.Enabled {
 		faCfg := auth.ForwardAuthConfig{

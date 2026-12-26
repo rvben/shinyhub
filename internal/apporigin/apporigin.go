@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/rvben/shinyhub/internal/favicon"
+	"github.com/rvben/shinyhub/internal/rawquery"
 )
 
 // Prefixes are the path prefixes the app origin serves.
@@ -39,4 +40,24 @@ func Admits(path string) bool {
 		}
 	}
 	return false
+}
+
+// A signed-in visit to an app on the dashboard moves to the app origin through a
+// launch. The dashboard sends the browser to the app origin with LaunchStartParam;
+// the app origin binds the launch to this browser and sends it back with
+// LaunchBindingParam; the dashboard answers with a one-time code in LaunchParam,
+// which the app origin exchanges for a session of its own.
+const (
+	LaunchParam        = "__shinyhub_launch"
+	LaunchStartParam   = "__shinyhub_launch_start"
+	LaunchBindingParam = "__shinyhub_launch_binding"
+)
+
+// WithoutLaunchParams returns the raw query as the visitor wrote it, without
+// the parameters of a launch.
+func WithoutLaunchParams(raw string) string {
+	for _, param := range []string{LaunchParam, LaunchStartParam, LaunchBindingParam} {
+		raw = rawquery.Delete(raw, param)
+	}
+	return raw
 }

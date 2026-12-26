@@ -203,6 +203,15 @@ exposes app proxy traffic and health checks only; it does not expose the
 dashboard, static control-plane assets, or `/api` routes. This prevents
 application JavaScript from sharing an origin with control-plane cookies.
 
+A signed-in user who opens an app from the dashboard gets a separate session on
+the application origin. The browser is redirected there and back to `base_url`
+once, with a short-lived cookie on the application origin, and then receives a
+one-time code that only this browser can exchange. A copied link with such a code
+is refused elsewhere and never signs anybody in. If the browser blocks cookies on
+the application origin, it ends on a page that says so. Users must be signed in on
+the host of `base_url`: a session on another host name for the same dashboard does
+not carry over to the application origin.
+
 **Without `app_origin`, every deployed app runs same-origin with the dashboard,
 and ShinyHub trusts every deployed app with dashboard users' sessions.** App
 JavaScript shares the dashboard's origin, so a malicious or compromised app can

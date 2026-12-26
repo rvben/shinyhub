@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rvben/shinyhub/internal/apporigin"
 	"github.com/rvben/shinyhub/internal/auth"
 	"github.com/rvben/shinyhub/internal/db"
 )
@@ -208,7 +209,7 @@ func (s *Server) handleCreateSupportSession(w http.ResponseWriter, r *http.Reque
 
 	launch, _ := url.Parse(s.supportSessionAppURL(req.AppSlug))
 	q := launch.Query()
-	q.Set("__shinyhub_launch", launchCode)
+	q.Set(apporigin.LaunchParam, launchCode)
 	launch.RawQuery = q.Encode()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, supportSessionResponse{
