@@ -1,2 +1,2 @@
-shiny==1.10.1
+shiny==1.11.0
 shinyhub-identity==0.5.0
