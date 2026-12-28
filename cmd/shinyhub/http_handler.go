@@ -58,10 +58,19 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 	if cfg.Server.AppNavEnabled() {
 		navOpts = append(navOpts, access.WithAppNav(appNavHomeURL(cfg)))
 	}
-	proxyEmptyState := access.NeverDeployedMiddleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, cfg.TrustedProxyNets, navOpts...)(prx)
-	appHandler := access.Middleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, navOpts...)(proxyEmptyState)
-	srv.SetAnalyticsHandler(appHandler)
 	var parsedAppOrigin, parsedBaseURL *url.URL
+	proxyOpts := navOpts
+	if cfg.Server.AppOrigin != "" {
+		parsedAppOrigin, _ = url.Parse(cfg.Server.AppOrigin) // both validated by config.Load
+		parsedBaseURL, _ = url.Parse(strings.TrimSpace(cfg.Server.BaseURL))
+		proxyOpts = append(proxyOpts, access.WithDashboardAppURL(func(r *http.Request) string {
+			target := appURL(parsedBaseURL, r)
+			return target.String()
+		}))
+	}
+	proxyEmptyState := access.NeverDeployedMiddleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, cfg.TrustedProxyNets, navOpts...)(prx)
+	appHandler := access.Middleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, proxyOpts...)(proxyEmptyState)
+	srv.SetAnalyticsHandler(appHandler)
 	// With no dedicated app_origin, every deployed app runs same-origin with the
 	// dashboard, so ShinyHub trusts every deployed app with dashboard users'
 	// sessions. Warn loudly so that is a deliberate choice, not an oversight -
@@ -70,9 +79,7 @@ func buildHTTPHandler(d httpHandlerDeps) (http.Handler, error) {
 	if msg := appOriginTrustWarning(cfg.Server.AppOrigin); msg != "" {
 		slog.Warn(msg)
 	}
-	if cfg.Server.AppOrigin != "" {
-		parsedAppOrigin, _ = url.Parse(cfg.Server.AppOrigin) // both validated by config.Load
-		parsedBaseURL, _ = url.Parse(strings.TrimSpace(cfg.Server.BaseURL))
+	if parsedAppOrigin != nil {
 		redirect := appOriginRedirectHandler(store, parsedAppOrigin, cfg.TrustedProxyNets)
 		redirectEmptyState := access.NeverDeployedMiddleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, cfg.TrustedProxyNets, navOpts...)(redirect)
 		controlAppHandler := access.Middleware(store, cfg.Auth.Secret, store.IsTokenRevoked, appUserLookup, navOpts...)(redirectEmptyState)

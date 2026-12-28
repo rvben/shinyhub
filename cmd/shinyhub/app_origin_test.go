@@ -848,3 +848,60 @@ func TestForwardAppOriginDirectLinkAndIdentitySwitch(t *testing.T) {
 	}
 
 }
+
+func TestIsolatedAppAccessRecovery(t *testing.T) {
+	const dashboard = "https://hub.example.com"
+	const apps = "https://apps.example.com"
+	const secret = "http-handler-test-secret-http-handler-test"
+	h := newTestHTTPHandler(t, func(c *config.Config) {
+		off := false
+		c.Server.AppNav = &off
+		c.Server.BaseURL = dashboard + "/"
+		c.Server.AppOrigin = apps
+		c.Auth.Secret = secret
+	})
+	for _, name := range []string{"owner", "visitor"} {
+		if err := h.store.CreateUser(db.CreateUserParams{Username: name, PasswordHash: "unused", Role: "viewer"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner, err := h.store.GetUserByUsername("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.CreateApp(db.CreateAppParams{Slug: "demo", Name: "Private title", OwnerID: owner.ID, Access: "private"}); err != nil {
+		t.Fatal(err)
+	}
+	visitor, err := h.store.GetUserByUsername("visitor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, _, err := auth.IssueBrowserSession(visitor.ContextUser(), secret, time.Now(), time.Hour, 12*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/app/demo/view%2Fdetail?_inputs_&tab=a%2fb&tab=c"
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		headers := map[string]string{"Accept": "text/html"}
+		if status == http.StatusForbidden {
+			headers["Cookie"] = auth.SessionCookieName + "=" + session
+		}
+		page := h.get(t, apps+path+"&__shinyhub_launch_binding=expired", headers)
+		body := string(page.Body)
+		if page.Code != status || !strings.Contains(body, `href="https://hub.example.com/app/demo/view%2Fdetail?_inputs_&amp;tab=a%2fb&amp;tab=c"`) ||
+			strings.Contains(body, "/api/auth/handoff") || strings.Contains(body, "expired") || strings.Contains(body, "Private title") {
+			t.Errorf("isolated recovery for %d did not return a clean dashboard link (status %d)", status, page.Code)
+		}
+		control := h.get(t, dashboard+path, headers)
+		want := `href="/login?next=` + url.QueryEscape(path) + `"`
+		if status == http.StatusForbidden {
+			want = `action="/api/auth/handoff"`
+		}
+		if control.Code != status || !strings.Contains(string(control.Body), want) {
+			t.Errorf("dashboard recovery for %d missing %q (status %d)", status, want, control.Code)
+		}
+	}
+	if res := h.get(t, apps+"/login", nil); res.Code != http.StatusNotFound {
+		t.Fatalf("app host served dashboard login: %d", res.Code)
+	}
+}

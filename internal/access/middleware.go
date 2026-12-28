@@ -298,10 +298,9 @@ func resolveSession(r *http.Request, secret string, revoked auth.RevocationCheck
 // by definition not among them.
 func writeAccessDenied(w http.ResponseWriter, r *http.Request, status int, headline, slug string, cfg options) {
 	if wantsHTML(r) {
-		nextURL := r.URL.RequestURI()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
-		page := renderAccessDeniedPage(status, headline, nextURL)
+		page := cfg.renderAccessDeniedPage(status, headline, r)
 		if user := auth.UserFromContext(r.Context()); user != nil && user.SupportSession != nil && user.SupportSession.AppSlug == slug {
 			// Access can be withdrawn while a support session is active. Preserve
 			// the safety rail and its exit control on the resulting 403 instead of
@@ -361,46 +360,25 @@ func wantsHTML(r *http.Request) bool {
 	return false
 }
 
-// renderAccessDeniedPage builds the styled HTML shown to a browser that hit a
-// private app without (401) or with the wrong (403) credentials. The body
-// never names the app — see writeAccessDenied for the rationale.
-//
-// The CTA differs by status so the user reaches the login form by the right
-// path:
-//
-//   - 401 (no session): a plain anchor to /login?next=<original>. The SPA
-//     renders the login form; after success consumeNextParam() hard-navigates
-//     to <original>.
-//
-//   - 403 (wrong session): an HTML <form> that POSTs to /api/auth/handoff
-//     with `next=<original>` as a hidden field. The endpoint revokes the
-//     current session server-side, clears the cookie, and 303-redirects to
-//     /login?next=<original>. Using a form POST instead of an `<a href>` to
-//     /?logout=1 means the handoff works even when the access-denied page
-//     was opened in a brand-new tab (Cmd+Click / Ctrl+Click on a link in
-//     the address bar): the previous design depended on a sessionStorage
-//     marker planted by an onclick handler in the same tab, and the new
-//     tab had no such marker — so the user bounced straight back to the
-//     same 403. The form POST has no per-tab dependency.
-//
-// The button label tracks the same distinction: "Log in" for 401,
-// "Sign in as a different user" for 403.
-func renderAccessDeniedPage(status int, headline, nextURL string) []byte {
+// The app origin cannot serve dashboard login or account handoff. Link
+// back to the requested app on the dashboard so an existing session can
+// launch it directly. Only the dashboard may offer the handoff POST.
+func (cfg options) renderAccessDeniedPage(status int, headline string, r *http.Request) []byte {
 	var page []byte
-	if status == http.StatusForbidden {
-		page = renderHandoffPage(headline, nextURL)
-	} else {
-		page = renderLoginRedirectPage(headline, nextURL)
+	switch {
+	case cfg.dashboardAppURL != nil:
+		page = renderAccessLink(headline, "Continue on the dashboard to sign in or switch accounts.", "Continue to dashboard", cfg.dashboardAppURL(r))
+	case status == http.StatusForbidden:
+		page = renderHandoffPage(headline, r.URL.RequestURI())
+	default:
+		href := "/login?" + url.Values{"next": {r.URL.RequestURI()}}.Encode()
+		page = renderAccessLink(headline, "This app is private. Sign in to continue.", "Log in", href)
 	}
 	page, _ = favicon.Ensure(page, favicon.PlatformURL)
 	return page
 }
 
-func renderLoginRedirectPage(headline, nextURL string) []byte {
-	loginHref := "/login"
-	if nextURL != "" {
-		loginHref = "/login?" + url.Values{"next": {nextURL}}.Encode()
-	}
+func renderAccessLink(headline, message, label, href string) []byte {
 	const tpl = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -422,14 +400,16 @@ func renderLoginRedirectPage(headline, nextURL string) []byte {
 <body>
   <div class="box">
     <h1>HEADLINE</h1>
-    <p>This app is private. Sign in to continue.</p>
-    <a class="btn" href="LOGIN">Log in</a>
+    <p>MESSAGE</p>
+    <a class="btn" href="LOGIN">LABEL</a>
   </div>
 </body>
 </html>`
 	out := strings.NewReplacer(
 		"HEADLINE", html.EscapeString(headline),
-		"LOGIN", html.EscapeString(loginHref),
+		"MESSAGE", html.EscapeString(message),
+		"LABEL", html.EscapeString(label),
+		"LOGIN", html.EscapeString(href),
 	).Replace(tpl)
 	return []byte(out)
 }

@@ -1,12 +1,14 @@
 package access
 
 import (
+	"net/http"
+	"net/url"
+
 	"github.com/rvben/shinyhub/internal/announcementui"
 	"github.com/rvben/shinyhub/internal/appnav"
 	"github.com/rvben/shinyhub/internal/config"
 	"github.com/rvben/shinyhub/internal/envui"
 	"github.com/rvben/shinyhub/internal/favicon"
-	"net/url"
 )
 
 // Option adjusts optional middleware behaviour. Options are variadic so a
@@ -16,6 +18,7 @@ import (
 type Option func(*options)
 
 type options struct {
+	dashboardAppURL     func(*http.Request) string
 	supportDashboardURL string
 	// nav carries the switcher's home URL and, by being non-nil, the fact that
 	// it is enabled at all. One pointer rather than a bool beside a string, so
@@ -26,6 +29,12 @@ type options struct {
 }
 
 type navSettings struct{ homeURL string }
+
+// WithDashboardAppURL returns an app visitor to the configured dashboard
+// for sign-in or account switching. The isolated origin serves neither.
+func WithDashboardAppURL(target func(*http.Request) string) Option {
+	return func(o *options) { o.dashboardAppURL = target }
+}
 
 // WithAppNav injects the app switcher into the HTML pages these middlewares
 // answer with themselves. Those pages are dead ends today: a visitor who is
