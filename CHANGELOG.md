@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.27.8](https://github.com/rvben/shinyhub/compare/v0.27.7...v0.27.8) - 2026-12-29
+
+### Fixed
+
+- **access**: return private app visitors to the dashboard for sign-in and account switching ([ff2529e](https://github.com/rvben/shinyhub/commit/ff2529e985f15dbc17b8c11be82735cdc82a7bec))
+
 ## [0.27.7](https://github.com/rvben/shinyhub/compare/v0.27.6...v0.27.7) - 2026-12-26
 
 ### Fixed
