@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,12 +22,10 @@ func TestSupervisorHelper(t *testing.T) {
 		return
 	}
 	pidFile := os.Getenv("SUPERVISOR_TEST_ROLE_FILE")
-	publish := func() {
-		if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
-			os.Exit(2)
-		}
+	upgrader, err := NewRepeatable(time.Minute, pidFile)
+	if err != nil || upgrader.Ready() != nil {
+		os.Exit(2)
 	}
-	publish()
 	if role == "exit7" {
 		os.Exit(7)
 	}
@@ -63,9 +60,20 @@ func TestSupervisorDetectsCrashAfterHandoffWithRetiredParentAlive(t *testing.T) 
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "server.pid")
 	env := append(os.Environ(), "SUPERVISOR_TEST_ROLE=parent", "SUPERVISOR_TEST_ROLE_FILE="+path)
+	// A PID on disk does not mean the supervisor has opened its pidfd.
+	// Wait for the tracking event before terminating the successor.
+	tracking := make(chan int, 1)
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+			if attr.Key == "pid" {
+				tracking <- int(attr.Value.Int64())
+			}
+			return attr
+		},
+	}))
 	result := make(chan error, 1)
 	go func() {
-		result <- Supervise(ctx, []string{os.Args[0], "-test.run=^TestSupervisorHelper$"}, env, path, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		result <- Supervise(ctx, []string{os.Args[0], "-test.run=^TestSupervisorHelper$"}, env, path, nil, logger)
 	}()
 	read := func(exclude int) int {
 		t.Helper()
@@ -82,6 +90,13 @@ func TestSupervisorDetectsCrashAfterHandoffWithRetiredParentAlive(t *testing.T) 
 	}
 	parent := read(0)
 	defer syscall.Kill(parent, syscall.SIGKILL)
+	// A supervisor that opened the PID file just before handoff must
+	// still see the complete parent PID after the successor publishes.
+	previous, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer previous.Close()
 	// Let the supervisor observe the cold-start publication before handoff.
 	time.Sleep(150 * time.Millisecond)
 	if err := os.WriteFile(path+".handoff", nil, 0600); err != nil {
@@ -89,7 +104,20 @@ func TestSupervisorDetectsCrashAfterHandoffWithRetiredParentAlive(t *testing.T) 
 	}
 	successor := read(parent)
 	defer syscall.Kill(successor, syscall.SIGKILL)
-	time.Sleep(150 * time.Millisecond)
+	var observed int
+	if _, err := fmt.Fscan(previous, &observed); err != nil || observed != parent {
+		t.Fatalf("open PID file after handoff: got %d (%v), want parent %d", observed, err, parent)
+	}
+	select {
+	case pid := <-tracking:
+		if pid != successor {
+			t.Fatalf("supervisor tracking %d, want successor %d", pid, successor)
+		}
+	case err := <-result:
+		t.Fatalf("supervisor stopped before tracking successor: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervisor did not start tracking successor")
+	}
 	if err := syscall.Kill(successor, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
