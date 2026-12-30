@@ -108,6 +108,9 @@ jobs:
       - name: Test trace delivery alerts
         run: make test-tracing-alerts
 
+      - name: Verify the Go test partition
+        run: make test-go-shards
+
       - name: Test (Go)
         run: make test-go
 
@@ -233,12 +236,8 @@ jobs:
       - name: Test application startup readiness and error alerts
         run: make test-worker-python
 
-  # The race suite is split in two jobs of about equal length: internal/api is
-  # a third of the suite's race time on its own and every other package fits
-  # in the remainder, so the two halves finish together. Both build the same
-  # race-instrumented tree. Each seeds its own cache to keep the smaller
-  # API build independent of the full race suite.
-  # This job keeps the historical test-race name.
+  # The non-API packages share a runner. The API shards use a separate
+  # build cache and only the first shard saves it.
   test-race:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -253,7 +252,24 @@ jobs:
       - name: Test (race detector, every package except internal/api)
         run: make test-race-non-api
 
+  # Keep the required status stable and fail it on any failed or skipped shard.
   test-race-api:
+    needs: test-race-api-shards
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make require-shards
+        env:
+          SHARD_RESULT: ${{ needs.test-race-api-shards.result }}
+
+  test-race-api-shards:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [first, second]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -262,15 +278,32 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           cache-name: race-api
-          save: 'true'
+          save: ${{ matrix.shard == 'first' && 'true' || 'false' }}
 
       - name: Test internal/api (race detector)
-        run: make test-race-api
+        run: make test-race-api TEST_SHARD=${{ matrix.shard }}
 
   # Full Go suite against a throwaway Postgres, so a Postgres-only regression
   # (missing column in the baseline, a wrong-dialect query) is caught in CI
   # rather than only when someone runs `make test-postgres` locally.
+  # Keep the required status stable and fail it on any failed or skipped shard.
   test-postgres:
+    needs: test-postgres-shards
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make require-shards
+        env:
+          SHARD_RESULT: ${{ needs.test-postgres-shards.result }}
+
+  test-postgres-shards:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [first, second]
     # Ubuntu 24.04 packages the client that matches scripts/postgres-test.sh.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -291,7 +324,7 @@ jobs:
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
 
       - name: Test (Postgres backend, Docker)
-        run: make test-postgres
+        run: make test-postgres TEST_SHARD=${{ matrix.shard }}
 
   # Remote-worker end-to-end: launches a control plane + a real `shinyhub worker`
   # over mTLS and deploys a Shiny app onto a remote_docker tier (real containers),
@@ -698,7 +731,9 @@ jobs:
       - test-worker
       - test-race
       - test-race-api
+      - test-race-api-shards
       - test-postgres
+      - test-postgres-shards
       - test-remote-e2e
       - test-handoff
       - test-systemd-upgrade

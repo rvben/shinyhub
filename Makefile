@@ -5,6 +5,7 @@ AIR_BIN := $(CURDIR)/tmp/tools/air
 CLISPEC ?= clispec
 CLISPEC_MIN_VERSION := 0.3.1
 RACE_TIMEOUT ?= 20m
+TEST_SHARD ?= all
 PYTHON_VERSION ?= 3.14+gil
 ENTRA_OIDC_PYTHON ?= python3.14
 BOOKMARKS_SHINY ?= shiny>=1.8,<2
@@ -96,14 +97,20 @@ test-go:
 test-race:
 	go test -race ./... -count=1 -timeout $(RACE_TIMEOUT)
 
-# CI runs the race suite as two jobs of about equal length: internal/api alone
-# is a third of the suite's race time, every other package fits in the other
-# half. test-race above remains the full local gate.
+# CI splits internal/api across two runners. The remaining packages run
+# together. Local test targets run their entire suite unless a shard is named.
 test-race-non-api:
 	go test -race $$(go list ./... | grep -v '/internal/api$$') -count=1 -timeout $(RACE_TIMEOUT)
 
 test-race-api:
-	go test -race ./internal/api -count=1 -timeout $(RACE_TIMEOUT)
+	bash scripts/go-test-shard.sh "$(TEST_SHARD)" -race ./internal/api -count=1 -timeout $(RACE_TIMEOUT)
+
+.PHONY: test-go-shards require-shards
+test-go-shards:
+	bash scripts/test-go-shards.sh
+
+require-shards:
+	@test "$$SHARD_RESULT" = success || { echo "Test shards did not all succeed" >&2; exit 1; }
 
 # vuln scans the module (and its dependencies) against the Go vulnerability
 # database. govulncheck is a tool dependency in go.mod, so every run, locally,
@@ -721,7 +728,7 @@ test-handoff:
 # database. Requires Docker and uses PostgreSQL 16 pg_dump and pg_restore on
 # PATH for the backup tests. SQLite remains the default backend for `make test`.
 test-postgres:
-	./scripts/postgres-test.sh
+	./scripts/postgres-test.sh "$(TEST_SHARD)"
 
 # test-ha builds the binary, spins up a throwaway Postgres, starts TWO shinyhub
 # instances against it, kills the active with SIGKILL, and asserts the standby
