@@ -264,6 +264,14 @@ func TestWakeDuringRefresh_KeepServingServesDuringTheRun(t *testing.T) {
 			f.awaitCommand(t)
 			queued := f.start(t)
 			f.assertServes(t, "during the refresh")
+			// RunReplica registers the route before the watcher persists the
+			// running replica. Wait for the wake to release its app operation
+			// while the producer is still paused inside its command.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := f.srv.WaitForAppOperations(ctx); err != nil {
+				t.Fatalf("waiting for wake to finish: %v", err)
+			}
 			if run, err := f.store.GetScheduleRun(writing); err != nil || run.Status != "running" {
 				t.Fatalf("refresh ended before the app served: %+v err=%v", run, err)
 			}
