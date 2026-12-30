@@ -13,38 +13,9 @@ import (
 // once the current cert passes its half-life - so the worker-API listener never
 // serves an expired cert on a long-running control plane.
 func TestRotatingCert_GetCertificate_ReMintsPastHalfLife(t *testing.T) {
-	var calls int
-	mint := func() (tls.Certificate, error) {
-		calls++
-		now := time.Now()
-		// ~2s life, ~1s half-life so rotation is observable quickly.
-		return selfSignedCert(t, now, now.Add(2*time.Second)), nil
-	}
-
-	p, err := newRotatingCert(mint)
-	if err != nil {
-		t.Fatalf("new rotating cert: %v", err)
-	}
-	first, err := p.getCertificate(nil)
-	if err != nil {
-		t.Fatalf("get 1: %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("re-minted while cert still fresh (calls=%d)", calls)
-	}
-	firstSerial := serialOf(t, first)
-
-	time.Sleep(1100 * time.Millisecond)
-	second, err := p.getCertificate(nil)
-	if err != nil {
-		t.Fatalf("get 2: %v", err)
-	}
-	if calls != 2 {
-		t.Fatalf("did not re-mint past half-life (calls=%d)", calls)
-	}
-	if serialOf(t, second) == firstSerial {
-		t.Fatal("provider returned the stale cert after re-mint")
-	}
+	checkRotation(t, func(p *rotatingCert) (*tls.Certificate, error) {
+		return p.getCertificate(nil)
+	})
 }
 
 // TestRotatingCert_KeepsValidCertWhenReMintFails verifies a transient signing

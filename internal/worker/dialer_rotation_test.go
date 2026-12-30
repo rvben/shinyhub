@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -51,43 +52,55 @@ func serialOf(t *testing.T, c *tls.Certificate) string {
 // and re-mints a new one once the current cert passes its half-life - so the
 // control plane never presents an expired cert when dialing workers.
 func TestRotatingClientCert_ReMintsWhenPastHalfLife(t *testing.T) {
-	var calls int
-	mint := func() (tls.Certificate, error) {
-		calls++
-		// Valid for ~2s with a 1s half-life so rotation is observable quickly.
-		now := time.Now()
-		return selfSignedCert(t, now, now.Add(2*time.Second)), nil
-	}
+	checkRotation(t, func(p *rotatingCert) (*tls.Certificate, error) {
+		return p.getClientCertificate(nil)
+	})
+}
 
-	p, err := newRotatingCert(mint)
-	if err != nil {
-		t.Fatalf("new rotating cert: %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("expected 1 eager mint, got %d", calls)
-	}
+// X.509 validity times have whole-second precision. A two-second certificate
+// minted near a second boundary can reach half-life before the first read.
+// Advance a virtual clock across the exact boundary for both TLS callbacks.
+func checkRotation(t *testing.T, get func(*rotatingCert) (*tls.Certificate, error)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		// Mint 1 ms before the next whole second. The encoded validity
+		// interval starts at the beginning of this second.
+		time.Sleep(time.Second - time.Millisecond)
+		calls := 0
+		p, err := newRotatingCert(func() (tls.Certificate, error) {
+			calls++
+			now := time.Now()
+			return selfSignedCert(t, now, now.Add(2*time.Second)), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls != 1 {
+			t.Fatalf("expected 1 eager mint, got %d", calls)
+		}
 
-	first, err := p.getClientCertificate(nil)
-	if err != nil {
-		t.Fatalf("get 1: %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("re-minted while cert still fresh (calls=%d)", calls)
-	}
-	firstSerial := serialOf(t, first)
+		time.Sleep(time.Millisecond - time.Nanosecond)
+		first, err := get(p)
+		if err != nil {
+			t.Fatalf("before half-life: %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("re-minted before half-life (calls=%d)", calls)
+		}
+		firstSerial := serialOf(t, first)
 
-	// Cross the half-life; the next get must re-mint and return the new cert.
-	time.Sleep(1100 * time.Millisecond)
-	second, err := p.getClientCertificate(nil)
-	if err != nil {
-		t.Fatalf("get 2: %v", err)
-	}
-	if calls != 2 {
-		t.Fatalf("did not re-mint past half-life (calls=%d)", calls)
-	}
-	if serialOf(t, second) == firstSerial {
-		t.Fatal("provider returned the stale cert after re-mint")
-	}
+		time.Sleep(time.Nanosecond)
+		second, err := get(p)
+		if err != nil {
+			t.Fatalf("at half-life: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("did not re-mint at half-life (calls=%d)", calls)
+		}
+		if serialOf(t, second) == firstSerial {
+			t.Fatal("provider returned the stale cert after re-mint")
+		}
+	})
 }
 
 // TestRotatingCert_ConcurrentReadDuringRotation runs many concurrent handshakes
