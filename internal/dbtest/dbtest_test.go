@@ -1,6 +1,7 @@
 package dbtest
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -138,6 +139,20 @@ func TestWriteSQLiteFile_IsMigratedSingleFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "shinyhub.db")
 	WriteSQLiteFile(t, path)
 
+	// A second SQLite export can rewrite pages and rebuild every index.
+	// Each file should start as a byte-for-byte copy of the shared image.
+	image, err := sqliteTemplateImage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, image) {
+		t.Fatal("file fixture differs from the serialized SQLite template")
+	}
+
 	for _, sidecar := range []string{path + "-wal", path + "-shm", path + "-journal"} {
 		if _, err := os.Stat(sidecar); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s exists after WriteSQLiteFile; the file must stand alone", sidecar)
@@ -180,8 +195,7 @@ func BenchmarkNew(b *testing.B) {
 	}
 }
 
-// BenchmarkWriteSQLiteFile is the file-backed fixture cost: a template load
-// plus a VACUUM INTO, so it should sit within a few milliseconds of New.
+// BenchmarkWriteSQLiteFile measures the cost of copying a migrated image to disk.
 func BenchmarkWriteSQLiteFile(b *testing.B) {
 	dir := b.TempDir()
 	for i := 0; i < b.N; i++ {

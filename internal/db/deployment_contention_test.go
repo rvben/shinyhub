@@ -15,14 +15,12 @@ import (
 func TestDeploymentPublicationWithConcurrentWriters(t *testing.T) {
 	dbtest.SkipIfPostgres(t)
 	path := filepath.Join(t.TempDir(), "deployments.db")
+	dbtest.WriteSQLiteFile(t, path)
 	store, err := db.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
 	writer, err := db.Open(path)
 	if err != nil {
 		t.Fatal(err)

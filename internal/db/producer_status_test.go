@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rvben/shinyhub/internal/db"
+	"github.com/rvben/shinyhub/internal/dbtest"
 	"github.com/rvben/shinyhub/internal/schedulespec"
 )
 
@@ -230,6 +231,7 @@ func TestProducerStatusRecovery_InterruptedWriterAcrossRestart(t *testing.T) {
 	// A SQLite file exercises actual close/reopen and startup terminalization.
 	// Other tests in this file exercise the same transition queries on Postgres.
 	path := filepath.Join(t.TempDir(), "restart.db")
+	dbtest.WriteSQLiteFile(t, path)
 	open := func() *db.Store {
 		t.Helper()
 		s, err := db.Open(path)

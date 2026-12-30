@@ -108,7 +108,9 @@ func TestMigrate_SQLiteURIHonorsDatabaseLock(t *testing.T) {
 	dbtest.SkipIfPostgres(t)
 	for _, kind := range []string{"filename", "escaped", "mixed escapes", "localhost", "fragment"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			path := filepath.Join(t.TempDir(), "state + 100%.sqlite")
+			dbtest.WriteSQLiteFile(t, path)
 			escaped := (&url.URL{Path: path}).EscapedPath()
 			dsn := "file:" + escaped
 			switch kind {
@@ -126,10 +128,10 @@ func TestMigrate_SQLiteURIHonorsDatabaseLock(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			// Make the repeat migration a quick ledger check, so a bypass cannot
-			// hide behind the time spent applying a fresh database's full schema.
-			if err := store.Migrate(); err != nil {
-				t.Fatal(err)
+			// Check the URI reaches the seeded file. Replaying a full schema on
+			// another database could take longer than the lock observation.
+			if pending, err := store.PendingMigrations(); err != nil || len(pending) != 0 {
+				t.Fatalf("expected a migrated file before locking: pending=%v err=%v", pending, err)
 			}
 			lock, err := os.OpenFile(path+".migrate.lock", os.O_CREATE|os.O_RDWR, 0o600)
 			if err != nil {

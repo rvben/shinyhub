@@ -104,16 +104,19 @@ func WriteSQLiteFile(t testing.TB, path string) {
 	if err != nil {
 		t.Fatalf("build sqlite template: %v", err)
 	}
-	store, err := db.Open(":memory:")
+	// The serialized in-memory template is already a standalone SQLite
+	// file. Give each test a private copy without rebuilding its indexes.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
+		t.Fatalf("create sqlite fixture %s: %v", path, err)
 	}
-	defer store.Close()
-	if err := store.DeserializeSQLite(context.Background(), image); err != nil {
-		t.Fatalf("load sqlite template: %v", err)
+	_, writeErr := f.Write(image)
+	closeErr := f.Close()
+	if writeErr != nil {
+		t.Fatalf("write sqlite fixture %s: %v", path, writeErr)
 	}
-	if err := store.BackupTo(path); err != nil {
-		t.Fatalf("write sqlite template to %s: %v", path, err)
+	if closeErr != nil {
+		t.Fatalf("close sqlite fixture %s: %v", path, closeErr)
 	}
 }
 

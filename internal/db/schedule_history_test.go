@@ -363,6 +363,7 @@ func wholeHistoryRead(plan string) []string {
 // statistics, which every server collects at startup and then hourly, so the
 // plans are checked without statistics and with those of a skewed history.
 func TestHistoryLookupsDoNotReadTheWholeHistory(t *testing.T) {
+	t.Parallel()
 	dbtest.SkipIfPostgres(t)
 	store := newScheduleStore(t)
 	appID := newScheduleAppFixture(t, store, "history")
