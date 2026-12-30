@@ -395,7 +395,6 @@ jobs:
 
   test-browser-agent-charts:
     runs-on: ubuntu-latest
-    # WebKit installs system packages from the Ubuntu mirror even on a cache hit.
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -403,11 +402,18 @@ jobs:
         browser: [chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test WebKit with its bundled system libraries
+        if: matrix.browser == 'webkit'
+        run: make test-browser-agent-charts-webkit
       - uses: ./.github/actions/setup-playwright
+        if: matrix.browser != 'webkit'
         with:
           browser: ${{ matrix.browser }}
           root-dependencies: "true"
       - name: Verify charts, accessibility, host isolation and recovery
+        if: matrix.browser != 'webkit'
         timeout-minutes: 5
         env:
           SHINYHUB_E2E_BROWSER: ${{ matrix.browser }}

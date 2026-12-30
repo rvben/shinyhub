@@ -1043,6 +1043,18 @@ test-browser-announcements-e2e: build
 	@if [ ! -d loadtest/render/driver/node_modules/playwright ]; then cd loadtest/render/driver && npm ci --no-audit --no-fund; fi
 	SHINYHUB_E2E_BINARY=$(CURDIR)/bin/shinyhub node scripts/announcements-browser-e2e.mjs
 
+# The matching Playwright image includes WebKit and the system libraries it
+# needs. Only the loopback fixture server is reachable during the browser test.
+.PHONY: test-browser-agent-charts-webkit
+test-browser-agent-charts-webkit:
+	npm ci --ignore-scripts --no-audit --no-fund
+	npm --prefix loadtest/render/driver ci --ignore-scripts --no-audit --no-fund
+	docker run --rm --init --network none --platform linux/amd64 \
+		--mount "type=bind,src=$(CURDIR),dst=/work,readonly" -w /work \
+		-e SHINYHUB_E2E_BROWSER=webkit \
+		mcr.microsoft.com/playwright:v1.66.1-resolute-amd64@sha256:344d40c9d1fbbe2d17ca69c7fa63e679718d2736f5c566fa9707e34e9a2e1c1e \
+		timeout 300 node scripts/agent-charts-browser-e2e.mjs
+
 .PHONY: test-browser-agent-charts-e2e
 
 # Locally bundled renderer, keyboard actions, failures and accessibility.
