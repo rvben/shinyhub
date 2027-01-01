@@ -47,6 +47,17 @@ Run the same fast gate expected of every PR:
 make check
 ```
 
+For faster feedback while editing Go files under `internal/`, run
+`make test-go-affected`. It compares the working tree with HEAD, including
+untracked files. Use `BASE=origin/main` to include committed work. It runs the
+changed packages, their dependents and tests that scan source files. A
+test-only edit affects its own package and the configuration inventory.
+
+CI can use this selection for ordinary Go tests, both PostgreSQL shards and
+non-API race tests on a single push commit whose parent passed main CI. The
+API race shards always run. Pull requests, mixed changes, deletions and
+unknown inputs run the full suites. Use `make test-go` locally for a full run.
+
 New features need tests. Bug fixes should include a regression test. The
 specialized integration and security targets in the Makefile document their
 extra Docker, uv, R, or cloud requirements.

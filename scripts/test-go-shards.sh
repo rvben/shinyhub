@@ -22,12 +22,22 @@ func FuzzInput(f *testing.F) {
     f.Fuzz(func(t *testing.T, s string) {})
 }
 GO
+# An explicit selection can include a package with no tests on one shard.
+mkdir other
+cat > other/other_test.go <<'GO'
+package other
+
+import "testing"
+
+func TestZuluOther(t *testing.T) {}
+GO
 for shard in all first second; do
-    bash "$script" "$shard" -count=1 -v . >"$shard.log"
+    bash "$script" "$shard" -count=1 -v . ./other >"$shard.log"
     grep '^=== RUN' "$shard.log" | sort >"$shard.tests"
 done
 grep -qx '=== RUN   TestL' first.tests
 grep -qx '=== RUN   TestM' second.tests
+grep -qx '=== RUN   TestZuluOther' second.tests
 grep -qx '=== RUN   FuzzInput/seed#0' second.tests
 sort first.tests second.tests | diff -u all.tests -
 if bash "$script" invalid .; then

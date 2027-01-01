@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Spin up a throwaway Postgres 16, run the full Go suite against it, tear down.
+# Spin up a throwaway Postgres 16, run Go tests against it, tear down.
 # Mirrors the env-gated pattern: the suite reads SHINYHUB_TEST_POSTGRES_DSN.
 set -euo pipefail
 
@@ -32,4 +32,5 @@ done
 
 export SHINYHUB_TEST_POSTGRES_DSN="postgres://postgres:${PASS}@127.0.0.1:${PORT}/postgres?sslmode=disable"
 echo "running suite against ${SHINYHUB_TEST_POSTGRES_DSN}"
-env -u SHINYHUB_TEST_PG_NAME -u SHINYHUB_TEST_PG_PORT bash scripts/go-test-shard.sh "${1-all}" ./... -count=1 -timeout 30m
+read -r -a packages <<< "${CI_GO_PACKAGES:-./...}"
+env -u SHINYHUB_TEST_PG_NAME -u SHINYHUB_TEST_PG_PORT bash scripts/go-test-shard.sh "${1-all}" "${packages[@]}" -count=1 -timeout 30m

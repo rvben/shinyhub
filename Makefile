@@ -99,8 +99,24 @@ ci-client-tests:
 	$(MAKE) fuzz-py-bookmarks
 	$(MAKE) test-py-agent
 
+# An absent plan always runs the entire suite.
 test-go:
-	go test ./... -count=1
+	go test $${CI_GO_PACKAGES:-./...} -count=1
+
+.PHONY: ci-go-changes ci-go-plan test-go-selection test-go-affected
+ci-go-changes:
+	python3 scripts/go_selection.py check
+
+ci-go-plan:
+	python3 scripts/go_selection.py plan
+
+test-go-selection:
+	python3 -B scripts/test_go_selection.py
+
+# Compare tracked and untracked changes against BASE (default HEAD).
+test-go-affected:
+	@packages=$$(python3 scripts/go_selection.py local) && \
+		test -n "$$packages" && go test $$packages -count=1
 
 # test-race runs the full Go suite under the race detector. Slower (~3-5x) than
 # test-go, so it is its own target/CI job rather than folded into test-go. The
@@ -115,7 +131,9 @@ test-race:
 # CI splits internal/api across two runners. The remaining packages run
 # together. Local test targets run their entire suite unless a shard is named.
 test-race-non-api:
-	go test -race $$(go list ./... | grep -v '/internal/api$$') -count=1 -timeout $(RACE_TIMEOUT)
+	@all=$$(go list -race $${CI_GO_PACKAGES:-./...}) && \
+		packages=$$(printf '%s\n' "$$all" | grep -v '/internal/api$$') && \
+		test -n "$$packages" && go test -race $$packages -count=1 -timeout $(RACE_TIMEOUT)
 
 test-race-api:
 	bash scripts/go-test-shard.sh "$(TEST_SHARD)" -race ./internal/api -count=1 -timeout $(RACE_TIMEOUT)
@@ -738,8 +756,8 @@ test-remote-e2e:
 test-handoff:
 	./scripts/handoff-e2e.sh
 
-# test-postgres spins up a throwaway Postgres 16 in Docker and runs the full Go
-# suite against it (SHINYHUB_TEST_POSTGRES_DSN). Each test gets an isolated
+# test-postgres spins up a throwaway Postgres 16 in Docker and runs Go tests
+# against it (SHINYHUB_TEST_POSTGRES_DSN). Each test gets an isolated
 # database. Requires Docker and uses PostgreSQL 16 pg_dump and pg_restore on
 # PATH for the backup tests. SQLite remains the default backend for `make test`.
 test-postgres:
