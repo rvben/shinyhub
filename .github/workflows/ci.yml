@@ -111,22 +111,8 @@ jobs:
       - name: Verify the Go test partition
         run: make test-go-shards
 
-      - name: Test (Go)
-        run: make test-go
-
-      # The dashboard SPA is plain JS tested with jsdom; an uncaught throw breaks
-      # the whole dashboard, so these tests gate every push too.
-      - name: Test (JS)
-        run: make test-js
-
-      - name: Test (Python bookmarks)
-        run: make test-py-bookmarks
-
-      - name: Fuzz bookmark restore invariants
-        run: make fuzz-py-bookmarks
-
-      - name: Test (Python agent tools)
-        run: make test-py-agent
+      - name: Test Go, JavaScript and Python
+        run: make ci-test
 
       - name: Vulnerability scan
         run: make vuln

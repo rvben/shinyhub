@@ -84,6 +84,21 @@ test-entra-oidc-browser:
 # check is the fast, deterministic pre-PR gate contributors should run.
 check: fmt-check lint lint-js ui-minify-check skill-lint test
 
+# Run the client suites in order alongside Go. Keep artifact timing outside
+# this group so that it measures startup after both test suites have exited.
+.PHONY: ci-test ci-go-tests ci-client-tests
+ci-test:
+	$(MAKE) -j2 ci-go-tests ci-client-tests
+
+ci-go-tests:
+	$(MAKE) test-go
+
+ci-client-tests:
+	$(MAKE) test-js
+	$(MAKE) test-py-bookmarks
+	$(MAKE) fuzz-py-bookmarks
+	$(MAKE) test-py-agent
+
 test-go:
 	go test ./... -count=1
 

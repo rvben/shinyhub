@@ -70,7 +70,11 @@ release_flags=(-trimpath -tags=packedui)
 version_flag="-X main.version=check-artifact"
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build "${release_flags[@]}" -ldflags "-s -w $version_flag" -o "$stripped" ./cmd/shinyhub
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build "${release_flags[@]}" -ldflags "-w $version_flag" -o "$symbols" ./cmd/shinyhub
-CGO_ENABLED=0 go build "${release_flags[@]}" -ldflags "-s -w $version_flag" -o "$native" ./cmd/shinyhub
+if [[ $(go env GOHOSTOS) == linux && $(go env GOHOSTARCH) == amd64 ]]; then
+  native=$stripped
+else
+  CGO_ENABLED=0 go build "${release_flags[@]}" -ldflags "-s -w $version_flag" -o "$native" ./cmd/shinyhub
+fi
 
 size=$(wc -c < "$stripped" | tr -d ' ')
 
