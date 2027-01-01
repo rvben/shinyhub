@@ -1,2 +1,2 @@
 shinyhub-agent[bedrock]==0.5.6
-shiny==1.10.1
+shiny==1.11.0
